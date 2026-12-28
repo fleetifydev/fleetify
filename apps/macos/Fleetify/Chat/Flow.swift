@@ -155,11 +155,16 @@ private struct Sides: Shape {
 /// What is at most this high, and scrolls beyond that.
 struct AtMost<Content: View>: View {
     let height: CGFloat
+    /// Has it stay at its end, or go there.
+    var scroll: PageScroll?
     @ViewBuilder let content: Content
 
     var body: some View {
         NoHigher(most: height) {
-            ThinScroll { content.frame(maxWidth: .infinity, alignment: .leading).background(PressArea()) }
+            ThinScroll { content.frame(maxWidth: .infinity, alignment: .leading).background(PressArea()).background {
+                    if let scroll { HoldsScroll(scroll: scroll) }
+                }
+            }
                 // What fits leaves the wheel to the page.
                 .scrollBounceBehavior(.basedOnSize)
         }

@@ -1,27 +1,31 @@
 //! The REST calls.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Map, Value};
 
+use crate::events::{Event, Lines};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
-    AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted, CatalogCheck,
-    CatalogPlugin, Cloned, ConfigHost, Deleted, Dispatch, ElsewhereQuestion, ElsewhereSwitch,
-    ElsewhereSwitches, Features, FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FoundFile,
-    FoundOllama, FoundProviders, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
-    LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewSession, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange,
-    PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder,
-    PluginSecret, PluginSecrets, PluginShown, PluginSource, RemoteBranches, RoutingModels,
-    RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
-    ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck,
+    AgentInside, AgentMemory, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment,
+    Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
+    Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
+    ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
+    FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama, FoundProviders, GitDiff,
+    GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
+    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
+    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
+    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
+    PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules,
+    ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup,
+    ServerStands, ServerState, ServerTest, Session, SessionChange, SessionDetail, SideAnswered,
+    SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck,
     UserMemory,
 };
-use crate::transport::{Body, Method, Request, Transport, TransportError};
+use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
 const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
@@ -338,6 +342,307 @@ impl Client {
             .map(done)
     }
 
+    /// The notes that are kept for the project of a session.
+    pub async fn project_notes(&self, session_id: &str) -> Result<Vec<ProjectNote>, ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    pub async fn add_project_note(
+        &self,
+        session_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<ProjectNote, ClientError> {
+        let path = format!("{}/memory", session_path(session_id));
+        let body = json!({ "title": title, "content": content });
+        self.call(Method::Post, path, vec![], Some(body)).await
+    }
+
+    pub async fn change_project_note(
+        &self,
+        session_id: &str,
+        note_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<ProjectNote, ClientError> {
+        let path = project_note_path(session_id, note_id);
+        let body = json!({ "title": title, "content": content });
+        self.call(Method::Patch, path, vec![], Some(body)).await
+    }
+
+    pub async fn delete_project_note(
+        &self,
+        session_id: &str,
+        note_id: &str,
+    ) -> Result<(), ClientError> {
+        let path = project_note_path(session_id, note_id);
+        self.call(Method::Delete, path, vec![], None)
+            .await
+            .map(done)
+    }
+
+    /// What the agent of a session remembers by itself, and what it is told.
+    pub async fn agent_memory(&self, session_id: &str) -> Result<AgentMemory, ClientError> {
+        let path = format!("{}/agent-memory", session_path(session_id));
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// All of one of those files.
+    pub async fn read_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+    ) -> Result<String, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Read {
+            content: String,
+        }
+        let query = vec![("path", file.to_owned())];
+        let path = agent_memory_file(session_id);
+        let read: Read = self.call(Method::Get, path, query, None).await?;
+        Ok(read.content)
+    }
+
+    pub async fn save_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+        content: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "path": file, "content": content });
+        let path = agent_memory_file(session_id);
+        self.call(Method::Put, path, vec![], Some(body))
+            .await
+            .map(done)
+    }
+
+    /// Deletes one of the agent's own notes.
+    pub async fn delete_agent_memory(
+        &self,
+        session_id: &str,
+        file: &str,
+    ) -> Result<(), ClientError> {
+        let query = vec![("path", file.to_owned())];
+        let path = agent_memory_file(session_id);
+        self.call(Method::Delete, path, query, None).await.map(done)
+    }
+
+    /// The branch that `folder` is on, or nothing outside of git. With a
+    /// `session` the folder is on its server.
+    pub async fn git_branch(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<Option<String>, ClientError> {
+        Ok(self.git_state(folder, session).await?.branch)
+    }
+
+    /// What git says of `folder`. With a `session` the folder is on its server.
+    pub async fn git_state(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<GitState, ClientError> {
+        let state = self.look("/api/fs/git", in_folder(folder, session));
+        Ok(serde_json::from_value(Value::Object(state.await?))?)
+    }
+
+    /// What is in `folder`, in no order. One that can't be read has nothing in
+    /// it.
+    pub async fn list_folder(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<FolderEntry>, ClientError> {
+        let query = in_folder(folder, session);
+        self.call(Method::Get, "/api/fs/dir".into(), query, None)
+            .await
+    }
+
+    /// The lines of the files under `root` that have `text`, at most `limit`.
+    /// Only a git repository is searched.
+    pub async fn find_text(
+        &self,
+        root: &str,
+        text: &str,
+        limit: u32,
+        session: Option<&str>,
+    ) -> Result<Vec<TextHit>, ClientError> {
+        let mut query = vec![
+            ("root", root.to_owned()),
+            ("q", text.to_owned()),
+            ("limit", limit.to_string()),
+        ];
+        query.extend(session.map(|session| ("session", session.to_owned())));
+        self.call(Method::Get, "/api/fs/grep".into(), query, None)
+            .await
+    }
+
+    /// Writes a text file, which is on the server of the `session` if there is
+    /// one.
+    pub async fn save_file(
+        &self,
+        file: &str,
+        text: &str,
+        session: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let mut body = json!({ "path": file, "content": text });
+        if let Some(session) = session {
+            body["session"] = session.into();
+        }
+        self.act_on_files(Method::Put, "/api/fs/file", body).await
+    }
+
+    /// Makes an empty file, or a folder, in a folder of the `session`. What is
+    /// there already stays.
+    pub async fn create_entry(
+        &self,
+        path: &str,
+        is_folder: bool,
+        session: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "path": path, "is_dir": is_folder, "session": session });
+        self.act_on_files(Method::Post, "/api/fs/create", body)
+            .await
+    }
+
+    pub async fn rename_entry(
+        &self,
+        from: &str,
+        to: &str,
+        session: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "from": from, "to": to, "session": session });
+        self.act_on_files(Method::Post, "/api/fs/rename", body)
+            .await
+    }
+
+    /// Deletes a file, or a folder with all that is in it, for good.
+    pub async fn delete_entry(&self, path: &str, session: &str) -> Result<(), ClientError> {
+        let body = json!({ "path": path, "session": session });
+        self.act_on_files(Method::Delete, "/api/fs/delete", body)
+            .await
+    }
+
+    /// The answer says itself whether it worked.
+    async fn act_on_files(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), ClientError> {
+        let answer: Value = self
+            .call(method, path.to_owned(), vec![], Some(body))
+            .await?;
+        if answer["ok"] == true {
+            return Ok(());
+        }
+        let why = answer["error"].as_str().filter(|why| !why.is_empty());
+        let why = why.unwrap_or("That didn't work.");
+        Err(ClientError::Failed(why.to_owned()))
+    }
+
+    /// What `folder` has changed: against what is committed for the scope
+    /// `working`, against the branch it came from for `branch`, and what there is
+    /// of the two without one.
+    pub async fn git_diff(
+        &self,
+        folder: &str,
+        scope: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<GitDiff, ClientError> {
+        let mut query = in_folder(folder, session);
+        query.extend(scope.map(|scope| ("scope", scope.to_owned())));
+        let diff = self.look("/api/fs/git/diff", query).await?;
+        Ok(serde_json::from_value(Value::Object(diff))?)
+    }
+
+    /// All of a text file, which is on the server of the `session` if there is
+    /// one.
+    pub async fn read_file(
+        &self,
+        file: &str,
+        session: Option<&str>,
+    ) -> Result<String, ClientError> {
+        let read = self.look("/api/fs/file", in_folder(file, session)).await?;
+        let content = read.get("content").and_then(Value::as_str);
+        content
+            .map(str::to_owned)
+            .ok_or_else(|| ClientError::Failed("Failed".to_owned()))
+    }
+
+    /// Asks a route of the files, which says in its answer what didn't work.
+    async fn look(
+        &self,
+        path: &str,
+        query: Vec<(&'static str, String)>,
+    ) -> Result<Map<String, Value>, ClientError> {
+        let answer = self.call(Method::Get, path.to_owned(), query, None).await?;
+        match answer {
+            Value::Object(answer) => match answer.get("error").and_then(Value::as_str) {
+                Some(error) => Err(ClientError::Failed(error.to_owned())),
+                None => Ok(answer),
+            },
+            _ => Ok(Map::new()),
+        }
+    }
+
+    /// The end of what a command wrote into `file` that an agent left running, or
+    /// `None` once that is gone.
+    pub async fn task_output(&self, file: &str) -> Result<Option<TaskOutput>, ClientError> {
+        let query = vec![("path", file.to_owned())];
+        self.call(Method::Get, "/api/fs/task-output".into(), query, None)
+            .await
+    }
+
+    /// Those of these `ports` that something of this computer answers at.
+    pub async fn open_ports(&self, ports: &[u16]) -> Result<Vec<u16>, ClientError> {
+        let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
+        let query = vec![("ports", ports.join(","))];
+        self.call(Method::Get, "/api/net/ports".into(), query, None)
+            .await
+    }
+
+    /// Asks the agent of a session about it, beside its chat: nothing is added
+    /// to that, and a turn goes on. `earlier` was asked before, oldest first.
+    pub async fn ask_aside(
+        &self,
+        session_id: &str,
+        question: &str,
+        earlier: &[SideAnswered],
+    ) -> Result<SideAnswer, ClientError> {
+        let request = Request {
+            method: Method::Post,
+            path: format!("{}/side-question", session_path(session_id)),
+            query: vec![],
+            body: Some(Body::Json(
+                json!({ "question": question, "earlier": earlier }),
+            )),
+            is_slow: false,
+        };
+        let mut answer = self.transport.open_answer(request.clone()).await?;
+        if answer.status == 401 && self.transport.renew_access().await {
+            answer = self.transport.open_answer(request).await?;
+        }
+        match answer.status {
+            200..=299 => Ok(SideAnswer {
+                body: answer.body,
+                lines: Lines::default(),
+                heard: VecDeque::new(),
+            }),
+            401 => Err(ClientError::Unauthorized),
+            status => {
+                let mut said = Vec::new();
+                while let Some(more) = answer.body.next().await {
+                    said.extend(more?);
+                }
+                let message = String::from_utf8_lossy(&said).into_owned();
+                Err(ClientError::Refused { status, message })
+            }
+        }
+    }
+
     /// Asks Fleet about the sessions in `snapshot`. It does nothing but
     /// answer, once its model has: the call takes as long as that does.
     pub async fn ask_fleet(
@@ -385,6 +690,18 @@ impl Client {
     pub async fn attached_servers(&self, session_id: &str) -> Result<Vec<Attachment>, ClientError> {
         let path = format!("{}/remote-attachments", session_path(session_id));
         self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// Has `session_id`'s agent use the tools of `servers`, and of no others,
+    /// from its next message on.
+    pub async fn attach_servers(
+        &self,
+        session_id: &str,
+        servers: &[ToAttach],
+    ) -> Result<Vec<Attachment>, ClientError> {
+        let path = format!("{}/remote-attachments", session_path(session_id));
+        let body = serde_json::to_value(servers)?;
+        self.call(Method::Put, path, vec![], Some(body)).await
     }
 
     /// Keeps a note in the memory of `session_id`'s project.
@@ -782,11 +1099,27 @@ impl Client {
         Ok(answer.into())
     }
 
-    /// Connects to a server and stays connected. How that went is in its state
-    /// ([`servers`](crate::servers)).
-    pub async fn connect_server(&self, id: &str) -> Result<(), ClientError> {
+    /// Connects to a server and stays connected. How it stands now, which its
+    /// state says too ([`servers`](crate::servers)).
+    pub async fn connect_server(&self, id: &str) -> Result<ServerState, ClientError> {
         let path = format!("{}/connect", server_path(id));
-        self.call_slowly(path, None).await.map(done)
+        let answer: ServerStands = self.call_slowly(path, None).await?;
+        Ok(answer.state)
+    }
+
+    /// What is in a folder of a server that is connected.
+    pub async fn server_folder(
+        &self,
+        id: &str,
+        at: &ServerPlace,
+    ) -> Result<ServerFolder, ClientError> {
+        let path = format!("{}/list-dir", server_path(id));
+        let body = match at {
+            ServerPlace::Usual => json!({ "path": null }),
+            ServerPlace::Folder(path) => json!({ "path": path }),
+            ServerPlace::Drives => json!({ "path": null, "drives": true }),
+        };
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// Leaves a server, or stops connecting to it.
@@ -797,9 +1130,60 @@ impl Client {
 
     /// Looks again what there is on a server, and connects to it first if need
     /// be. What it finds comes as an event too.
-    pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
+    pub async fn probe_server(&self, id: &str) -> Result<Probe, ClientError> {
         let path = format!("{}/probe", server_path(id));
-        self.call_slowly(path, None).await.map(done)
+        self.call_slowly(path, None).await
+    }
+
+    /// Whether Docker can be used here.
+    pub async fn docker_status(&self) -> Result<DockerStatus, ClientError> {
+        let path = "/api/docker/status".to_owned();
+        self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// The containers that run.
+    pub async fn docker_containers(&self) -> Result<Vec<DockerContainer>, ClientError> {
+        let path = "/api/docker/containers".to_owned();
+        let answer: DockerContainers = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer.containers)
+    }
+
+    /// The images on this computer.
+    pub async fn docker_images(&self) -> Result<Vec<DockerImage>, ClientError> {
+        let path = "/api/docker/images".to_owned();
+        let answer: DockerImages = self.call(Method::Get, path, vec![], None).await?;
+        Ok(answer.images)
+    }
+
+    /// What is in the folder `path` of a container.
+    pub async fn container_folder(
+        &self,
+        container: &str,
+        path: &str,
+    ) -> Result<ContainerFolder, ClientError> {
+        let body = json!({ "container_id": container, "path": path });
+        let to = "/api/docker/list-dir".to_owned();
+        self.call(Method::Post, to, vec![], Some(body)).await
+    }
+
+    /// Whether the program `agent` is in a container.
+    pub async fn container_has(&self, container: &str, agent: &str) -> Result<bool, ClientError> {
+        let body = json!({ "container_id": container, "agent": agent });
+        let path = "/api/docker/probe-agent".to_owned();
+        let answer: AgentInside = self.call(Method::Post, path, vec![], Some(body)).await?;
+        Ok(answer.present)
+    }
+
+    /// Writes a compose file to `folder` that has `image` and, beside it, a
+    /// container for the agent. One that is there stays, and this fails.
+    pub async fn write_compose_file(
+        &self,
+        folder: &str,
+        image: &str,
+    ) -> Result<ComposeFile, ClientError> {
+        let body = json!({ "dir": folder, "image": image });
+        let path = "/api/docker/compose-scaffold".to_owned();
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// The hosts of the user's `~/.ssh/config` that aren't saved yet.
@@ -1212,9 +1596,65 @@ impl Client {
     }
 }
 
+/// The answer to a question on the side, as it is written. Dropping it gives it
+/// up.
+pub struct SideAnswer {
+    body: Box<dyn ByteStream>,
+    lines: Lines,
+    heard: VecDeque<SideEvent>,
+}
+
+impl SideAnswer {
+    /// The next event, or `None` once the stream has ended.
+    pub async fn next(&mut self) -> Option<Result<SideEvent, TransportError>> {
+        loop {
+            if let Some(event) = self.heard.pop_front() {
+                return Some(Ok(event));
+            }
+            let bytes = match self.body.next().await? {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(error)),
+            };
+            let events = self.lines.read(&bytes).into_iter();
+            self.heard
+                .extend(events.filter_map(|event| side_event(&event)));
+        }
+    }
+}
+
+fn side_event(event: &Event) -> Option<SideEvent> {
+    let data: Value = serde_json::from_str(&event.data).ok()?;
+    let text = |name: &str| data[name].as_str().map(str::to_owned);
+    match &*event.name {
+        "delta" => text("text").map(SideEvent::Text),
+        "done" => Some(SideEvent::Done),
+        "error" => {
+            let why = text("error").filter(|why| !why.is_empty());
+            let why = why.unwrap_or_else(|| "The agent could not answer.".to_owned());
+            Some(SideEvent::Failed(why))
+        }
+        _ => None,
+    }
+}
+
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn in_folder(path: &str, session: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut query = vec![("path", path.to_owned())];
+    query.extend(session.map(|session| ("session", session.to_owned())));
+    query
+}
+
+fn project_note_path(session_id: &str, note_id: &str) -> String {
+    let id = utf8_percent_encode(note_id, PATH_PART);
+    format!("{}/memory/{id}", session_path(session_id))
+}
+
+fn agent_memory_file(session_id: &str) -> String {
+    format!("{}/agent-memory/file", session_path(session_id))
 }
 
 fn user_memory_path(id: &str) -> String {

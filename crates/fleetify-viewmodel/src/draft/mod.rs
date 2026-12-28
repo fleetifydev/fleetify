@@ -9,13 +9,19 @@ pub mod repository;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_client::protocol::{NewSession, Session, SessionChange};
+use fleetify_client::protocol::{
+    ContainerRecipe, NewSession, RunsAt, Server, Session, SessionChange, ToAttach,
+};
 
 use crate::agents::models::{self, Use, ASKED, AUTO};
 use crate::agents::{Agent, Lineup};
 use crate::chat::Transcript;
 use crate::clock;
+use crate::container::{self, IN_A_CONTAINER};
 use crate::fleet::turn::FLEET_TITLE;
+use crate::remote::attached::Change;
+use crate::remote::folders::leaf;
+use crate::remote::run::capped;
 use crate::sessions::list::folder_name;
 
 /// What the draft goes by where a session has its ID.
@@ -26,6 +32,9 @@ pub const FLEET_ID: &str = "__fleet__";
 pub const WELCOME: &str = "welcome-__composer__";
 /// The title of a chat nobody named.
 const UNNAMED: &str = "New chat";
+/// What the folder of a session on a server starts with: the server's name and
+/// the folder there follow.
+const ON_A_SERVER: &str = "ssh://";
 const USUAL_EFFORT: &str = "high";
 /// What Fleet runs on until it is known which agents can be used.
 const FLEETS_AGENT: &str = "claude-code";
@@ -79,6 +88,10 @@ pub struct Draft {
     /// How it shows until it is one.
     session: Arc<Session>,
     repository: Option<Repository>,
+    /// The servers whose tools its agent gets.
+    attached: Vec<ToAttach>,
+    /// The container that is started for it.
+    recipe: Option<ContainerRecipe>,
     /// Whether the user chose its agent or its model.
     is_chosen: bool,
 }
@@ -119,6 +132,8 @@ impl Draft {
         Self {
             session: Arc::new(session),
             repository: None,
+            attached: Vec::new(),
+            recipe: None,
             is_chosen: false,
         }
     }
@@ -166,12 +181,45 @@ impl Draft {
 
     /// Where it is to work, once that is picked.
     pub fn source(&self) -> Option<Source> {
+        // A folder of clones on a server is one of the server's.
+        if self.server().is_some() {
+            return Some(Source::Remote);
+        }
         let folder = self.folder();
         if self.repository.is_some() || folder.is_some_and(repository::is_clone) {
             Some(Source::Git)
+        } else if self.container().is_some() {
+            Some(Source::Container)
         } else {
             folder.map(|_| Source::Local)
         }
+    }
+
+    /// The container of the user's that it is to run in.
+    pub fn container(&self) -> Option<&str> {
+        container::of_folder(self.folder()?)
+    }
+
+    /// The container that is started for it.
+    pub fn recipe(&self) -> Option<&ContainerRecipe> {
+        self.recipe.as_ref()
+    }
+
+    /// The folder on this computer that it is to work in.
+    pub fn folder_here(&self) -> Option<&str> {
+        self.folder().filter(|folder| is_on_this_machine(folder))
+    }
+
+    /// The server it is to run on, and the folder there.
+    pub fn server(&self) -> Option<(&str, &str)> {
+        let session = &self.session;
+        let id = session.remote_connection_id.as_deref()?;
+        Some((id, session.remote_workdir.as_deref()?))
+    }
+
+    /// The servers whose tools its agent gets.
+    pub fn attached(&self) -> &[ToAttach] {
+        &self.attached
     }
 
     /// What it is to work in, as the chip over the composer says it.
@@ -181,6 +229,14 @@ impl Draft {
             return Some(name.unwrap_or_else(|| "Repository".to_owned()));
         }
         let folder = self.folder()?;
+        if let Some((_, there)) = self.server() {
+            let name = folder.strip_prefix(ON_A_SERVER).unwrap_or(folder);
+            let name = name.strip_suffix(there).unwrap_or(name);
+            return Some(format!("{name} · {}", leaf(there)));
+        }
+        if let Some(name) = container::name_of(folder) {
+            return Some(name);
+        }
         let is_clone = repository::is_clone(folder);
         let cloned = is_clone.then(|| repository::owner_and_name(folder));
         let name = cloned.flatten();
@@ -222,9 +278,17 @@ impl Draft {
             return false;
         }
         let session = self.session_mut();
-        session.tool = tool;
+        let before = std::mem::replace(&mut session.tool, tool);
         session.model_name = model;
+        self.agent_changed(&before);
         true
+    }
+
+    /// Takes back what the user allowed for the agent `before` alone.
+    fn agent_changed(&mut self, before: &str) {
+        if let Some(recipe) = &mut self.recipe {
+            recipe.copies_sign_in &= self.session.tool == before;
+        }
     }
 
     /// Whether the user chose its agent or its model.
@@ -235,17 +299,96 @@ impl Draft {
     /// Takes what the user chose for it.
     pub fn change(&mut self, change: &SessionChange) {
         self.is_chosen |= change.tool.is_some() || change.model_name.is_some();
+        let before = self.session.tool.clone();
         change.apply(self.session_mut());
+        self.agent_changed(&before);
     }
 
     /// Has it work in `folder`.
     pub fn pick_folder(&mut self, folder: &str) {
         self.repository = None;
+        self.leave_server();
         self.session_mut().project_path = folder.to_owned();
+    }
+
+    /// Has its agent run on `server`, in the folder `path` there.
+    pub fn run_on(&mut self, server: &Server, path: &str) {
+        self.repository = None;
+        self.recipe = None;
+        // It is there already.
+        self.attached
+            .retain(|other| other.connection_id != server.id);
+        let session = self.session_mut();
+        "ssh".clone_into(&mut session.exec_mode);
+        session.remote_connection_id = Some(server.id.clone());
+        session.remote_workdir = Some(path.to_owned());
+        session.project_path = format!("{ON_A_SERVER}{}{path}", server.setup.name);
+        session.use_worktree = false;
+        let mode = capped(server.setup.policy, &session.permission_mode, &session.tool);
+        session.permission_mode = mode.to_owned();
+    }
+
+    /// Runs here again, unless it does. A container that is to be started for it
+    /// gets another folder.
+    fn leave_server(&mut self) {
+        let is_run = self.recipe.is_some();
+        let session = self.session_mut();
+        if is_run {
+            return;
+        }
+        "host".clone_into(&mut session.exec_mode);
+        session.remote_connection_id = None;
+        session.remote_workdir = None;
+    }
+
+    /// Has it run in the user's container `id`, in the folder `path` there.
+    pub fn attach_container(&mut self, id: &str, path: &str) {
+        self.repository = None;
+        self.leave_container();
+        self.leave_server();
+        let session = self.session_mut();
+        "docker-attach".clone_into(&mut session.exec_mode);
+        let between = if path.starts_with('/') { "" } else { "/" };
+        session.project_path = format!("{IN_A_CONTAINER}{id}{between}{path}");
+    }
+
+    /// Has a container started for it as `recipe` says, with its folder in it.
+    pub fn run_in_container(&mut self, recipe: ContainerRecipe) {
+        "docker-run".clone_into(&mut self.session_mut().exec_mode);
+        self.recipe = Some(recipe);
+    }
+
+    /// Leaves the container that it was to run in. Without that, one attached to
+    /// it has no folder.
+    pub fn leave_container(&mut self) {
+        self.recipe = None;
+        let is_inside = self.container().is_some();
+        let session = self.session_mut();
+        if session.exec_mode.starts_with("docker") {
+            "host".clone_into(&mut session.exec_mode);
+        }
+        if is_inside {
+            session.project_path.clear();
+        }
+    }
+
+    /// Gives its agent the tools of the server `id`, which start in `folder`
+    /// there, or in its usual one.
+    pub fn attach(&mut self, id: &str, folder: Option<&str>) {
+        self.change_attached(Change::Attach(ToAttach {
+            connection_id: id.to_owned(),
+            workdir: folder.map(str::to_owned),
+        }));
+    }
+
+    /// Changes the servers whose tools its agent gets.
+    pub fn change_attached(&mut self, change: Change) {
+        self.attached = change.of(std::mem::take(&mut self.attached));
     }
 
     /// Has it work in a clone of the repository at `url`.
     pub fn pick_repository(&mut self, url: &str) {
+        self.leave_server();
         let url = url.to_owned();
         self.repository = Some(Repository { url, branch: None });
         self.session_mut().project_path.clear();
@@ -258,7 +401,13 @@ impl Draft {
         }
     }
 
-    /// Whether it gets a worktree of its own.
+    /// Whether it gets a worktree of its own. In a container of the user's it
+    /// gets none, whatever was chosen: its files are in there.
+    pub fn gets_worktree(&self) -> bool {
+        self.session.use_worktree && self.container().is_none()
+    }
+
+    /// Chooses whether it gets a worktree of its own.
     pub fn use_worktree(&mut self, yes: bool) {
         self.session_mut().use_worktree = yes;
     }
@@ -296,12 +445,21 @@ impl Draft {
             project_path: folder.to_owned(),
             tool: session.tool.clone(),
             model_name: session.model_name.clone(),
-            use_worktree: session.use_worktree,
-            base_branch: branch.filter(|_| session.use_worktree),
+            use_worktree: self.gets_worktree(),
+            base_branch: branch.filter(|_| self.gets_worktree()),
             permission_mode: Some(session.permission_mode.clone()),
             effort: session.effort.clone(),
             claude_session_id: session.claude_session_id.clone(),
             agent_template: None,
+            runs_at: match (self.server(), &self.recipe) {
+                (Some((id, folder)), _) => Some(RunsAt::Server {
+                    remote_connection_id: id.to_owned(),
+                    remote_workdir: folder.to_owned(),
+                }),
+                (None, Some(recipe)) => Some(RunsAt::Container(recipe.clone())),
+                // The folder says that it runs in one of the user's.
+                (None, None) => None,
+            },
         }
     }
 
@@ -395,5 +553,5 @@ fn latest<'a>(sessions: impl Iterator<Item = &'a Session>) -> Option<&'a Session
 /// Whether `folder` is one of this machine's, and not the marker of one in a
 /// container or on a server.
 pub fn is_on_this_machine(folder: &str) -> bool {
-    !folder.starts_with("docker://") && !folder.starts_with("ssh://")
+    !folder.starts_with(IN_A_CONTAINER) && !folder.starts_with(ON_A_SERVER)
 }

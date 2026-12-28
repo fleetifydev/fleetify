@@ -12,7 +12,7 @@ struct Shell: View {
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceTransparency) private var isOpaque
 
-    private var sidebarWidth: CGFloat { model.isSidebarOpen ? model.sidebarWidth : 0 }
+    private var sidebarWidth: CGFloat { model.showsSidebar ? model.sidebarWidth : 0 }
 
     var body: some View {
         GeometryReader { window in
@@ -60,6 +60,14 @@ struct Shell: View {
                     FeedbackDialog(feedback: feedback, window: window.size.height)
                         .id(ObjectIdentifier(feedback))
                 }
+                if let share = model.sharing {
+                    ShareDialog(app: model, share: share, window: window.size.width)
+                        .id(ObjectIdentifier(share))
+                }
+                if let terminal = model.terminal {
+                    ServerTerminalView(form: terminal, window: window.size)
+                        .id(ObjectIdentifier(terminal))
+                }
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }
@@ -92,7 +100,7 @@ struct Shell: View {
                 .padding(.leading, sidebarWidth)
             WindowLight(window: window)
             HStack(spacing: 0) {
-                if model.isSidebarOpen {
+                if model.showsSidebar {
                     Sidebar(model: model)
                         .frame(width: model.sidebarWidth)
                         .tourSpot(.sidebar, in: model.spots)
@@ -155,7 +163,9 @@ private struct PageArea: View {
     var body: some View {
         VStack(spacing: 0) {
             if let launch = model.launch, launch.isNotKept { NotKeptBar(launch: launch) }
-            FleetBeside(app: model, window: window) { page }
+            FleetBeside(app: model, window: window) {
+                WorkspaceBeside(app: model, window: window) { page }
+            }
         }
         // The way in from the set-up ends on Fleet's page alone.
         .onChange(of: isElsewhere, initial: true) { _, isElsewhere in
@@ -170,7 +180,7 @@ private struct PageArea: View {
                 .padding(.trailing, 8)
             DragArea()
                 .frame(height: 44)
-            if !model.isSidebarOpen {
+            if !model.showsSidebar {
                 Press("Show sidebar", radius: 5, hint: "Show sidebar") {
                     model.toggleSidebar()
                 } content: { _ in
@@ -182,14 +192,24 @@ private struct PageArea: View {
                 .frame(height: 44)
             }
             if let chat {
-                ChatHeader(app: model, chat: chat, window: window)
-                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
-                    .padding(.trailing, 18)
-                    .id(ObjectIdentifier(chat))
+                HStack(spacing: 4) {
+                    ChatHeader(app: model, chat: chat, window: window)
+                    Spacer(minLength: 0)
+                    ServerChipView(app: model, chat: chat).layoutPriority(1)
+                    if chat.draft == nil {
+                        WorkspaceButton(
+                            name: "Share session", icon: .share, size: 16, isOn: model.sharing != nil
+                        ) { model.share(chat.session) }
+                    }
+                    if !model.showsWorkspace { WorkspaceButtons(app: model) }
+                }
+                .padding(.leading, model.showsSidebar ? 16 : 136)
+                .padding(.trailing, 10)
+                .id(ObjectIdentifier(chat))
             }
             if model.showsFleet {
                 FleetHeader(app: model)
-                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
+                    .padding(.leading, model.showsSidebar ? 16 : 136)
                     .padding(.trailing, 18)
                     .comes(as: .header, on: model.wayIn)
                 if model.isOnMap, let map = model.fleetMap {

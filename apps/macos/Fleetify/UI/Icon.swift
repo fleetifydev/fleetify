@@ -26,6 +26,7 @@ enum Glyph: String {
     case chevronUp = "chevron-up"
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
+    case circle
     case circleCheck = "circle-check"
     case circleAlert = "circle-exclamation-point"
     case circleDot = "circle-dot"
@@ -35,6 +36,7 @@ enum Glyph: String {
     case circleX = "circle-x"
     case clock
     case cloud
+    case code
     case codeXml = "code-xml"
     case copy
     case cornerDownLeft = "corner-down-left"
@@ -45,11 +47,15 @@ enum Glyph: String {
     case externalLink = "external-link"
     case eye
     case eyeOff = "eye-off"
+    case file
     case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
+    case fileImage = "file-image"
     case fileText = "file-text"
+    case foldVertical = "arrows-to-axis-dashed-horizontal"
     case folder
     case folderGit = "folder-git-2"
+    case fileDiff = "file-diff"
     case folderOpen = "folder-open"
     case funnel
     case gauge
@@ -67,19 +73,25 @@ enum Glyph: String {
     case layoutTemplate = "layout-template"
     case library
     case link
+    case list
     case listChecks = "list-checks"
     case loaderCircle = "loader-circle"
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case layers
+    case linkHorizontal = "link-horizontal"
+    case listTodo = "list-todo"
     case maximize = "maximize-2"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
+    case minimize = "minimize-2"
     case messagesSquare = "messages-square"
     case mic
     case minus
     case monitor
     case moon
+    case mousePointer = "mouse-pointer-2"
     case network
     case package
     case palette
@@ -107,15 +119,20 @@ enum Glyph: String {
     case settings
     case settings2 = "settings-2"
     case shieldAlert = "shield-exclamation-point"
+    case share
     case shieldCheck = "shield-check"
     case sparkles
     case square
+    case squareMousePointer = "square-mouse-pointer"
+    case star
     case store
+    case stickyNote = "sticky-note"
     case sun
     case terminal
     case terminalFrame = "square-terminal"
     case trash
     case triangleAlert = "triangle-exclamation-point"
+    case type
     case undo = "undo-2"
     case upload
     case user

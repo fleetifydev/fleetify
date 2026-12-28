@@ -13,7 +13,7 @@ use crate::chat::code::{coloured, language_of, lines_of};
 use crate::chat::ink::{Ink, Pictured};
 use crate::chat::markdown::wide;
 use crate::chat::steps::Call;
-use crate::state::not_here_yet;
+use crate::state::open_file;
 use crate::ui::rich::{Look, Wrap};
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
@@ -173,7 +173,8 @@ fn answer(output: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElem
 /// A file's folder and name, to open it by.
 fn file_name(path: &str, ink: &Ink) -> impl IntoElement {
     let (folder, name) = short_path(path);
-    let state = ink.state.clone();
+    let (state, session) = (ink.state.clone(), ink.session.clone());
+    let opens = path.to_owned();
     let row = Ink::held(div().id(ink.id("file")))
         .flex()
         .min_w_0()
@@ -197,7 +198,7 @@ fn file_name(path: &str, ink: &Ink) -> impl IntoElement {
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            not_here_yet(&state, "The editor", window, cx);
+            open_file(&state, &session, &opens, None, window, cx);
         });
     titled(row, format!("Open {path} in the editor"))
 }
@@ -225,7 +226,7 @@ fn terminal(
         ..Look::default()
     };
     let mut parts = vec![("$".into(), sign.clone()), ("\u{a0}".into(), sign)];
-    parts.extend(coloured(&command.into(), "shell", ink));
+    parts.extend(coloured(&command.into(), "shell", ink, window, cx));
     let copy = ink.copy_button(copied, window, cx);
     let group = SharedString::from(format!("terminal {:?}", ink.key()));
     let command = div()
@@ -366,7 +367,8 @@ fn change(
         let text = label(format!("{sign}{lines}"));
         (lines > 0).then(|| div().text_color(rgb(color)).child(text))
     };
-    let state = ink.state.clone();
+    let (state, session) = (ink.state.clone(), ink.session.clone());
+    let opens = path.to_owned();
     let file = Ink::held(div().id(ink.id("changed")))
         .flex()
         .flex_1()
@@ -389,7 +391,7 @@ fn change(
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            not_here_yet(&state, "The editor", window, cx);
+            open_file(&state, &session, &opens, None, window, cx);
         });
     let head = div()
         .flex()
@@ -433,7 +435,7 @@ fn change(
     for (lines, sign, color, wash, before) in sides {
         let shown = lines.len().min(SHOWN.saturating_sub(before));
         let wash = gpui::Hsla::from(rgb(color)).opacity(wash);
-        let coloured = lines_of(&lines.join("\n"), language, ink);
+        let coloured = lines_of(&lines.join("\n").into(), language, ink, window, cx);
         for (nth, parts) in coloured.into_iter().take(shown).enumerate() {
             let number = (before + nth + 1).to_string();
             rows = rows.child(
@@ -514,7 +516,7 @@ fn read(output: &str, path: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
     });
     let text = ink
         .text(
-            coloured(&lines.join("\n").into(), language_of(path), ink),
+            coloured(&lines.join("\n").into(), language_of(path), ink, window, cx),
             true,
         )
         .wrap(Wrap::Never);

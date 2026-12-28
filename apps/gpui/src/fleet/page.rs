@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::motion::easing;
+use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::fleet::cockpit::fleet_says;
 use fleetify_viewmodel::fleet::dive::Inside;
 use fleetify_viewmodel::fleet::layout::Size;
@@ -34,6 +35,7 @@ use super::welcome::{self, greeting, Welcome};
 use super::wires::Wires;
 use crate::assets::{system_ui, Icon};
 use crate::chat::header::{cover, HEIGHT};
+use crate::chat::ink::column;
 use crate::chat::landing::{self, Landing, Place};
 use crate::chat::transcript::TranscriptView;
 use crate::chat::{Composer, Leaves, Unsent};
@@ -313,6 +315,10 @@ impl FleetPage {
             (Some(cockpit), Some(id)) => cockpit.read(cx).is_of(id),
             (cockpit, agent) => cockpit.is_none() && agent.is_none(),
         };
+        let is_there = is_dived && has_landed;
+        self.state.update(cx, |state, cx| {
+            state.follow_inside(agent.as_deref(), is_there, cx);
+        });
         if !is_same {
             self.cockpit = agent.map(|id| {
                 self.dives += 1;
@@ -775,8 +781,9 @@ impl FleetPage {
         if self.width != room {
             self.width = room;
             self.is_measured = false;
-            self.composer
-                .update(cx, |composer, cx| composer.set_width(room, cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_width(room, column(Style::Clean), cx)
+            });
         }
         let height = self.composer_height.clone();
         let scale = window.scale_factor();
@@ -835,7 +842,11 @@ impl FleetPage {
         } else {
             0.0
         };
-        f32::from(window.viewport_size().width) - sidebar - PAGE_GAP - state.panel_takes
+        f32::from(window.viewport_size().width)
+            - sidebar
+            - PAGE_GAP
+            - state.panel_takes
+            - state.workspace_takes
     }
 
     /// Fleet's composer where it belongs, with what is over and under it.

@@ -3,6 +3,30 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::docker::ContainerRecipe;
+
+/// What a folder has changed (`/api/fs/git/diff`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitDiff {
+    /// A unified diff.
+    pub diff: String,
+    /// `working`, `branch` or `empty`.
+    pub scope: Option<String>,
+    pub base_branch: Option<String>,
+    /// How many new files are too many to be in it.
+    pub untracked_left: usize,
+}
+
+/// The end of what a command wrote that an agent left running.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TaskOutput {
+    pub text: String,
+    /// There was more of it before.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// Whether another backend runs the session, and this one only passes on what
 /// it says.
 pub fn is_display_only(session_id: &str) -> bool {
@@ -154,6 +178,25 @@ pub struct NewSession {
     /// The ready-made agent it starts as.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_template: Option<String>,
+    /// Where its agent runs, unless that is here.
+    #[serde(flatten)]
+    pub runs_at: Option<RunsAt>,
+}
+
+/// Where the agent of a session runs, if not on this computer itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "exec_mode")]
+pub enum RunsAt {
+    /// On a server.
+    #[serde(rename = "ssh")]
+    Server {
+        remote_connection_id: String,
+        /// The folder there.
+        remote_workdir: String,
+    },
+    /// In a container that Fleetify starts, which has the session's folder.
+    #[serde(rename = "docker-run")]
+    Container(ContainerRecipe),
 }
 
 /// A repository that was cloned to this computer.

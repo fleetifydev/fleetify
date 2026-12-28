@@ -1,19 +1,23 @@
 //! The line over a chat: the session's title, to rename in place, and its
 //! menu (`SessionBreadcrumb`, `HeaderSessionTitle`).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::draft;
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context, Entity,
-    EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton, Pixels, Subscription,
-    Window,
+    div, linear_color_stop, linear_gradient, prelude::*, px, App, Bounds, Context, DismissEvent,
+    Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, MouseButton, Pixels,
+    Subscription, Window,
 };
 use gpui_base::input::{InputEvent, InputState};
 
 use super::draft_menu::open_draft_menu;
+use super::share::{self, Share};
 use crate::assets::Icon;
+use crate::chat::server_chip::ServerChip;
 use crate::sidebar::menus::{open_session_menu, FromHeader, Opener};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -23,6 +27,7 @@ use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
+use crate::workspace::{head_button, PanelButtons};
 
 pub const HEIGHT: f32 = 44.0;
 
@@ -33,10 +38,15 @@ pub struct Header {
     state: Entity<AppState>,
     session: String,
     can_clear: bool,
+    /// The server that it runs on, if it runs on one.
+    server: Entity<ServerChip>,
+    /// They show what is open beside the chat.
+    panel: Entity<PanelButtons>,
+    sharing: Option<Entity<Share>>,
     /// The title while it is being changed.
     renaming: Option<Renaming>,
     /// Where the title was drawn, for the menu to open below.
-    at: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 struct Renaming {
@@ -50,12 +60,17 @@ impl EventEmitter<Clear> for Header {}
 impl Header {
     pub fn new(state: Entity<AppState>, session: &str, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let server = cx.new(|cx| ServerChip::new(state.clone(), session, cx));
+        let panel = cx.new(|cx| PanelButtons::new(state.clone(), cx));
         Self {
             state,
             session: session.to_owned(),
             can_clear: false,
+            server,
+            panel,
+            sharing: None,
             renaming: None,
-            at: std::rc::Rc::default(),
+            at: Rc::default(),
         }
     }
 
@@ -122,6 +137,17 @@ impl Header {
         }
     }
 
+    fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let share = share::open(&self.state, &self.session, window, cx);
+        cx.subscribe(&share, |this, _, _: &DismissEvent, cx| {
+            this.sharing = None;
+            cx.notify();
+        })
+        .detach();
+        self.sharing = Some(share);
+        cx.notify();
+    }
+
     fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.at.get();
         let at = gpui::point(at.left(), at.bottom() + px(6.0));
@@ -171,19 +197,18 @@ fn shown_title(session: &Session) -> &str {
 
 /// What keeps a header's line readable over what is scrolled under it.
 pub(crate) fn cover(palette: Palette) -> gpui::Div {
+    // The React UI blurs what is under its header. GPUI can't, so the surface
+    // covers it, as there for who wants less transparency.
     let card = hsla(palette.theme.color.surface.card);
-    // The React UI blurs what is under its header. GPUI can't, so more of the
-    // surface covers it.
-    let cover = card.opacity(0.94);
     div()
         .absolute()
         .inset_0()
         .flex()
         .flex_col()
-        .child(div().h(px(34.0)).bg(cover))
+        .child(div().h(px(34.0)).bg(card))
         .child(div().h(px(10.0)).bg(linear_gradient(
             180.0,
-            linear_color_stop(cover, 0.0),
+            linear_color_stop(card, 0.0),
             linear_color_stop(card.opacity(0.0), 1.0),
         )))
 }
@@ -255,6 +280,14 @@ impl Render for Header {
             .child(place)
             .child(name)
             .child(chevron);
+        // One that isn't started yet has nothing to share.
+        let share = (self.session != draft::ID).then(|| {
+            let is_open = self.sharing.is_some();
+            head_button("Share session", Icon::Share, 16.0, is_open, palette)
+                .on_click(cx.listener(|this, _, window, cx| this.share(window, cx)))
+        });
+        let is_open = self.state.read(cx).workspaces.is_open();
+        let panel = (!is_open).then(|| self.panel.clone());
         div()
             .absolute()
             .top_0()
@@ -273,7 +306,17 @@ impl Render for Header {
                     .justify_between()
                     .pl(px(16.0))
                     .pr(px(10.0))
-                    .child(title),
+                    .child(title)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(self.server.clone())
+                            .children(share)
+                            .children(panel),
+                    ),
             )
     }
 }

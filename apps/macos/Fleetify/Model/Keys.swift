@@ -49,6 +49,7 @@ extension AppModel {
         if let tour { return takes(event, key, held, isEscape: isEscape, in: tour) }
         if let palette { return takes(event, key, held, isEscape: isEscape, in: palette) }
         if let menu, takes(key, held, isEscape: isEscape, in: menu) { return true }
+        if let terminal { return terminal.swallows(key, held) }
         if let feedback, held == .command, event.keyCode == 36 || event.keyCode == 76 {
             if !event.isARepeat { feedback.send() }
             return true
@@ -110,6 +111,17 @@ extension AppModel {
                 return true
             }
         }
+        if isEscape, held.isEmpty, let shells, shells.renamed != nil, field != nil {
+            shells.leaveName()
+            return true
+        }
+        if event.window?.firstResponder is TerminalSurface, menu == nil {
+            // Every key is the terminal's, Escape among them, but the app's own.
+            guard held.contains(.command), !["a", "c", "k", "v"].contains(key) else { return false }
+            return shortcut(key, held, isRepeat: event.isARepeat)
+        }
+        // Every key is the page's while it has the keyboard, as in a browser.
+        if menu == nil, workspace.browser?.page?.holdsKeyboard == true { return false }
         if isEscape, held.isEmpty, let chat, chat.isRenaming {
             chat.newName = nil
             return true
@@ -125,6 +137,37 @@ extension AppModel {
             panel.stopCorrecting()
             return true
         }
+        if held == .command, showsWorkspace, workspace.now.front == .files, composer?.holds(field) != true,
+            let files = workspace.files, ["p", "s", "f"].contains(key)
+        {
+            switch key {
+            case "p": files.goToFilter()
+            case "s": files.save()
+            default: files.find()
+            }
+            return true
+        }
+        if workspaceHolds(field) {
+            let editor = workspace.now.front == .memories ? workspace.memories?.writing : nil
+            if isEscape, held.isEmpty {
+                // It is for nothing in the chat beside.
+                if let editor { workspace.memories?.cancel(editor) }
+                if workspace.now.front == .files, let files = workspace.files {
+                    // The bar that finds closes itself.
+                    if files.writer?.isFinding == true { return false }
+                    if files.query.isEmpty { event.window?.makeFirstResponder(nil) } else { files.query = "" }
+                }
+                if workspace.now.front == .browser { workspace.browser?.leaveField(in: event.window) }
+                if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {
+                    changes.turnSearch()
+                }
+                return true
+            }
+            if held == .command, event.keyCode == 36 || event.keyCode == 76, let editor {
+                if !event.isARepeat { workspace.memories?.save(editor) }
+                return true
+            }
+        }
         let writes = composer?.holds(field) == true
         // Fleet's chat has its page to itself, as every other.
         let isInChat = chat != nil || showsFleet && fleetKind == .talk
@@ -133,7 +176,11 @@ extension AppModel {
             return true
         }
         if let composer, !writes, !isInChat, composer.takes(event, key, held, typedIn: field) { return true }
-        if showsMap, menu == nil, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
+        // The rows of the files beside an agent's page have keys of their own.
+        let isOnFiles = showsWorkspace && workspace.now.front == .files && workspace.files?.isOnRows == true
+        if showsMap, menu == nil, let fleetMap, field == nil, !isOnFiles || isEscape || key == "i",
+            takes(event, held, on: fleetMap)
+        { return true }
         if isEscape, held.isEmpty, showsFleet, !isInChat, field != nil {
             // The keyboard goes back to the map from a field on it, or under it.
             event.window?.makeFirstResponder(fleetMap?.surface)
@@ -400,6 +447,10 @@ extension AppModel {
     private var showsPlugins: Bool { chat == nil && plugins != nil }
 
     private func shortcut(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
+        if workspaceTakes(key, held, isRepeat: isRepeat) {
+            closeMenu()
+            return true
+        }
         if held == [.command, .shift], key == "s" {
             if !isRepeat { toggleSidebar() }
             return true
@@ -487,6 +538,13 @@ extension AppModel {
         if isOnMap, let id = fleetMap?.card(at: point) {
             open(.card(id, at: .at(point)))
             return true
+        }
+        if showsWorkspace, workspace.now.front == .files, let files = workspace.files {
+            let (isThere, row) = files.isOnTree(point)
+            if isThere {
+                open(.treeRow(row, at: point))
+                return true
+            }
         }
         if let texts = shownChat?.texts, texts.isOnPage(point), let selected = texts.selected {
             open(.selection(selected, at: point))

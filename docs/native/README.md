@@ -59,7 +59,7 @@ file, never silently.
 | [0004](adr/0004-state-and-threads.md) | View models own state; snapshots plus fine-grained changes, coalesced per frame (≤ 16 ms) |
 | [0005](adr/0005-swift-bridge.md) | UniFFI (proc-macros, async, updates asked for one at a time); a script builds a universal XCFramework and a Swift package |
 | [0006](adr/0006-gpui-source.md) | Zed's own `gpui` 0.3 from crates.io with gpui-base 1.x, pinned exactly |
-| [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (syntect), diffs (similar) and terminal grids (alacritty_terminal) in the core |
+| [0007](adr/0007-content-processing.md) | Markdown (markdown-rs), highlighting (Shiki's grammars), diffs (similar) and terminal grids (alacritty_terminal) in the core |
 | [0008](adr/0008-webview-strategy.md) | WKWebView on macOS, wry in GPUI elsewhere; web content never gets app capabilities or tokens |
 | [0009](adr/0009-design-and-motion-tokens.md) | Tokens in JSON, generated to Rust and Swift, checked in CI |
 | [0010](adr/0010-packaging-signing-updates.md) | Developer ID, notarization and Sparkle on macOS; today's formats and a checksum-verifying updater elsewhere |
@@ -364,8 +364,8 @@ tests stay in `shell/telemetry.rs`, since they run on Tauri's runtime.
 
 - `main` calls `services::remote::askpass::run_if_requested` first, then
   `environment::prepare`, then `Host::boot`, as the example does.
-- The host has no Browser panel hooks and no window colour for the sign-in page
-  yet; both come with the first real screens.
+- The host has no window colour for the sign-in page yet; it comes with the first real
+  screens.
 - The sign-in screen signs in and out through `Link`, which tells the backend of it,
   and drops the last user's view models: that closes their socket, and the next
   one opens with the new user's token.

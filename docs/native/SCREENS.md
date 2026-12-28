@@ -43,7 +43,7 @@ on its own.
 | Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
 | The first launch's tour | [written](#the-first-launchs-tour) | [written](#the-first-launchs-tour-on-macos) |
 | Splash and signing in | [written](#splash-and-signing-in) | [written](#splash-and-signing-in-on-macos) |
-| The first set-up | [written](#the-first-set-up) | to do |
+| The first set-up | [written](#the-first-set-up) | [written](#the-first-set-up-on-macos) |
 
 ## Window layout and sidebar
 
@@ -57,6 +57,7 @@ on its own.
 | `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
+| `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
@@ -66,8 +67,8 @@ and to pin, change its width, and pick the theme.
 ### What it leaves out
 
 - **In the sidebar:** the usage line and bars with their cost, the read-only
-  sections (sessions of other backends, "On other devices"), Export, and the
-  models' display names: the card shows the model's ID.
+  sections (sessions of other backends, "On other devices"), and the models' display
+  names: the card shows the model's ID.
 - **At the window's bottom right:** the notice that an agent waits.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
@@ -84,6 +85,9 @@ and to pin, change its width, and pick the theme.
   while they are animated.
 - **"Open in" names the system's own app** for folders: File Explorer on Windows
   and Files on Linux. Today it says Finder everywhere.
+- **"Export" has the whole conversation,** and asks where to save it. Today it has what
+  the app has loaded: the newest messages at first, and none of a chat that wasn't
+  opened. In Markdown, code that has a fence of its own stays in one piece.
 - **Shortcuts wait** while a menu or a dialog is open, and Tab stays in it. Today
   Tab goes on to the window behind.
 - **On Windows, the Maximize button** doesn't make a window smaller again from the
@@ -166,6 +170,7 @@ What isn't here yet says so.
 
 - **Renaming and resetting** ask in the app's own dialog, as in the GPUI app.
 - **The session menu and the delete dialog show whole,** as there.
+- **"Export" has the whole conversation,** as there.
 - **Shortcuts wait** while a dialog is open.
 - **A shortcut takes ⌘ only.** Today Ctrl does the same.
 
@@ -203,6 +208,9 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `apps/gpui/src/chat/transcript.rs`, `message.rs` | The list of messages: which show, how it scrolls and follows, and one message |
 | `apps/gpui/src/chat/markdown.rs`, `code.rs`, `ui/rich.rs`, `ui/selection.rs` | Text: markdown, code, tables, and selecting over all of them |
 | `apps/gpui/src/chat/steps.rs`, `details.rs` | What an agent did, in rows that open |
+| `crates/fleetify-viewmodel/src/chat/turns.rs`, `apps/gpui/src/chat/turn.rs` | The chat's styles and views, and an agent's turn with its steps folded into one line |
+| `crates/fleetify-viewmodel/src/remote/attached.rs`, `apps/gpui/src/chat/composer/servers.rs` | The servers whose tools the agent gets: a button before "+", for who has servers, and its menu |
+| `crates/fleetify-viewmodel/src/chat/about.rs`, `apps/gpui/src/chat/composer/card.rs` | The card over the presence mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
 | `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
@@ -214,23 +222,32 @@ commands, `@` files, pasted and dropped files and images, the model, effort and
 permission line with its panel, earlier messages with the arrow keys, and dictation
 with a menu of microphones.
 
+The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
+Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
+the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
+its answer. Both choices are kept in `ui-state.json`.
+
+**Code has today's colours:** the grammars and themes are Shiki's own
+([ADR-0007](adr/0007-content-processing.md#what-changed)). They are found beside the
+window's thread, and a block that is still being written keeps those that it has. The two
+sides of an edit are coloured by the theme that is on, where today they have the dark
+theme's colours in the light one too.
+
 ### What it leaves out
 
 These say that they aren't here yet where the user can reach them.
 
-- **Beside the chat:** the right panel (files, changes, browser, terminal, an
-  agent's run), the details panel, split panes, the transcript's outline.
-- **In the head:** the share menu, the run indicator.
+- **Beside the chat:** [the workspace](#the-workspace)'s views but an agent's run, the
+  details panel, split panes, the transcript's outline.
 - **In the sidebar:** the agents that a chat's own agent started, listed below
-  its session. A click opens their run in the right panel.
+  its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in and a refusing server, images from a host, math, and other views and
-  styles than the default.
+  sign-in, images from a host, and math.
 - **Commands:** `/help`, the saved prompts, and the cards that list skills,
   hooks, commands and MCP servers, a diff or memory files.
-- **In the composer:** sandbox, tools and servers, the limits a server
-  sets on modes, the model that routing picked, the account's limits, the card of
-  the presence mark and its MCP issues (the amber dot), and the dashed line that
+- **In the composer:** sandbox and tools, the limits a server
+  sets on modes, the model that routing picked, the account's limits, the MCP
+  issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
   that writes it better.
 - **Under the composer:** the branch menus, the counts of changes, and everything
@@ -241,8 +258,6 @@ These say that they aren't here yet where the user can reach them.
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
 - **A footnote's number** doesn't scroll to its note.
-- **Code has no colours yet.** ADR-0007 settles how; the crates come with a change
-  of their own.
 - **How full the context is** isn't kept over a restart. It shows again with the
   next turn.
 - **Motion:** the light that runs over a line's words while an agent is at it, and
@@ -253,7 +268,13 @@ These say that they aren't here yet where the user can reach them.
 - **The composer's lines are 22 px high** instead of 21.7, and its text has no
   letter-spacing: GPUI's text area takes neither.
 - **Menus and the run panel** fade and shift as they open, without growing.
-- **The head** covers the text behind it with a gradient instead of a blur.
+- **The presence mark's card** makes room for a suggestion with two lines, where today's
+  second line runs into the next one. Its days and prompts also count the chats that
+  Fleet's map opened.
+- **The head** covers the text behind it instead of blurring it, as today's does for who
+  wants less transparency.
+- **The serif text of Reading** is in the first of the design's fonts that is installed,
+  else in what usually is `serif`: Times New Roman, Liberation Serif, Noto Serif.
 - **Slanted text is upright:** the app's Geist has no italics, and GPUI on Linux
   doesn't slant letters itself.
 - **A tooltip has one line.**
@@ -292,6 +313,9 @@ and calls tools on command.
   model.
 - **The keyboard:** sending, a new line, the queue, stopping, allowing, the
   permission mode, earlier messages.
+- **The styles and views,** dark only: Reading and Focused side by side with today's,
+  with a turn opened and closed, and one that ended without an answer. Verbose, Summary
+  and the cards in the settings without today's beside them.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
@@ -307,6 +331,7 @@ Claude Code, and dictation with a real microphone or a real service.
 | `apps/macos/Fleetify/Chat/MessageView.swift` | One message, and the answer that is being written |
 | `apps/macos/Fleetify/Chat/Marked.swift`, `Flow.swift` | Markdown, code and tables, and how all of a message's parts follow one another |
 | `apps/macos/Fleetify/Chat/Steps.swift`, `StepDetails.swift` | What an agent did, in rows that open |
+| `apps/macos/Fleetify/Chat/ChatType.swift`, `TurnFold.swift` | The sizes of each of the chat's styles, and a turn with its steps folded into one line |
 | `apps/macos/Fleetify/Chat/Cards.swift`, `Notices.swift` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `apps/macos/Fleetify/UI/SetText.swift`, `RichText.swift` | Text set with Core Text: lines as high as CSS makes them, links, code in a line |
 | `apps/macos/Fleetify/UI/PageTexts.swift`, `PageScroll.swift` | Selecting over all of a page's texts, and a page that follows its end |
@@ -315,7 +340,8 @@ Claude Code, and dictation with a real microphone or a real service.
 
 A chat is read here, and followed while the agent works. Its name is changed in the
 head, and the menu there and in the sidebar can empty it. What is written in it is
-[the composer's](#the-composer-on-macos).
+[the composer's](#the-composer-on-macos). It has the styles and views of
+[the GPUI app's chat](#chat).
 
 SwiftUI's `Text` can't be selected across several of them, and it sets its lines by
 the font's own height. So the texts of a message are views of the app's own that draw
@@ -330,6 +356,7 @@ with Core Text, and one object knows them all, in their order.
 
 - **The head** covers the text behind it without a blur, as in the GPUI app.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
+- **"Show earlier messages"** counts a folded turn as one.
 - **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
 - **A tool row's background shows whole,** as in the GPUI app.
 
@@ -339,7 +366,9 @@ As for [the sidebar](#window-layout-and-sidebar-on-macos): the Swift code agains
 stand-ins, and the model over the real core without a window. There, eight sample
 sessions with 52 messages were opened one after another: their messages, the markdown
 in them, what their tool rows open to, the earlier messages behind the first twelve,
-opening the same session twice, and renaming from the chat's menu.
+opening the same session twice, and renaming from the chat's menu. Later a session was read
+in every style and view: what is folded, what its steps open to, and that the choice is
+kept.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.
@@ -355,6 +384,8 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/ComposerView.swift` | The whole of it: files and the queued message, panels, the field with its buttons, the line under it |
 | `apps/macos/Fleetify/Composer/ComposerField.swift` | The field, an AppKit text view: its keys, what is pasted and dropped, the wash behind a mentioned file |
 | `apps/macos/Fleetify/Composer/PresenceMark.swift` | The mark before the field that says what the agent is at |
+| `apps/macos/Fleetify/Composer/PresenceCardView.swift` | The card over the mark: what the agent did in this chat, how often the user was here lately, what to ask next |
+| `apps/macos/Fleetify/Composer/ServersButton.swift` | The button for the servers whose tools the agent gets, with its menu |
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
 | `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
@@ -379,8 +410,7 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
 
 - **What was typed isn't kept** when another chat opens, as today.
 - **What [the GPUI app's](#what-it-leaves-out-2) leaves out** of the composer and under
-  it. What the agent does, and other views and styles of the chat, say that they aren't
-  here yet.
+  it.
 
 ### What differs on purpose
 
@@ -423,6 +453,8 @@ first is in
 | `apps/gpui/src/draft.rs` | The draft in the window's state: it opens, is set up, clones what is to be cloned, and becomes a session with its first message |
 | `apps/gpui/src/chat/landing.rs` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/gpui/src/chat/composer/setup/` | The row over the composer: the source, the folder, the branch, the worktree and the history, with their menus |
+| `crates/fleetify-host/src/containers.rs`, `crates/fleetify-viewmodel/src/container/` | Docker's containers and images; what one is started from, and how a session's container stands |
+| `crates/fleetify-host/src/server_folders.rs`, `crates/fleetify-viewmodel/src/remote/folders.rs`, `run.rs` | The folders of a server to pick one from; which agents run there, and what a server allows them |
 | `apps/gpui/src/chat/composer/starting.rs` | The first message, and what is said when a folder is missing |
 | `apps/gpui/src/fleet/unavailable.rs` | What stands in Fleet's place in a build without it |
 
@@ -430,11 +462,8 @@ first is in
 
 ### What it leaves out
 
-- **The Remote and Container tabs** of the source's menu. They say that they aren't here
-  yet.
-
-Also missing is the row over the composer of a session that was started but holds no
-message. Today it shows there too, and changes the folder of a session.
+- **The row over the composer** of a session that was started but holds no message. Today
+  it shows there too, and changes the folder of a session.
 
 ### What differs on purpose
 
@@ -442,6 +471,13 @@ message. Today it shows there too, and changes the folder of a session.
   before what was typed since, and the reason stands over it. A user who went on to
   something else is told in a dialog, which opens the session again. Today the
   message is lost.
+- **A container of the user's** shows beside its folder as soon as it is picked, with
+  whether it runs, and "Detach container" leaves it. Today both come once the session is
+  started. There it gets no worktree: its files are in the container.
+- **What was filled in for a container** stays when the menu closes. Today it is gone.
+  A copy of an agent's sign-in is for that agent: with another one the user is asked
+  anew.
+- **"Detach container" and "Run locally"** have a line of their own where the row is full.
 - **One message starts one session.** Sending again while it is being started does
   nothing. Today it makes a second one.
 - **A user who went on to something else stays there** when the session has
@@ -478,7 +514,7 @@ dialog.
 |---|---|
 | `apps/macos/Fleetify/Chat/LandingPage.swift` | The line over a composer in the middle of the page, and how both move when the first message comes |
 | `apps/macos/Fleetify/NewSession/SetupRow.swift`, `SetupParts.swift` | The row over the composer: the source, the folder, the branch, the worktree and the history; and what the row and its menus are made of |
-| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, the branch it starts from, the conversation it goes on with |
+| `apps/macos/Fleetify/NewSession/SourceMenu.swift`, `RemoteTab.swift`, `ContainerTab.swift`, `BranchMenu.swift`, `HistoryMenu.swift` | Its menus: where the session works, here, on a server or in a container, the branch it starts from, the conversation it goes on with |
 | `apps/macos/Fleetify/Model/DraftModel.swift` | What they show: a copy of the core's, and what is typed in them |
 | `crates/fleetify-ffi/src/draft/` | What Swift sees of a session that isn't started yet, its lists and its start |
 
@@ -491,8 +527,8 @@ session has, so commands, files, dictation and the run panel work the same.
 
 ### What it leaves out
 
-- **The Remote and Container tabs,** as in [the GPUI app](#a-new-session), and the row
-  over the composer of a session that holds no message.
+- **The row over the composer** of a session that holds no message, as in
+  [the GPUI app](#a-new-session).
 
 ### What differs on purpose
 
@@ -580,7 +616,7 @@ and four ways to start.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
 - **In a project's head:** what its sessions cost.
-- **Blur** behind what lies over the map.
+- **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
 
@@ -772,7 +808,7 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 - **In the control centre:** what the GPUI app leaves out there.
 - **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
 - **How the empty map comes in.** All of it is there at once.
-- **Blur** behind what lies over the map.
+- **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
 
@@ -846,12 +882,10 @@ place of the empty map once something was said to Fleet.
 
 ### What it leaves out
 
-- **An agent's workspace:** `I` and a press on what the agent is doing say that it isn't
-  here yet. The button for it at the top is left out.
 - **The transcript's outline,** as in the chat.
 - **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
   behind it does come closer.
-- **Blur** behind the header of Fleet's chat.
+- **The blur** behind the header of Fleet's chat, which covers what is under it instead.
 
 ### What differs on purpose
 
@@ -909,7 +943,7 @@ larger. The page of an agent grows from 94 % as it comes, as today.
 ### What it leaves out
 
 - **An agent's workspace** and **the transcript's outline,** as in the GPUI app.
-- **Blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
+- **The blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
 
 ### What differs on purpose
 
@@ -955,8 +989,6 @@ running one can be stopped where it stands.
 
 - **Decisions, reports and what Fleet itself spent:** they come from Fleet's own analysis,
   which isn't here yet.
-- **An agent's workspace,** which stands in the panel's place inside an agent. The panel
-  goes away there and comes back afterwards.
 - **The panel's growing** from 98.5 % as it comes. GPUI can't scale an element.
 
 ### What differs on purpose
@@ -1647,7 +1679,8 @@ and in a session's.
 - **"Clear chat"** in the palette. Today it is listed and does nothing: nobody listens
   to what it says.
 - **The blur** behind the palette and the dialog. GPUI can't blur what is behind an
-  element.
+  element. The palette, which is see-through today, is solid instead: what is behind it
+  can't be read there either.
 
 ### What differs on purpose
 
@@ -1702,7 +1735,8 @@ search of Fleet's own panel. On the page of the plugins ⌘K goes to their searc
 
 ### What it leaves out
 
-- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback).
+- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback): the
+  palette is solid here too.
 
 ### What differs on purpose
 
@@ -1994,13 +2028,11 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Remote:** the terminal on a server, which comes with the app's own terminals, and
-  the hosts that a much older version kept in the web view and today's app still takes
-  over.
+- **Remote:** the hosts that a much older version kept in the web view and today's app
+  still takes over.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
-- **Theme:** the chat styles Reading and Focused, which come with the chat's own.
 - **Rules, Voice and Tools & MCPs:** the fields for `FLEET.md`, for the vocabulary and
   for a server's arguments can't be made larger by their corner.
 
@@ -2154,15 +2186,11 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Remote: the terminal on a server,** and the hosts of a much older version, as in
+- **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **What signs this Mac out:** "Sign out", the same in this device's menu, and "Sign out
-  of all". They say that they aren't here yet, because the page to sign in again isn't.
-- **Feedback,** which says so too.
-- **Updates, the chat styles and the corner of the fields for `FLEET.md`, the
-  vocabulary and a server's arguments,** as in
-  [the GPUI app](#what-they-leave-out). The app has General's Window section, which that
-  one doesn't.
+- **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
+  arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
+  section, which that one doesn't.
 - **Selecting the text of `FLEET.md`** while it isn't being edited.
 
 ### What differs on purpose
@@ -2252,3 +2280,228 @@ server, its menu and ssh's questions look, and the way through the form with Tab
 arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the system's
 window for a bundle, and how a card with a server, its menu, the form of a server with an
 address and a bundle's settings look.
+
+## The workspace
+
+`workspace/panes/tabs.tsx`, `workspace/panel-views.tsx` and
+`workspace/panes/agent-pane.tsx`: what is open beside a chat, in tabs. The button at the
+right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow has the views.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/workspace.rs` | Which views are open and which is in front, one for all sessions; whose run shows, and a word for how it stands |
+| `crates/fleetify-viewmodel/src/chat/` (`Subagent::transcript`, `ChatTranscriptVm::run_of`) | What an agent did, as a chat of its own |
+| `apps/gpui/src/workspace/` | The GPUI app's: the tabs (`mod.rs`), the list of an empty one (`launch.rs`), the menu (`menu.rs`) and an agent's run (`agent.rs`) |
+| `apps/macos/Fleetify/Workspace/`, `Model/WorkspaceModel.swift` | The macOS app's, likewise |
+| `crates/fleetify-ffi/src/workspace.rs` | What Swift sees of it |
+
+- **Its place** is that of Fleet's panel, and it is as wide. "Full size" hides the sidebar
+  and gives it half of the window, as today.
+- **The terminals** (`workspace/panes/terminal-view.tsx`) work where the session's agent
+  does: in its folder, or on its server. There can be several, each with a name; the menu in
+  the tabs' row opens, renames, clears, restarts and closes them and has the letters' size,
+  which is kept. A shell that ended can be started again. Each session has its own, and
+  they go on while another session or none of the workspace shows, where today they end as
+  soon as another session opens. They end with their view, with the session, and with the
+  app. In code they are `workspace/shells.rs` and `Terminal` as in
+  [a terminal](#a-terminal).
+- **The side chat** (`workspace/panes/side-chat-view.tsx`) asks about the session beside
+  its chat. The session's own agent answers each question once, and nothing goes into the
+  chat. Each session has its own for as long as the user is signed in, also while another
+  one shows (`crates/fleetify-host/src/side_chat.rs`). The answer is read as it is
+  written, over a transport that streams what a request is answered with
+  (`Transport::open_answer`).
+- **The tasks** (`workspace/panes/tasks-pane.tsx`) are the agents that the session's agent
+  gave work to, the commands it left running and the dev servers it started, running and
+  finished. A card opens to what the command writes, what the agent came to, or where the
+  server answers. The list is `workspace/tasks.rs`, and `session_tasks.rs` in
+  `fleetify-host` follows it only while somebody looks: it asks every four seconds whether
+  the servers still answer, and an open card reads the output of a command that runs every
+  one and a half. A command's output shows while its turn still runs, where today it only
+  does once the turn is a message. The dev servers that the user started in a terminal are
+  among them. "Open in Browser" opens the workspace's, or in the GPUI app the user's own.
+- **The memories** (`workspace/panes/memories-view.tsx`) are the notes that Fleetify keeps
+  for the project, the agent's own notes, and the CLAUDE.md and AGENTS.md that it reads. A
+  card opens to be read, or to be written in place; the bin asks once whether it is meant.
+  What shows is `workspace/memories.rs`, and `session_memories.rs` in `fleetify-host` reads,
+  saves and deletes. It keeps what stands before the text of an agent's note, and takes a
+  deleted note's line out of its MEMORY.md, one after another.
+- **The changes** (`workspace/panes/diff-view.tsx`) are the git diff of the session's
+  folder, here or on its server: what isn't committed, or what the branch changed. A file
+  folds, and is marked as viewed for as long as the user is signed in; the lines that
+  stayed as they were open from the whole file; a search leaves the files that have what is
+  looked for. They are read when the view opens, after each of the agent's turns, and on
+  "Refresh". `workspace/changes.rs` reads the diff and says which lines show, with their
+  colours from the core, and `session_changes.rs` in `fleetify-host` asks for it. Both apps
+  draw only the lines near those in sight, so a long diff costs no more than a short one,
+  and copy selected lines from the diff, not from what is drawn.
+- **The files** (`workspace/panes/files-view.tsx`) are the tree of the session's folder,
+  here or on its server, with what git says of each, and the file that shows. A file
+  opens from the tree, from the chat, from a change and from a step, at its line where
+  one is named. The field over the tree finds files by name, and after "?" lines in
+  them. Files and folders are made, renamed and deleted with a right click. A Markdown
+  file opens as its page. `workspace/files.rs` lays the rows out, and `session_files.rs`
+  in `fleetify-host` reads the open folders, what git says and the file again every few
+  seconds, but only while the view shows. The text has the colours of today's editor,
+  which are others than those of code in the chat
+  (`crates/fleetify-content/src/code/editor.rs`). The GPUI app shows it in gpui-base's
+  code editor, the macOS app in an `NSTextView`.
+- **Writing in a file:** it is saved 0.7 s after the last letter, or with Ctrl+S or ⌘S where
+  "Auto save" is off. A save that fails says why, and is tried again; what was written is kept
+  until it is saved, also while another file shows. Where the file on the disk was changed
+  meanwhile, as by an agent, the user picks which one stays; today's app overwrites it.
+  `session_files.rs` does all that for both apps. Ctrl+F or ⌘F finds and replaces, in the
+  macOS app in the system's own bar. The "+" beside a line names it in the message that is
+  being written, or all lines that are selected around it.
+- **Another than today:** a file that is renamed or deleted in the tree is followed, or
+  closed; and every language that has colours in the chat has them here.
+- **The browser** (`workspace/views/browser-view.tsx`) has one page for all sessions, for as
+  long as its view is open. In the address field an address opens and anything else is
+  searched for, with visited pages under it; there are bookmarks, the pages of this run,
+  the dev servers, and widths for the page. `workspace/browser.rs` says what an address
+  means and keeps all that; `browser.rs` in `fleetify-host` asks the backend's policy
+  whether an address may be opened. A terminal of this computer's tells which dev server
+  was started in its folder (`Terminal::tells`), and that shows beside the browser's name
+  in the lists too.
+- **Its page in the macOS app** is a `WKWebView` with a store of its own
+  (`Model/BrowserModel.swift`, `Workspace/BrowserPane.swift`). A page has no way to the app's
+  code. Where it goes, also in its frames, is asked of the core
+  first. An agent that reads or opens a page gets the one that shows (`OpenPage`), and
+  the page that an agent opened where nobody sees it is shown here. The menus lie over the
+  live page, where today a picture of it takes its place.
+- **In the GPUI app a page opens in the user's own browser**, the way out that
+  [ADR-0008](adr/0008-webview-strategy.md) names for Linux: on Wayland nothing can put a web
+  page into the window. Windows could have it, and doesn't yet. What needs the page is left
+  out there: the way back and forward, the widths, its picture, WebKit's tools and clearing
+  what pages keep, picking an element and marking the page up. Agents use the browser that
+  nobody sees.
+- **An agent's run** opens with a press on its step, and by itself when an agent begins to
+  work. An agent that is a session of its own shows that session's chat.
+- **Another than today:** a view's key brings it to the front and leaves the others open,
+  where today it closes them, which ends what runs in them. A view that is open already
+  comes to the front.
+- **The tab in front** is brought in sight where there is no room for all of them.
+- **Inside an agent on Fleet's map** ([going in](#fleets-chat-and-going-into-an-agent))
+  the workspace is beside its page, in the place of Fleet's panel. It comes once the way in
+  is over and goes as the way out begins. Each agent has views of its own, which begin with
+  those that are open beside the chats, or with the files. `I`, a press on what the agent is
+  doing and the button at the top show or hide it, and that is remembered for the next one.
+  The rest works as beside a chat, but for "Full size". `Workspaces` in
+  `workspace/mod.rs` says which of them shows, for both apps.
+- **Another than today, there:** the terminals and the browser beside the chats go on while the
+  user is inside an agent without those views.
+- **Another than today, in the browser:** a page that doesn't load says why; a link that
+  asks for a window of its own opens in the same page, where today nothing happens; the
+  developer tools open in a release too; and a page that the user opened isn't loaded a
+  second time for the agents, who are given it anyway.
+- **Picking an element** of the page, in the macOS app: a press on one asks what the user wants
+  to say about it, or copies its selector, its XPath, its component, its HTML or its text. The
+  script that does so in the page is today's (`crates/fleetify-host/src/browser/picker.js`), and
+  it can only say what was picked by going to an address that never loads. That counts only while
+  the user picks, and only from the page itself, not from a frame in it (`browser::step`). The
+  element waits in the composer, up to eight of them, and goes out as a quote before the message
+  (`chat/element.rs`). Nothing is sent by itself.
+- **Marking the page up** takes a picture of it, and the user draws on that with a pen, boxes or
+  text (`Workspace/PageMarks.swift`). It is saved, or goes with the message.
+
+**Left out:** folding code, and the arrows that do that beside the lines; how many lines the
+branch changed and how many agents work beside a view's name; and in the chat's head the
+session's details.
+
+**Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
+menu. Without today's: an agent's run while it works, failed, with sample text in it, and
+"Full size"; and terminals: two of them, one that ends and starts again, one renamed,
+larger letters, another session and back, and one on a server that a stand-in for `ssh` is.
+The side chat beside today's, in both themes: empty, an answer, a failure; and one that is
+stopped, a long one that is followed, and two lines in the field. The tasks beside today's,
+dark: running and finished ones and a server's card; and a command whose output is
+followed, selecting in it, and clearing the finished ones. The memories beside today's,
+dark: all three groups and opened cards; and a note that is added, one of the agent's that
+is changed and one that is deleted, with their files looked at.
+The changes beside today's, in both themes: files of every kind, the menus, the
+list and the search; and gaps that open, scrolling sideways, marking files as viewed, and
+copying lines that are out of sight. The files beside today's, dark: the tree, a file and a
+Markdown page; and both searches, the menus, a line that is gone to, and making and renaming
+a file; writing, saving by itself and by hand, a save that fails and works later, finding,
+replacing and undoing, and lines that are named in the chat. The browser without today's:
+an address, a search, what is suggested, bookmarks and their bar, the menus, a server that
+is added and one that a terminal told of. Inside an agent, also without today's: files,
+changes and a terminal, hiding and showing them, going out, and the chat's own afterwards.
+The macOS app's models without a window, the browser's with a stand-in for WebKit. The picker
+in Chrome, and what it said there with the macOS app's composer.
+
+**Not checked:** changes on a server; an agent's run, a side chat and tasks with a real
+agent, one that is a session of its own; an agent that reads or opens the browser's page;
+and the macOS app beyond CI's pictures.
+
+## Sharing a session
+
+`ShareMenu` in `chat/session-details.tsx`, a button in the chat's head: who can see the
+session, and a copy of it as Markdown in the clipboard, or as a file. In the GPUI app it is
+`chat/share.rs`, in the macOS app `Chat/ShareDialog.swift`; both read the whole session, as
+its menu's Export does (`crates/fleetify-host/src/chat_export.rs`), where today's app
+copies the messages that are loaded.
+
+**Checked on Linux:** the GPUI app beside today's, dark, and copying. The macOS app's model
+without a window. **Not checked:** the light theme, and saving a file from here.
+
+## A session on a server
+
+`remote/run-indicator.tsx` and `remote/remote-refusal-card.tsx`: the server at the right
+of the chat's head with its menu, and the card of a turn that didn't start there, with a
+button for each thing that can fix it.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/remote/session.rs` | What the chip and its menu say, the fixes of a card, and whether what was found on the server fixes it |
+| `crates/fleetify-host/src/remote_servers.rs` (`is_fixed`) | Looking at the server again |
+| `apps/gpui/src/chat/server_chip.rs`, `refusal.rs` | The GPUI app's |
+| `apps/macos/Fleetify/Chat/ServerChipView.swift`, `RefusalCardView.swift` | The macOS app's |
+| `crates/fleetify-ffi/src/chat/server.rs` | What Swift sees of it |
+
+An agent's sign-in or install opens in [a terminal](#a-terminal), and the server is looked
+at again once that ended well.
+
+**Left out:** "Pick another folder", for a session whose folder is gone. It needs the row
+that a new session is set up with, under a session that has started.
+
+**Checked on Linux** with a stand-in for `ssh` that only says what it would run in a
+terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that
+isn't installed. Without today's: "Check again" before and after, the install that ends
+well, a server that can't be reached and one that allows no port forwarding. The macOS
+app's model over the same, without a window; and in CI's pictures the chip, its menu and a
+turn that a server which can't be reached refused.
+
+**Not checked:** a real server, an agent's real sign-in or install there.
+
+## A terminal
+
+`workspace/xterm-shell.tsx` and `remote/remote-terminal-dialog.tsx`. A server's menu in
+Settings → Remote opens one on it.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-content/src/terminal/` | The screen, on `alacritty_terminal`: what a program writes becomes lines of letters with their colours (`mod.rs`, `frame.rs`), a key or the mouse becomes what the program reads (`keys.rs`, `mouse.rs`), and the colours and the cursor's blinking (`theme.rs`) |
+| `crates/fleetify-host/src/terminal.rs` | A terminal with its program: what it is opened for, how it ends, and its size, which the program hears of once it stays for 80 ms |
+| `apps/gpui/src/terminal/` | The GPUI app's: the pointer, the scrollbar and the clipboard (`mod.rs`), the keyboard and input methods (`input.rs`), the drawing (`paint.rs`), and the dialog (`dialog.rs`) |
+| `apps/macos/Fleetify/UI/TerminalPane.swift`, `Model/TerminalModel.swift` | The macOS app's, an AppKit view that draws with Core Text; the dialog is `Settings/Remote/ServerTerminalView.swift` |
+| `crates/fleetify-ffi/src/terminal.rs` | What Swift sees of it |
+
+- **The keyboard** is the terminal's, Escape and Tab among it, so only Close closes the
+  dialog, which ends the program. In the GPUI app Ctrl+Shift+C and Ctrl+Shift+V copy and
+  paste, also Ctrl+Insert and Shift+Insert, and on Linux what is selected goes to the
+  middle button. On macOS ⌘C, ⌘V, ⌘A and ⌘K are the terminal's, and Option is the
+  program's Meta key.
+- **The mouse** selects letters, words with a second click and lines with a third, and
+  opens a web address with one. A program that asks for the mouse gets it, unless Shift
+  is held, or Option on macOS.
+- **A program can't reach the clipboard** by itself, as today.
+
+**Checked on Linux** with a stand-in for `ssh`, dark and beside today's dialog with the
+same output in it: colours, bold, underlined and turned letters, wide ones, a long line
+that wraps, the wheel, selecting, copying and pasting, `less` with the wheel, a program
+that ends with a code, and one that is ended by Close. The macOS app's model with the
+same stand-in, without a window.
+
+**Not checked:** a real server, input methods, Windows, and on macOS all that CI's
+picture doesn't show: the keyboard, the pointer and the scrollbar.

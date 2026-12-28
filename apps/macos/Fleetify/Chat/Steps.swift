@@ -12,25 +12,28 @@ struct StepRow: View {
 
     @Environment(\.look) private var look
     @Environment(\.textPath) private var path
+    @Environment(\.stepsMessage) private var message
+    @Environment(\.chatReads) private var reads
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
         let key = "call \(step.id)"
         let state = chat.state(of: key)
-        Foldable(key: key, isOpen: state.isOpen) {
+        let isOpen = state.isOpen || reads.opensSteps
+        Foldable(key: key, isOpen: isOpen) {
             StepBar(
                 summary: step.summary,
                 hint: step.summary,
                 badge: step.failed ? "Failed" : nil,
                 isFailed: step.failed,
                 isRunning: step.running,
-                isOpen: state.isOpen,
+                isOpen: isOpen,
                 icon: step.icon,
-                action: { chat.turn(state, revealing: key) },
+                action: { if !reads.opensSteps { chat.turn(state, revealing: key) } },
                 words: { StepWords(step: step, isLit: $0) }
             )
         } below: {
-            StepCard(step: step, message: path.part)
+            StepCard(step: step, message: message ?? path.part)
                 .padding(.top, 4)
                 .padding(.bottom, 10)
                 .padding(.leading, 23)
@@ -46,19 +49,21 @@ struct StepGroup: View {
     let steps: [ChatStep]
 
     @Environment(\.look) private var look
+    @Environment(\.chatReads) private var reads
     @Environment(ChatModel.self) private var chat
 
     var body: some View {
         let key = "group \(steps.first?.id ?? "")"
         let state = chat.state(of: key)
-        Foldable(key: key, isOpen: state.isOpen) {
+        let isOpen = state.isOpen || reads.opensSteps
+        Foldable(key: key, isOpen: isOpen) {
             StepBar(
                 summary: summary,
                 hint: nil,
                 badge: failed > 0 ? "\(failed) failed" : nil,
-                isOpen: state.isOpen,
+                isOpen: isOpen,
                 icon: icon,
-                action: { chat.turn(state, revealing: key) },
+                action: { if !reads.opensSteps { chat.turn(state, revealing: key) } },
                 words: { isLit in
                     Line(summary, Typography.Size.s13, spacing: -0.005).foregroundStyle(isLit ? look.high : look.med)
                 }
@@ -78,11 +83,19 @@ struct StepGroup: View {
 struct AgentRow: View {
     let title: String
     let status: AgentRun?
+    /// The ID of the agent, while its run is known.
+    let run: String?
 
     @Environment(\.look) private var look
     @Environment(AppModel.self) private var app
+    @Environment(ChatModel.self) private var chat
 
-    @MainActor private func open() { app.notHereYet("The agent's run") }
+    @MainActor private func open() {
+        guard let run else { return }
+        // Only a chat's own page has a place for it.
+        guard app.beside != nil else { return app.notHereYet("The agent's run") }
+        app.workspace.openRun(of: run, in: chat.session)
+    }
 
     var body: some View {
         let isRunning = status == .running
@@ -100,7 +113,7 @@ struct AgentRow: View {
             isRunning: isRunning,
             isOpen: false,
             icon: Glyph.bot.rawValue,
-            action: status == nil ? nil : open,
+            action: run == nil ? nil : open,
             words: { isLit in
                 HStack(spacing: 6) {
                     Line(isRunning ? "Running agent" : "Ran agent", Typography.Size.s13, spacing: -0.005)

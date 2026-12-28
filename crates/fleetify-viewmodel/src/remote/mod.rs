@@ -1,7 +1,11 @@
 //! The user's servers (`stores/remote-store.ts`): the saved ones with where
 //! each connection stands, and ssh's questions.
 
+pub mod attached;
+pub mod folders;
 mod form;
+pub mod run;
+pub mod session;
 mod words;
 
 use std::collections::HashMap;
@@ -12,8 +16,8 @@ use fleetify_client::protocol::{
 
 pub use form::{changes, is_same_place, Form, Source};
 pub use words::{
-    defaults, found, in_use, next_step, place, reached, refusal, retry_note, standing, where_it_is,
-    Asked, Deed, Found, Step, MODES, POLICIES,
+    defaults, destination, found, in_use, next_step, place, reached, refusal, retry_note, standing,
+    where_it_is, Asked, Deed, Found, Step, MODES, POLICIES,
 };
 
 /// What is known of the servers.
@@ -58,6 +62,15 @@ impl Servers {
         opened
             .and_then(|id| prompts.find(|prompt| prompt.id == *id))
             .or_else(|| self.prompts.iter().find(|prompt| prompt.interactive))
+    }
+
+    /// What ssh asks for the server `id`, by its ID.
+    pub fn question_of(&self, id: &str) -> Option<&str> {
+        if let Some(ServerState::NeedsYou { prompt_id }) = self.get(id).map(|of| &of.state) {
+            return Some(prompt_id);
+        }
+        let asked = self.prompts.iter().find(|asked| asked.connection_id == id);
+        asked.map(|asked| &*asked.id)
     }
 
     /// Takes what the socket says. Whether the list has to be read again.

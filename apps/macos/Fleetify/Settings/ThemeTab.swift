@@ -24,10 +24,9 @@ struct ThemeTab: View {
             )
             .frame(maxWidth: Self.intro, alignment: .leading)
             HStack(alignment: .top, spacing: 12) {
-                ForEach(ChatStyle.allCases, id: \.self) { style in
-                    // Only one of them is in this app so far.
-                    StyleCard(style: style, isPicked: style == .clean) {
-                        if style != .clean { app.notHereYet("This chat style") }
+                ForEach(ChatStyle.all, id: \.self) { style in
+                    StyleCard(style: style, isPicked: style == app.chatReads.style) {
+                        app.read(as: ChatReads(style: style, view: app.chatReads.view))
                     }
                 }
             }
@@ -140,11 +139,10 @@ private struct Bar: View {
     }
 }
 
-/// How a chat reads.
-private enum ChatStyle: CaseIterable {
-    case reading, clean, focused
+extension ChatStyle {
+    fileprivate static let all: [ChatStyle] = [.reading, .clean, .focused]
 
-    var name: String {
+    fileprivate var name: String {
         switch self {
         case .reading: "Reading"
         case .clean: "Clean"
@@ -152,7 +150,7 @@ private enum ChatStyle: CaseIterable {
         }
     }
 
-    var hint: String {
+    fileprivate var hint: String {
         switch self {
         case .reading: "Serif text in a narrow column, each turn's steps in one line"
         case .clean: "Sans text with every step shown inline"

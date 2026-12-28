@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Window,
 };
 
-use crate::assets::Icon;
+use crate::assets::{serif, Icon};
 use crate::chat::code::coloured;
 use crate::chat::ink::{stacked, Flow, Ink};
 use crate::state::follow_link;
@@ -33,7 +33,12 @@ pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut Ap
     };
     let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
     let flows = writer.blocks(&top, ink.width, Around::Page, window, cx);
-    stacked(flows, ink.palette.scale)
+    let flow = stacked(flows, ink.palette.scale);
+    if !ink.measure.is_serif {
+        return flow;
+    }
+    let body = div().w_full().font_family(serif(cx)).child(flow.body);
+    Flow::new(flow.top, flow.bottom, body)
 }
 
 /// What a text stands in.
@@ -101,7 +106,7 @@ impl Writer<'_> {
                 // Text that stands in no paragraph has no space around it.
                 let color = match around {
                     Around::Quote => self.ink.palette.low(),
-                    _ => self.ink.palette.high(),
+                    _ => self.ink.color(),
                 };
                 let body = self.paragraph(&rest[..inline], width, color, window, cx);
                 flows.push(Flow::new(0.0, 0.0, body));
@@ -122,8 +127,7 @@ impl Writer<'_> {
         let ink = self.ink;
         let flow = match &self.content.nodes[at].kind {
             Kind::Paragraph => {
-                let color = ink.palette.high();
-                let body = self.paragraph(&self.inside(at), width, color, window, cx);
+                let body = self.paragraph(&self.inside(at), width, ink.color(), window, cx);
                 Flow::new(0.0, ink.sized(ink.measure.gap), body)
             }
             Kind::Heading { level } => self.heading(at, *level, width),
@@ -182,6 +186,20 @@ impl Writer<'_> {
             // The React UI gives these no look of their own.
             _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
         };
+        let is_page = self.ink.measure.is_page;
+        let (size, weight, spacing, top, bottom) = match level {
+            _ if !is_page => (size, weight, spacing, top, bottom),
+            1 => (first, 600.0, 0.0, 0.0, 12.0),
+            2 => (second, 600.0, 0.0, 24.0, 8.0),
+            3 => (third, 600.0, 0.0, 18.0, 6.0),
+            4 => (sizes::S13, 600.0, 0.0, 14.0, 4.0),
+            _ => (size, weight, spacing, top, bottom),
+        };
+        let (weight, spacing) = if self.ink.measure.is_serif && level <= 3 {
+            (600.0, tracking::MINUS_10)
+        } else {
+            (weight, spacing)
+        };
         let look = Look {
             color: Some(self.ink.palette.high()),
             weight: Some(FontWeight(weight)),
@@ -194,7 +212,14 @@ impl Writer<'_> {
         let text = self.text(inline, false).spacing(spacing).within(px(width));
         let body = div()
             .text_size(px(self.ink.sized(size)))
-            .line_height(relative(1.5))
+            .line_height(relative(match (is_page, level) {
+                (true, 1) => 1.3,
+                (true, _) => 1.65,
+                (false, _) => 1.5,
+            }))
+            .when(is_page && level == 2, |body| {
+                body.pb(px(5.0)).border_b_1().border_color(self.ink.line())
+            })
             .child(text);
         Flow::new(self.ink.sized(top), self.ink.sized(bottom), body)
     }
@@ -431,7 +456,11 @@ impl Writer<'_> {
                 ..look.clone()
             },
             Kind::Strong => Look {
-                weight: Some(FontWeight(f32::from(weight::SEMIBOLD))),
+                weight: Some(FontWeight(if ink.measure.is_serif {
+                    650.0
+                } else {
+                    f32::from(weight::SEMIBOLD)
+                })),
                 color: Some(ink.palette.high()),
                 ..look.clone()
             },
@@ -484,10 +513,10 @@ impl Writer<'_> {
             return text;
         }
         let links = Rc::new(inline.links);
-        let state = self.ink.state.clone();
+        let (state, session) = (self.ink.state.clone(), self.ink.session.clone());
         text.on_link(move |nth, window, cx| {
             if let Some(target) = links.get(nth) {
-                follow_link(&state, target, window, cx);
+                follow_link(&state, &session, target, window, cx);
             }
         })
     }
@@ -732,7 +761,7 @@ pub fn code_block(
         .child(label(name.to_owned()))
         .child(ink.copy_button(text.clone(), window, cx));
     let code = ink
-        .text(coloured(&text, language, ink), true)
+        .text(coloured(&text, language, ink, window, cx), true)
         .wrap(Wrap::Never);
     div()
         .w_full()

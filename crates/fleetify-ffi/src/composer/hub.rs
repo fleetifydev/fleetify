@@ -9,7 +9,7 @@ use fleetify_viewmodel::fleet::bar::{Exchange, FleetLine, IDLE};
 use fleetify_viewmodel::fleet::plan::{is_goal, PLANS_NEXT};
 use fleetify_viewmodel::fleet::turn::{fleet_turn, invites, FleetMode, FleetOrder, Mention};
 
-use super::files::Added;
+use super::files::{outgoing, Added};
 use super::sending::Unsent;
 use super::state::MentionRow;
 use super::{Composer, Now};
@@ -303,11 +303,7 @@ impl Now {
             return true;
         }
         let text = self.text.trim().to_owned();
-        let message = Outgoing {
-            text: text.clone(),
-            images: self.files.iter().map(Added::content).collect(),
-            ..Outgoing::default()
-        };
+        let message = outgoing(&text, &self.files);
         for id in &target.ids {
             map.send_to(id, message.clone());
         }
@@ -398,6 +394,7 @@ impl Now {
     pub(super) fn start_fleet(
         &mut self,
         message: Outgoing,
+        text: &str,
         files: &[Added],
         change: SessionChange,
     ) -> bool {
@@ -405,10 +402,10 @@ impl Now {
             return false;
         };
         self.change(change);
-        let text = message.text.clone();
         let chat = &self.links.chat;
-        chat.note(Role::User, Block::Text { text: text.clone() });
-        let unsent = Unsent::new(text, files.to_vec());
+        let said = message.text.clone();
+        chat.note(Role::User, Block::Text { text: said });
+        let unsent = Unsent::new(text.to_owned(), files.to_vec());
         map.start_fleet(message, unsent);
         true
     }

@@ -87,7 +87,7 @@ pub fn chip(draft: &Draft, known: Known) -> Chip {
         title: title.to_owned(),
         is_enabled: false,
     };
-    if !known.has_git {
+    if !has_git_for(draft, known.has_git) {
         return off("Branch", "Git not detected — install Git to use branches");
     }
     if let Some(repository) = draft.repository() {
@@ -123,13 +123,24 @@ pub fn chip(draft: &Draft, known: Known) -> Chip {
     }
 }
 
+/// Whether it can get a worktree of its own.
+pub fn can_have_worktree(draft: &Draft, has_git: bool) -> bool {
+    has_git_for(draft, has_git) && draft.is_ready()
+}
+
+/// Whether there is something for git to work on: not in a container of the
+/// user's, whose files are in there.
+fn has_git_for(draft: &Draft, has_git: bool) -> bool {
+    has_git && draft.container().is_none()
+}
+
 /// What the part of the chip says that turns the worktree on and off.
 pub fn worktree_title(draft: &Draft, has_git: bool) -> &'static str {
-    if !has_git {
+    if !has_git_for(draft, has_git) {
         "Git not detected — worktrees require Git"
     } else if !draft.is_ready() {
         "Pick a folder or repo first"
-    } else if draft.session().use_worktree {
+    } else if draft.gets_worktree() {
         "Working in an isolated worktree — parallel-safe. Click to disable."
     } else {
         "Working directly in the project — no worktree. Click to enable."

@@ -2,6 +2,7 @@
 //! (`layout/session-context-menu.tsx`, `ListMenu` in `layout/sidebar.tsx`).
 
 use fleetify_desktop::system;
+use fleetify_host::chat_export::Format;
 use fleetify_viewmodel::fleet::panel::is_running;
 use fleetify_viewmodel::sessions::list::{GroupBy, Row};
 use gpui::{
@@ -14,7 +15,7 @@ use super::Sidebar;
 use crate::feedback;
 use crate::session_actions;
 use crate::shell::Cancel;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{palette, Palette};
 use crate::title_bar::SORTS;
 use crate::ui::menu::{coming_in, float, note, page, row, separator, Kind, MenuRow};
@@ -329,7 +330,7 @@ enum Action {
     Reset,
     Archive,
     Delete,
-    Export,
+    Export(Format),
     Clear,
     Feedback,
 }
@@ -406,7 +407,7 @@ impl SessionMenu {
             Action::Reset => session_actions::reset(&state, &session, window, cx),
             Action::Archive => state.update(cx, |state, cx| state.archive(id, cx)),
             Action::Delete => session_actions::delete(&state, &session, window, cx),
-            Action::Export => not_here_yet(&state, "Export", window, cx),
+            Action::Export(format) => session_actions::export(&state, &session, format, window, cx),
         }
     }
 
@@ -556,8 +557,8 @@ impl SessionMenu {
         div()
             .child(self.turn(row(Kind::Words, "Export").back(), SessionPage::Main, cx))
             .child(separator(Kind::Words, palette))
-            .child(self.row("Markdown", Action::Export, cx))
-            .child(self.row("JSON", Action::Export, cx))
+            .child(self.row("Markdown", Action::Export(Format::Markdown), cx))
+            .child(self.row("JSON", Action::Export(Format::Json), cx))
     }
 }
 

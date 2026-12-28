@@ -16,11 +16,11 @@ struct ComposerView: View {
     /// How large the page is, and how much of its width there is for this.
     let page: CGSize
     let room: CGFloat
+    /// The widest that it is.
+    var column = Typography.Chat.Clean.column
     /// How much of the page's height is for what else stands over and under it.
     var beside: CGFloat = 0
 
-    /// The widest that it is.
-    private static let most: CGFloat = 780
     /// What is free around it.
     private static let side: CGFloat = 16
 
@@ -29,7 +29,7 @@ struct ComposerView: View {
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var width: CGFloat { max(0, min(room - 2 * Self.side, Self.most)) }
+    private var width: CGFloat { max(0, min(room - 2 * Self.side, column)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -97,7 +97,7 @@ struct ComposerView: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottomLeading) {
-                    OverComposer(composer: composer, width: width)
+                    OverComposer(app: app, composer: composer, width: width, window: page.height)
                 }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
@@ -129,11 +129,13 @@ struct ComposerView: View {
 
     private var row: some View {
         HStack(alignment: .bottom, spacing: 2) {
-            PresenceButton(app: app, composer: composer)
+            PresenceButton(composer: composer)
                 .padding(.bottom, 2)
             let isOnMap = composer.isOnMap
-            ComposerField(composer: composer, width: max(0, width - (isOnMap ? 92 : 152) - composer.arrow))
+            let rest = (isOnMap ? 92 : 152) + composer.arrow + composer.serversWidth
+            ComposerField(composer: composer, width: max(0, width - rest))
             if !isOnMap {
+                if let servers = composer.state.servers { ServersButton(composer: composer, servers: servers) }
                 // A menu that is wider than what is free beside it moves back.
                 let free = (page.width - width) / 2 + 89
                 Tool(composer: composer, which: .attach, title: "Attach, mention a file, run a command", icon: .plus) {
@@ -203,8 +205,11 @@ private struct Raised: ViewModifier {
 
 /// What is open over the unit.
 private struct OverComposer: View {
+    let app: AppModel
     let composer: ComposerModel
     let width: CGFloat
+    /// How high the window is.
+    let window: CGFloat
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -215,6 +220,10 @@ private struct OverComposer: View {
                     .transition(.runPanel)
             } else if composer.open == .mode, let onMap = composer.state.onMap {
                 FleetModeMenu(composer: composer, onMap: onMap)
+            } else if composer.open == .agent, let card = composer.card, let lately = composer.lately {
+                PresenceCardView(composer: composer, card: card, lately: lately, window: window)
+            } else if composer.open == .servers, let servers = composer.state.servers, servers.refusal == nil {
+                ServersMenu(app: app, composer: composer, servers: servers)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -267,10 +276,10 @@ private struct Chips: View {
         if state.question == nil, !state.files.isEmpty || state.queued != nil {
             Wrapped(gap: 6) {
                 ForEach(state.files, id: \.number) { file in
-                    if file.isImage, let picture = composer.picture(file) {
+                    if case .image = file.kind, let picture = composer.picture(file) {
                         ImageChip(name: file.name, picture: picture) { remove(file) }
                     } else {
-                        FileChip(name: file.name) { remove(file) }
+                        FileChip(file: file) { remove(file) }
                     }
                 }
                 if let queued = state.queued {
@@ -288,21 +297,23 @@ private struct Chips: View {
     }
 }
 
+/// A file, or an element of a web page that the message is about.
 private struct FileChip: View {
-    let name: String
+    let file: ComposerFile
     let remove: @MainActor () -> Void
 
     @Environment(\.look) private var look
 
     var body: some View {
+        let (isElement, isCode) = if case .element(let isCode) = file.kind { (true, isCode) } else { (false, false) }
         HStack(spacing: 6) {
-            Icon(.fileText, 13, stroke: 1.8).foregroundStyle(look.dim)
-            Line(name, Typography.Size.s12).foregroundStyle(look.med)
-            Cross(name: "Remove \(name)", action: remove)
+            Icon(isElement ? .squareMousePointer : .fileText, 13, stroke: 1.8).foregroundStyle(look.dim)
+            Line(file.name, isCode ? 11.5 : Typography.Size.s12, isCode: isCode).foregroundStyle(look.med)
+            Cross(name: isElement ? "Remove this element" : "Remove \(file.name)", action: remove)
         }
         .chip(look.ink(0.06))
         .modifier(AsWideAs(most: 240))
-        .help(name)
+        .help(file.about)
     }
 }
 

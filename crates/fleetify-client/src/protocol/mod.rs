@@ -7,6 +7,7 @@
 mod agents;
 mod chat;
 mod command;
+mod docker;
 mod frames;
 mod ledger;
 mod library;
@@ -21,27 +22,33 @@ mod settings;
 mod usage;
 
 pub use agents::{
-    AgentTemplate, CatalogCheck, Effort, Features, FoundFile, ListedModel, ListedModels, Persona,
-    PluginCommand,
+    AgentTemplate, CatalogCheck, Effort, Features, FolderEntry, FoundFile, GitState, ListedModel,
+    ListedModels, Persona, PluginCommand, TextHit,
 };
 pub(crate) use chat::readable;
 pub use chat::{
     AgentModel, Artifact, AttachedServer, Attachment, Compacted, DispatchPhase, DispatchResult,
     DispatchStream, DispatchStreamKind, ExternalOpen, LoginKind, PermissionPrompt, Question,
-    QuestionOption, QuestionPrompt, RemoteRefusal, SlashCommand, SpawnDraft, SpawnForm, SpawnGap,
-    SpawnStatus,
+    QuestionOption, QuestionPrompt, RemoteRefusal, SideAnswered, SideEvent, SlashCommand,
+    SpawnDraft, SpawnForm, SpawnGap, SpawnStatus,
 };
 pub use command::{
     Answer, Command, CommandFrame, FleetTurn, RosterSession, Send, SentImage, SessionElsewhere,
     CONTROL_TTL_MS, SEND_TTL_MS,
+};
+pub(crate) use docker::{AgentInside, DockerContainers, DockerImages};
+pub use docker::{
+    ComposeFile, ContainerFolder, ContainerRecipe, ContainerSource, DockerContainer, DockerImage,
+    DockerStatus,
 };
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,
 };
 pub(crate) use ledger::FleetAnswer;
 pub use ledger::{
-    Activity, FleetSnapshot, FleetSnapshotSession, LastDeed, MemoryItem, NamedRouter,
-    RoutingDecision, RoutingSummary, RoutingTotals, SessionDetail, Todo, UserMemory,
+    Activity, AgentMemory, FleetSnapshot, FleetSnapshotSession, InstructionFile, LastDeed,
+    MemoryFile, MemoryItem, NamedRouter, ProjectNote, RoutingDecision, RoutingSummary,
+    RoutingTotals, SessionDetail, Todo, UserMemory,
 };
 pub use library::{
     HandlerFile, HookDraft, HookMode, HookSpec, LibraryDraft, LibraryItem, LibraryKind,
@@ -69,14 +76,15 @@ pub(crate) use providers::{
     AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, RoutingModels,
 };
 pub use remote::{
-    ConfigHost, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server, ServerEvent, ServerFailure,
-    ServerMode, ServerPolicy, ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef,
-    SshPrompt, SshPromptKind, StateOf, WindowsProbe,
+    ConfigHost, EntryKind, Platform, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server,
+    ServerEntry, ServerEvent, ServerFailure, ServerFolder, ServerMode, ServerPlace, ServerPolicy,
+    ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef, SshPrompt, SshPromptKind,
+    StateOf, ToAttach, WindowsProbe,
 };
-pub(crate) use remote::{ServerInUse, TestAnswer};
+pub(crate) use remote::{ServerInUse, ServerStands, TestAnswer};
 pub use session::{
-    is_display_only, AgentMessage, Cloned, KeptConversation, Message, NewSession, RemoteBranches,
-    Session, SessionChange, StatusChange, Stopped,
+    is_display_only, AgentMessage, Cloned, GitDiff, KeptConversation, Message, NewSession,
+    RemoteBranches, RunsAt, Session, SessionChange, StatusChange, Stopped, TaskOutput,
 };
 pub use settings::{AgentMode, ElsewhereQuestion, ElsewhereSwitch};
 pub(crate) use settings::{ElsewhereSwitches, KeptAgentMode, Rules, Switched};

@@ -8,7 +8,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fleetify_content::directives::strip_streaming;
 use fleetify_tokens::typography::chat::clean;
 use fleetify_tokens::typography::size as sizes;
-use fleetify_viewmodel::chat::{reading, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::chat::turns::{self, Item, Reads};
+use fleetify_viewmodel::chat::{
+    reading, ChatTranscriptVm, CompactionState, Message, Subagent, Transcript,
+};
 use fleetify_viewmodel::mentions::Mentions;
 use fleetify_viewmodel::observe::{Observable, Shown};
 use gpui::{
@@ -19,9 +22,10 @@ use gpui::{
 };
 
 use crate::assets::mono;
-use crate::chat::ink::{Ink, Kept};
+use crate::chat::ink::{column, Ink, Kept};
 use crate::chat::menu;
 use crate::chat::message::{live, message, progress};
+use crate::chat::turn::turn;
 use crate::overlays::Overlays;
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -65,6 +69,8 @@ enum Row {
     Top,
     /// A message, by its ID.
     Message(SharedString),
+    /// An agent's turn, its work folded.
+    Turn(SharedString),
     /// The answer that is being written.
     Live,
     /// What else goes on.
@@ -82,6 +88,12 @@ pub struct TranscriptView {
     shown: Shown<Transcript>,
     /// The messages to show, made of `source`.
     messages: Vec<Arc<Message>>,
+    /// What shows of them as the user reads it, each with the place of its first
+    /// message.
+    items: Vec<(usize, Item)>,
+    /// Those are to be made anew.
+    is_stale: bool,
+    reads: Reads,
     source: Arc<Vec<Arc<Message>>>,
     /// How many of them show.
     window: usize,
@@ -104,11 +116,34 @@ pub struct TranscriptView {
     width: f32,
     /// Whether a header lies over its start.
     has_header: bool,
+    /// The agent whose run it shows, in place of the chat.
+    run: Option<Run>,
     selecting: Option<gpui::Point<Pixels>>,
     /// Draws the seconds of a compaction as they pass.
     ticks: Option<Task<()>>,
     focus: FocusHandle,
     _follows: Task<()>,
+}
+
+/// Draws what is over an agent's run, or under it.
+pub type Around = fn(&Subagent, bool, Palette) -> AnyElement;
+
+/// What an agent does that the chat's own started.
+struct Run {
+    id: String,
+    shown: Option<Arc<Subagent>>,
+    /// What it did, as a chat.
+    log: Transcript,
+    around: Around,
+}
+
+impl Run {
+    fn around(&self, is_under: bool, palette: Palette) -> AnyElement {
+        match &self.shown {
+            Some(agent) => (self.around)(agent, is_under, palette),
+            None => div().into_any_element(),
+        }
+    }
 }
 
 /// The last text of an answer shows letter by letter.
@@ -166,6 +201,7 @@ impl TranscriptView {
     ) -> Self {
         let follows = follow(chat.transcript().clone(), cx);
         cx.observe(&state, |this, state, cx| {
+            this.read_as(state.read(cx).reads(), cx);
             let mentions = Mentions::new(state.read(cx).names());
             if *this.mentions != mentions {
                 this.mentions = Rc::new(mentions);
@@ -176,6 +212,7 @@ impl TranscriptView {
         cx.on_release(|this, cx| this.kept.drop_pictures(cx))
             .detach();
         let mentions = Mentions::new(state.read(cx).names());
+        let reads = state.read(cx).reads();
         let rows = vec![Row::Top, Row::Bottom];
         let list = ListState::new(rows.len(), ListAlignment::Top, px(800.0)).measure_all();
         Self {
@@ -184,6 +221,9 @@ impl TranscriptView {
             chat,
             shown: Shown::default(),
             messages: Vec::new(),
+            items: Vec::new(),
+            is_stale: false,
+            reads,
             source: Arc::default(),
             window: WINDOW,
             rows,
@@ -199,6 +239,7 @@ impl TranscriptView {
             drawn: Instant::now(),
             width: 0.0,
             has_header: true,
+            run: None,
             selecting: None,
             ticks: None,
             focus: cx.focus_handle(),
@@ -211,7 +252,50 @@ impl TranscriptView {
     }
 
     pub fn transcript(&self) -> &Transcript {
-        &self.shown.snapshot
+        match &self.run {
+            Some(run) => &run.log,
+            None => &self.shown.snapshot,
+        }
+    }
+
+    /// Without a header over its start.
+    pub fn bare(mut self) -> Self {
+        self.has_header = false;
+        self
+    }
+
+    /// Shows what the agent `id` does that the chat's own started, in place of
+    /// the chat. `around` draws what is over and under it.
+    pub fn of_run(mut self, id: &str, around: Around) -> Self {
+        self.run = Some(Run {
+            id: id.to_owned(),
+            shown: None,
+            log: Transcript::default(),
+            around,
+        });
+        self.has_header = false;
+        self
+    }
+
+    /// Takes over what the agent did since. Whether that is anything.
+    fn read_run(&mut self) -> bool {
+        let Some(run) = &mut self.run else {
+            return true;
+        };
+        let agents = &self.shown.snapshot.subagents;
+        let now = agents.iter().find(|agent| agent.id == run.id);
+        let is_same = match (now, &run.shown) {
+            (Some(now), Some(before)) => Arc::ptr_eq(now, before),
+            (now, before) => now.is_none() && before.is_none(),
+        };
+        if !is_same {
+            run.log = now.map(|now| now.transcript()).unwrap_or_default();
+            run.shown = now.cloned();
+            // What is under it may be another.
+            let last = self.rows.len() - 1;
+            self.list.remeasure_items(last..last + 1);
+        }
+        !is_same
     }
 
     /// Tells how wide the page is.
@@ -252,12 +336,15 @@ impl TranscriptView {
     }
 
     fn is_working(&self) -> bool {
-        self.shown.snapshot.turn.running
+        self.transcript().turn.running
     }
 
     /// Takes over what the transcript became.
     fn changed(&mut self, was_working: bool, cx: &mut Context<Self>) {
-        let now = self.shown.snapshot.clone();
+        if !self.read_run() {
+            return;
+        }
+        let now = self.transcript().clone();
         let before = std::mem::replace(&mut self.source, now.messages.clone());
         let is_new = !Arc::ptr_eq(&before, &now.messages);
         if is_new {
@@ -274,6 +361,7 @@ impl TranscriptView {
                 self.window = self.window.max(shown);
             }
             self.keep_places(&had);
+            self.is_stale = true;
         }
         let last = now.answer.iter().rev().find_map(|block| block.text());
         self.typing
@@ -294,8 +382,7 @@ impl TranscriptView {
         cx.notify();
     }
 
-    /// Forgets what was kept by a message's place when the places changed,
-    /// and measures again what changed.
+    /// Forgets what was kept by a message's place when the places changed.
     fn keep_places(&mut self, had: &[Arc<Message>]) {
         let same = had
             .iter()
@@ -306,13 +393,27 @@ impl TranscriptView {
             self.kept.moved();
             self.texts.clear();
         }
-        let start = self.start();
-        for at in start..same {
-            if had[at] != self.messages[at] {
-                let row = at - start + 1;
-                self.list.remeasure_items(row..row + 1);
-            }
+    }
+
+    /// Takes over how the user wants to read the chats.
+    fn read_as(&mut self, reads: Reads, cx: &mut Context<Self>) {
+        if self.reads == reads {
+            return;
         }
+        self.reads = reads;
+        self.is_stale = true;
+        self.texts.clear();
+        if self.is_away {
+            self.keep_place(Self::lay_out);
+        } else {
+            self.lay_out();
+        }
+        self.list.remeasure();
+        self.settling = 2;
+        if !self.is_away {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
     }
 
     /// The first message that shows.
@@ -320,21 +421,31 @@ impl TranscriptView {
         self.messages.len().saturating_sub(self.window)
     }
 
+    /// Makes the items anew where they may have changed: not with every part of an
+    /// answer that is written. Gives those before.
+    fn read_items(&mut self) -> Option<Vec<(usize, Item)>> {
+        std::mem::take(&mut self.is_stale).then(|| {
+            let start = self.start();
+            let items = turns::items(&self.messages[start..], self.reads);
+            let items = items.into_iter().map(|(at, item)| (start + at, item));
+            std::mem::replace(&mut self.items, items.collect())
+        })
+    }
+
     /// Makes the rows anew, and tells the list which ones changed.
     fn lay_out(&mut self) {
-        let now = &self.shown.snapshot;
+        let had = self.read_items();
+        let now = self.transcript();
         let is_compacting = now
             .compaction
             .as_ref()
             .is_some_and(|compaction| compaction.state == CompactionState::Running);
         let has_answer = !now.answer.is_empty() || !now.calls.is_empty();
         let mut rows = vec![Row::Top];
-        let shown = &self.messages[self.start()..];
-        rows.extend(
-            shown
-                .iter()
-                .map(|message| Row::Message(message.id.clone().into())),
-        );
+        rows.extend(self.items.iter().map(|(_, item)| match item {
+            Item::Message(message) => Row::Message(message.id.clone().into()),
+            Item::Turn(turn) => Row::Turn(turn.id.to_string().into()),
+        }));
         if self.is_working() && has_answer && !is_compacting {
             rows.push(Row::Live);
         }
@@ -350,11 +461,23 @@ impl TranscriptView {
                     self.kept.left("live");
                     self.kept.arrives("live");
                 }
-                Row::Top | Row::Progress | Row::Bottom => {}
+                Row::Turn(_) | Row::Top | Row::Progress | Row::Bottom => {}
             }
         }
         if !range.is_empty() || count > 0 {
-            self.list.splice(range, count);
+            self.list.splice(range.clone(), count);
+        }
+        // A row that stays may show something else, and be higher or lower.
+        let before = (1..range.start).map(|at| (at, at));
+        let ends = range.start + count;
+        let after = (range.end..self.rows.len()).zip(ends..);
+        for (was, now) in before.chain(after).filter(|_| had.is_some()) {
+            let had = had.as_deref().unwrap_or_default();
+            let was = was.checked_sub(1).and_then(|at| had.get(at));
+            let shown = self.items.get(now - 1);
+            if was.zip(shown).is_some_and(|(was, now)| was.1 != now.1) {
+                self.list.remeasure_items(now..now + 1);
+            }
         }
         self.rows = rows;
     }
@@ -362,6 +485,7 @@ impl TranscriptView {
     fn show_earlier(&mut self, cx: &mut Context<Self>) {
         self.keep_place(|this| {
             this.window += MORE;
+            this.is_stale = true;
             this.lay_out();
         });
         cx.notify();
@@ -392,12 +516,13 @@ impl TranscriptView {
             same.or_else(|| match row {
                 // What was being written is a message now. The card of an
                 // error may have come after it.
-                Row::Live => self
-                    .rows
-                    .iter()
-                    .position(|one| matches!(one, Row::Message(_)) && !had.contains(one)),
+                Row::Live => self.rows.iter().position(|one| {
+                    matches!(one, Row::Message(_) | Row::Turn(_)) && !had.contains(one)
+                }),
                 // A message gets another ID when it is stored.
-                Row::Message(_) => (self.rows.len() + top.item_ix).checked_sub(had.len()),
+                Row::Message(_) | Row::Turn(_) => {
+                    (self.rows.len() + top.item_ix).checked_sub(had.len())
+                }
                 Row::Top | Row::Progress | Row::Bottom => None,
             })
         });
@@ -504,7 +629,7 @@ impl TranscriptView {
     fn scroll_by(&mut self, step: Pixels) {
         self.list.scroll_by(step);
         self.is_away = self.below() - step > AWAY;
-        let history = &self.shown.snapshot.history;
+        let history = &self.transcript().history;
         let is_near = step < px(0.0) && self.above() + step < NEAR_START;
         if is_near && history.loaded && history.older && !history.loading_older {
             self.chat.load_older();
@@ -543,7 +668,7 @@ impl TranscriptView {
     }
 
     fn column(&self) -> f32 {
-        (self.width - THUMB).min(clean::COLUMN + 2.0 * BESIDE) - 2.0 * BESIDE
+        (self.width - THUMB).min(column(self.reads.style) + 2.0 * BESIDE) - 2.0 * BESIDE
     }
 
     fn ink(&self, window: &Window, cx: &App) -> Ink {
@@ -556,6 +681,7 @@ impl TranscriptView {
             self.session.clone(),
             self.column(),
         )
+        .read_as(self.reads)
     }
 
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -563,29 +689,36 @@ impl TranscriptView {
             return div().into_any_element();
         };
         let ink = self.ink(window, cx);
-        let first = self.start();
         let content = match &row {
-            Row::Top => Some(self.top(ink.palette, cx)),
-            Row::Message(id) => {
-                let at = first + ix - 1;
-                let shown = self.messages.get(at).cloned();
-                shown.and_then(|shown| {
+            Row::Top => {
+                let over = self.run.as_ref().map(|run| run.around(false, ink.palette));
+                let top = self.top(ink.palette, cx);
+                Some(div().child(top).children(over).into_any_element())
+            }
+            Row::Message(id) | Row::Turn(id) => {
+                let shown = self.items.get(ix - 1).cloned();
+                shown.and_then(|(at, shown)| {
+                    let (transcript, mentions) = (self.transcript().clone(), self.mentions.clone());
                     let ink = ink.of_item(at, Some(&**id));
-                    let (transcript, mentions) =
-                        (self.shown.snapshot.clone(), self.mentions.clone());
-                    window.with_id(id.clone(), |window| {
-                        message(&shown, &transcript, &mentions, &ink, window, cx)
+                    window.with_id(id.clone(), |window| match shown {
+                        Item::Message(shown) => {
+                            message(&shown, &transcript, &mentions, &ink, window, cx)
+                        }
+                        Item::Turn(shown) => Some(turn(&shown, &transcript, &ink, window, cx)),
                     })
                 })
             }
             Row::Live => {
                 let ink = ink.of_item(self.messages.len(), None);
-                let transcript = self.shown.snapshot.clone();
+                let transcript = self.transcript().clone();
                 let typed = self.typing.text().to_owned();
                 Some(window.with_id("live", |window| live(&transcript, &typed, &ink, window, cx)))
             }
             Row::Progress => Some(self.progress(&ink, cx)),
-            Row::Bottom => Some(div().h(px(BELOW)).into_any_element()),
+            Row::Bottom => Some(match &self.run {
+                Some(run) => run.around(true, ink.palette),
+                None => div().h(px(BELOW)).into_any_element(),
+            }),
         };
         div()
             .id(("row", ix))
@@ -641,7 +774,7 @@ impl TranscriptView {
     /// What goes on below the messages: a container that starts, or a
     /// compaction.
     fn progress(&mut self, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
-        let now = &self.shown.snapshot;
+        let now = self.transcript().clone();
         let container = now.container.as_ref().map(|container| {
             let says = if container.detail.is_empty() {
                 container.step.clone()

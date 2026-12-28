@@ -21,6 +21,7 @@ use crate::assets::Icon;
 use crate::chat::ink::{stacked, whole, Flow, Ink, GLIDE};
 use crate::chat::markdown::markdown;
 use crate::chat::notices::notice;
+use crate::chat::refusal::Refusal;
 use crate::state::{open_page, AppState};
 use crate::theme::hsla;
 use crate::ui::button::pressable;
@@ -34,7 +35,13 @@ const SEMIBOLD: FontWeight = FontWeight(weight::SEMIBOLD as f32);
 const INNER: f32 = 9.0;
 
 /// The card of a block that has one.
-pub fn card(block: &Block, ink: &Ink, window: &mut Window, cx: &mut App) -> Option<Flow> {
+pub fn card(
+    message: &str,
+    block: &Block,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Flow> {
     match block {
         Block::Citations { items } => pages(items, ink, window, cx),
         Block::Artifact(made) => Some(artifact(made, ink, window, cx)),
@@ -63,8 +70,13 @@ pub fn card(block: &Block, ink: &Ink, window: &mut Window, cx: &mut App) -> Opti
         }
         Block::CliLogin(login) => cli_login(login, ink),
         Block::ResourceCard { card_kind, data } => notice(card_kind, data, ink, window, cx),
-        Block::RemoteRefusal(refusal) if !refusal.ready => {
-            Some(plain_card(&refusal.message, None, ink))
+        Block::RemoteRefusal(card) => {
+            let shown =
+                window.use_keyed_state(SharedString::from(message.to_owned()), cx, |_, _| {
+                    Refusal::new(ink.state.clone(), card.clone(), message.to_owned())
+                });
+            shown.update(cx, |shown, _| shown.show(card));
+            Some(Flow::new(6.0, 6.0, shown))
         }
         _ => None,
     }

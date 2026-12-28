@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// Says where the session works: in a folder, or in a clone of a repository
-/// (`chat/git-source-tab.tsx`).
+/// Says where the session works: in a folder, in a clone of a repository
+/// (`chat/git-source-tab.tsx`), on a server, or in a container.
 struct SourceMenu: View {
     let app: AppModel
     let composer: ComposerModel
@@ -25,10 +25,11 @@ struct SourceMenu: View {
             .padding(.bottom, 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(alignment: .bottom) { SetupLine() }
-            if draft.state.tab == .git {
-                GitTab(app: app, composer: composer, draft: draft, highest: highest)
-            } else {
-                local
+            switch draft.state.tab {
+            case .git: GitTab(app: app, composer: composer, draft: draft, highest: highest)
+            case .remote: RemoteTab(app: app, composer: composer, draft: draft, highest: highest)
+            case .container: ContainerTab(composer: composer, draft: draft, highest: highest)
+            case .local: local
             }
         }
     }
@@ -36,11 +37,7 @@ struct SourceMenu: View {
     private func tab(_ source: DraftSource, _ name: String) -> some View {
         let isOn = draft.state.tab == source
         return Press(name, radius: 4) {
-            switch source {
-            case .local, .git: draft.act { $0.lookAt(tab: source) }
-            case .remote: notHereYet("Starting on a server")
-            case .container: notHereYet("Starting in a container")
-            }
+            draft.act { $0.lookAt(tab: source) }
         } content: { isHovered in
             let isLit = isOn || isHovered
             Line(name, SetupText.size, isOn ? .semibold : .medium)
@@ -54,11 +51,6 @@ struct SourceMenu: View {
         }
         .fixedSize()
         .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-
-    private func notHereYet(_ what: String) {
-        composer.close()
-        app.notHereYet(what)
     }
 
     private var local: some View {

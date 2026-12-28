@@ -5,6 +5,7 @@ pub mod agents;
 pub mod chat;
 mod clock;
 mod collation;
+pub mod container;
 pub mod draft;
 pub mod feedback;
 pub mod first_setup;
@@ -27,6 +28,7 @@ pub mod tool_names;
 pub mod tour;
 pub mod usage;
 mod work;
+pub mod workspace;
 
 pub use collation::Collation;
 pub use work::Closed;

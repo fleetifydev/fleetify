@@ -14,8 +14,7 @@ use gpui::{
     TransformationMatrix, Window,
 };
 
-use super::Composer;
-use crate::state::not_here_yet;
+use super::{noted, Composer};
 use crate::theme::{curve, Palette};
 use crate::ui::button::{faded, pressable, soft_ring};
 use crate::ui::icon::paint_svg;
@@ -281,44 +280,50 @@ fn paint(bounds: Bounds<Pixels>, lengths: [f32; 3], window: &mut Window, cx: &mu
 }
 
 /// The mark's button. What the agent does and did, in a card, isn't here yet.
-pub(super) fn button(
-    place: &Place,
-    presence: Presence,
-    palette: Palette,
-    window: &mut Window,
-    cx: &mut Context<Composer>,
-) -> impl IntoElement {
-    const TITLE: &str = "The agent: what it's doing and has done";
-    window.with_id("presence", |window| {
-        let hover = Hover::of("hover", window, cx);
-        let on = hover.is_on(cx);
-        let color = match (presence, on) {
-            (Presence::Asks, _) => gpui::rgb(0xe2_ac_48).into(),
-            (_, true) => palette.high(),
-            (_, false) => palette.med(),
-        };
-        let color = faded("color", color, Duration::from_millis(400), window, cx);
-        let wash = palette.fg(if on { 0.07 } else { 0.0 });
-        let wash = faded("wash", wash, Duration::from_millis(150), window, cx);
-        soft_ring(
-            titled(pressable("presence", TITLE), TITLE),
-            7.0,
-            palette,
-            window,
-            cx,
-        )
-        .justify_center()
-        .flex_none()
-        .size(px(28.0))
-        .mb(px(2.0))
-        .rounded(px(7.0))
-        .bg(wash)
-        .text_color(color)
-        .on_hover(hover.listen())
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(cx.listener(|this, _, window, cx| {
-            not_here_yet(&this.state, "What the agent does", window, cx);
-        }))
-        .child(place.keep(SIZE))
-    })
+impl Composer {
+    /// The button before the field, which opens what the agent does and did.
+    pub(super) fn presence(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const TITLE: &str = "The agent: what it's doing and has done";
+        let is_open = self.is_card_open();
+        let button = window.with_id("presence", |window| {
+            let hover = Hover::of("hover", window, cx);
+            let on = is_open || hover.is_on(cx);
+            let color = match (self.says.0, on) {
+                (Presence::Asks, _) => gpui::rgb(0xe2_ac_48).into(),
+                (_, true) => palette.high(),
+                (_, false) => palette.med(),
+            };
+            let color = faded("color", color, Duration::from_millis(400), window, cx);
+            let wash = palette.fg(if on { 0.07 } else { 0.0 });
+            let wash = faded("wash", wash, Duration::from_millis(150), window, cx);
+            let button = pressable("presence", TITLE);
+            // With the card open, its name would lie over it.
+            let button = if is_open {
+                button
+            } else {
+                titled(button, TITLE)
+            };
+            soft_ring(button, 7.0, palette, window, cx)
+                .justify_center()
+                .size(px(28.0))
+                .rounded(px(7.0))
+                .bg(wash)
+                .text_color(color)
+                .on_hover(hover.listen())
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx)))
+                .child(self.place.keep(SIZE))
+        });
+        div()
+            .relative()
+            .flex_none()
+            .mb(px(2.0))
+            .children(is_open.then(|| noted(&self.opener)))
+            .child(button)
+    }
 }

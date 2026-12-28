@@ -16,13 +16,15 @@ use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
 use fleetify_client::Client;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches;
+use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
-use fleetify_viewmodel::chat::{ChatTranscriptVm, EnhanceError, Transcript};
+use fleetify_viewmodel::chat::element::Element;
+use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
@@ -41,15 +43,18 @@ use dictating::Dictation;
 use files::Added;
 use picking::Picking;
 use sending::{Enhanced, Unsent};
+use servers::Attaching;
 use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
+pub(crate) mod card;
 mod choices;
 mod dictating;
 mod files;
 pub(crate) mod hub;
 mod picking;
 pub(crate) mod sending;
+pub(crate) mod servers;
 pub(crate) mod state;
 mod units;
 
@@ -70,6 +75,8 @@ pub struct Composer {
 #[derive(Clone)]
 pub(crate) struct Links {
     pub chat: ChatTranscriptVm,
+    /// All chats that were open.
+    pub chats: ChatsVm,
     /// The session that the first message starts, if the chat is of one that
     /// isn't started yet.
     pub draft: Option<Arc<Drafting>>,
@@ -78,7 +85,9 @@ pub(crate) struct Links {
     pub sessions: SessionListVm,
     pub agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
-    pub servers: watch::Receiver<Vec<Attachment>>,
+    pub servers: watch::Sender<Vec<Attachment>>,
+    /// The user's servers.
+    pub remote: RemoteServers,
     pub client: Client,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
@@ -134,6 +143,10 @@ struct Now {
     dictation: Dictation,
     git: Git,
     effects: Vec<ComposerEffect>,
+    /// What goes on with the attached servers.
+    attaching: Attaching,
+    /// What the card said last that the agent did.
+    counted: Option<card::Counted>,
 }
 
 /// What comes from elsewhere.
@@ -152,6 +165,8 @@ enum Came {
     },
     Git(Git),
     Microphones(Vec<VoiceDevice>),
+    /// The servers that the session has from now on, or why it hasn't.
+    Attached(Result<Vec<Attachment>, String>),
 }
 
 /// Where what comes is left, and whoever waits is told.
@@ -229,6 +244,8 @@ impl Composer {
             dictation: Dictation::default(),
             git: Git::default(),
             effects: Vec::new(),
+            attaching: Attaching::default(),
+            counted: None,
         };
         now.look_at_voice();
         if let Some(unsent) = links.draft.as_ref().and_then(|draft| draft.take_unsent()) {
@@ -275,13 +292,15 @@ impl Composer {
             }
         });
         let looks_at_models = self.links.runtime.spawn(self.models_change());
+        let looks_at_servers = self.links.runtime.spawn(self.servers_change());
         Arc::new(ComposerUpdates {
             chat: Updates::of(self.links.chat.transcript()),
             sessions: Updates::of(self.links.sessions.sessions()),
             lineup: Updates::of(self.links.agents.lineup()),
-            others: Mutex::new((self.links.servers.clone(), changed)),
+            others: Mutex::new((self.links.servers.subscribe(), changed)),
             asks_git,
             looks_at_models,
+            looks_at_servers,
         })
     }
 
@@ -300,6 +319,11 @@ impl Composer {
     /// The field holds `text`, with the caret at `caret`, in UTF-16 units.
     pub fn typed(&self, text: String, caret: usize) {
         self.now().typed(text, caret);
+    }
+
+    /// Puts words where the caret is.
+    pub fn put_in(&self, words: &str) {
+        self.now().put_in_heard(words);
     }
 
     /// Enter: picks, answers, sends, queues or stops.
@@ -378,6 +402,11 @@ impl Composer {
         self.now().take_in(&text);
     }
 
+    /// Puts a text in the field, instead of what is there.
+    pub fn write(&self, text: String) {
+        self.now().set_text(&text);
+    }
+
     /// Has the agent write the draft better.
     pub fn enhance(&self) {
         self.now().enhance();
@@ -438,11 +467,22 @@ impl Composer {
         self.now().attach_image(media_type, bytes);
     }
 
+    /// Adds an image that has a name.
+    pub fn attach_picture(&self, name: String, media_type: String, bytes: Vec<u8>) {
+        self.now().attach_named(name, media_type, bytes);
+    }
+
+    /// The user picked an element of a web page, and wrote `words` about it.
+    /// Both wait for the user to send them.
+    pub fn attach_element(&self, element: Element, words: &str) {
+        self.now().add_element(element, words);
+    }
+
     /// The image `file`, as a `data:` URL.
     pub fn picture(&self, file: u64) -> Option<String> {
         let now = self.now();
         let added = now.files.iter().find(|added| added.number == file)?;
-        added.file.content.preview.clone()
+        added.file()?.content.preview.clone()
     }
 
     pub fn remove_file(&self, file: u64) {
@@ -569,6 +609,7 @@ impl Now {
         self.look_at_dictation();
         self.forget();
         let (presence, says) = self.voice();
+        let says = self.invites().unwrap_or(says);
         let context = self.context();
         let percent = context.percent();
         let running = self.seen.turn.running;
@@ -606,6 +647,7 @@ impl Now {
             place: self.place(),
             choices_number: self.choices_number,
             on_map: self.on_map(),
+            servers: self.shown_servers(),
         }
     }
 
@@ -618,6 +660,7 @@ impl Now {
                 Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
                 Came::Git(git) => self.git = git,
                 Came::Microphones(listed) => self.take_microphones(listed),
+                Came::Attached(kept) => self.attached(kept),
             }
         }
     }
@@ -660,27 +703,31 @@ impl Now {
         self.dictation.forget(now);
     }
 
-    /// The words for what the agent is at.
-    fn voice(&self) -> (Presence, String) {
-        let folder = self.session();
-        let folder = folder.map(|session| folder_name(&session.project_path));
+    /// Does something with the names of the servers and sessions.
+    fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
         let sessions = &self.sessions.0;
         let agent = |id: &str| {
             let session = sessions.iter().find(|session| session.id == id);
             session.map(|session| session.title.clone())
         };
+        make(Names {
+            server: &|slug| self.server_name(slug),
+            agent: &agent,
+        })
+    }
+
+    /// The words for what the agent is at.
+    fn voice(&self) -> (Presence, String) {
+        let folder = self.session();
+        let folder = folder.map(|session| folder_name(&session.project_path));
         let typing = Typing {
             has_text: self.has_text(),
             folder: folder.filter(|folder| !folder.is_empty()),
             done_in: self.done_in.map(|(took, _)| took),
             is_draft: self.is_draft(),
+            is_fleet: self.links.map.is_some(),
         };
-        let names = Names {
-            server: &|slug| self.server_name(slug),
-            agent: &agent,
-        };
-        let (presence, says) = voice(&self.seen, typing, names);
-        (presence, self.invites().unwrap_or(says))
+        self.with_names(|names| voice(&self.seen, typing, names))
     }
 
     fn does(&self) -> Does {
@@ -717,6 +764,7 @@ pub struct ComposerUpdates {
     others: Mutex<Others>,
     asks_git: JoinHandle<()>,
     looks_at_models: JoinHandle<()>,
+    looks_at_servers: JoinHandle<()>,
 }
 
 #[uniffi::export]
@@ -765,6 +813,7 @@ impl ComposerUpdates {
     pub fn close(&self) {
         self.asks_git.abort();
         self.looks_at_models.abort();
+        self.looks_at_servers.abort();
         self.chat.close();
         self.sessions.close();
         self.lineup.close();
@@ -783,5 +832,6 @@ impl Drop for ComposerUpdates {
     fn drop(&mut self) {
         self.asks_git.abort();
         self.looks_at_models.abort();
+        self.looks_at_servers.abort();
     }
 }

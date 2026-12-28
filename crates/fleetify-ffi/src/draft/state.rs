@@ -1,5 +1,6 @@
 //! What Swift sees of a session that isn't started yet.
 
+use fleetify_viewmodel::container::Chip;
 use fleetify_viewmodel::draft::Source;
 
 /// A session that isn't started yet, at one moment.
@@ -13,6 +14,10 @@ pub struct DraftState {
     pub tab: Source,
     /// What it works in, once that is picked.
     pub place: Option<String>,
+    /// The container that it is to run in.
+    pub container: Option<Chip>,
+    /// The server that its agent runs on. Nothing of git shows then.
+    pub server_id: Option<String>,
     /// The folder the user worked in last.
     pub last_folder: Option<DraftFolder>,
     pub branch: DraftChip,

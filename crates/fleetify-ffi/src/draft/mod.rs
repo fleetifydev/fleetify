@@ -11,11 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fleetify_client::protocol::{RemoteBranches, Session, SessionChange};
+use fleetify_client::protocol::{RemoteBranches, ServerMode, Session, SessionChange};
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
+use fleetify_host::containers::DockerContainers;
 use fleetify_host::github::Told;
 use fleetify_host::new_session::{self, said};
+use fleetify_host::remote_servers::RemoteServers;
+use fleetify_host::server_folders::ServerFolders;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, ChatsVm, Outgoing, Role};
@@ -36,9 +39,12 @@ use crate::composer::sending::Unsent;
 use crate::core::Core;
 use crate::running::Running;
 use crate::updates::Updates;
+use container::Starting;
 use state::{AddressCheck, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState};
 
+pub(crate) mod container;
 mod lists;
+pub(crate) mod remote;
 pub(crate) mod state;
 
 /// How long after a folder was picked its branches are read, and how long after
@@ -75,6 +81,9 @@ struct Links {
     chats: ChatsVm,
     /// It knows who is signed in.
     remembered: UiStateStore,
+    servers: RemoteServers,
+    folders: ServerFolders,
+    docker: DockerContainers,
     runtime: Handle,
 }
 
@@ -103,6 +112,11 @@ struct Now {
     there: Option<There>,
     reads_there: Reading,
     is_switching: bool,
+
+    /// What a folder is picked for, and on which server the user said so: each
+    /// has its own usual one.
+    server_mode: Option<(String, ServerMode)>,
+    starting: Starting,
 
     kept: Vec<Conversation>,
     reads_kept: Reading,
@@ -221,6 +235,12 @@ impl SessionDraft {
                 agents: models.agents.clone(),
                 chats: models.chats.clone(),
                 remembered: core.remembered.clone(),
+                servers: core.servers.clone(),
+                folders: ServerFolders::new(core.servers.clone(), core.link.handle().clone()),
+                docker: DockerContainers::new(
+                    core.link.client().clone(),
+                    core.link.handle().clone(),
+                ),
                 runtime: core.link.handle().clone(),
             },
             now: Mutex::new(Now {
@@ -239,6 +259,8 @@ impl SessionDraft {
                 there: None,
                 reads_there: Reading::default(),
                 is_switching: false,
+                server_mode: None,
+                starting: Starting::default(),
                 kept: Vec::new(),
                 reads_kept: Reading::default(),
                 here_only: false,
@@ -248,6 +270,8 @@ impl SessionDraft {
         });
         own.begin();
         own.follow(core.github.told());
+        own.follow_servers();
+        own.follow_docker();
         Arc::new(Self {
             chat: Arc::new(Chat::of_draft(core, own.clone())),
             own,
@@ -360,6 +384,7 @@ impl Drafting {
         if had != has {
             self.read_history(&mut now);
         }
+        self.follow_container(&mut now);
         drop(now);
         self.tell();
     }
@@ -623,20 +648,26 @@ impl SessionDraft {
         DraftState {
             title: draft.session().title.clone(),
             folder: draft.folder().map(folder),
-            source: draft.source().unwrap_or(now.tab),
+            source: draft.source().unwrap_or(match now.tab {
+                // Until one is picked it works here.
+                Source::Container => Source::Local,
+                tab => tab,
+            }),
+            container: now.container_chip(&self.own.links.docker.watch().borrow()),
             tab: now.tab,
             place: draft.place(),
             last_folder: last,
+            server_id: draft.server().map(|(id, _)| id.to_owned()),
             branch: DraftChip {
                 name: branch.name,
                 title: branch.title,
                 is_enabled: branch.is_enabled,
             },
-            has_worktree: draft.session().use_worktree,
+            has_worktree: draft.gets_worktree(),
             worktree: DraftChip {
                 name: "worktree".to_owned(),
                 title: branches::worktree_title(draft, now.has_git).to_owned(),
-                is_enabled: now.has_git && draft.is_ready(),
+                is_enabled: branches::can_have_worktree(draft, now.has_git),
             },
             history: DraftChip {
                 name: "History".to_owned(),
@@ -679,11 +710,14 @@ impl SessionDraft {
     }
 
     /// The user looks at this kind of place in the menu, or opened that. Their
-    /// repositories are read anew for it.
+    /// repositories and servers are read anew for it.
     pub fn look_at(&self, tab: Source) {
         let mut now = self.own.now();
         now.tab = tab;
         self.own.read_repositories(&mut now);
+        drop(now);
+        self.own.read_servers(tab);
+        self.own.read_containers(tab);
     }
 
     /// Has it work in a clone of one of the [`repositories`](Self::repositories).

@@ -32,7 +32,7 @@ struct StepCard: View {
             Change(file: file, removed: removed, added: added, whole: whole)
         case .read(let file, let numbers, let lines):
             Head { FileLabel(file: file) }
-            ReadLines(numbers: numbers, lines: lines).place(1)
+            ReadLines(path: file.path, numbers: numbers, lines: lines).place(1)
         case .picture(let file, let address):
             Head { FileLabel(file: file) }
             if let picture = chat.picture("step \(step.id)", { address }) {
@@ -152,7 +152,7 @@ private struct FileLabel: View {
     var body: some View {
         let name = "Open \(file.path) in the editor"
         Press(name, radius: 4, hint: name) {
-            app.notHereYet("The editor")
+            app.openFile(file.path)
         } content: { isHovered in
             HStack(spacing: 0) {
                 Line(file.folder, Typography.Size.s12, isCode: true).foregroundStyle(look.dim).fixedSize()
@@ -175,6 +175,7 @@ private struct Terminal: View {
     let whole: String
 
     @State private var isHovered = false
+    @State private var colors = CodeColors()
     @Environment(\.look) private var look
     @Environment(ChatModel.self) private var chat
 
@@ -203,10 +204,7 @@ private struct Terminal: View {
     private var typed: RichContent {
         let sign = TextLook(color: look.dim, isCode: true)
         return RichContent(
-            runs: [
-                TextRun(text: "$\u{a0}", look: sign),
-                TextRun(text: command, look: TextLook(color: look.high, isCode: true)),
-            ],
+            runs: [TextRun(text: "$\u{a0}", look: sign)] + colors.runs(of: command, in: "shell", look),
             size: Typography.Size.s12,
             leading: 1.6,
             isCode: true
@@ -268,11 +266,14 @@ private struct Change: View {
     let added: [String]
     let whole: String
 
+    /// Each side has its own.
+    @State private var colorsBefore = CodeColors()
+    @State private var colorsAfter = CodeColors()
     @Environment(\.look) private var look
     @Environment(AppModel.self) private var app
 
     private struct Row {
-        let text: String
+        let runs: [TextRun]
         let sign: String
         let color: Color
         let wash: Double
@@ -280,9 +281,12 @@ private struct Change: View {
 
     var body: some View {
         let total = removed.count + added.count
+        let language = codeLanguage(path: file.path)
+        let before = colorsBefore.lines(of: removed.joined(separator: "\n"), in: language, look)
+        let after = colorsAfter.lines(of: added.joined(separator: "\n"), in: language, look)
         let rows =
-            removed.map { Row(text: $0, sign: "-", color: rgb(0xf87171), wash: 0.14) }
-            + added.map { Row(text: $0, sign: "+", color: rgb(0x4ade80), wash: 0.13) }
+            before.prefix(removed.count).map { Row(runs: $0, sign: "-", color: rgb(0xf87171), wash: 0.14) }
+            + after.prefix(added.count).map { Row(runs: $0, sign: "+", color: rgb(0x4ade80), wash: 0.13) }
         VStack(alignment: .leading, spacing: 0) {
             head
             AtMost(height: 360) {
@@ -314,7 +318,7 @@ private struct Change: View {
         HStack(spacing: 8) {
             let name = "Open \(file.path) in the editor"
             Press(name, radius: 4, hint: name) {
-                app.notHereYet("The editor")
+                app.openFile(file.path)
             } content: { isHovered in
                 HStack(spacing: 10) {
                     Line(file.name, Typography.Size.s11, .medium, isCode: true, leading: 1.6)
@@ -356,8 +360,7 @@ private struct Change: View {
                 .frame(width: 14, alignment: .leading)
             RichText(
                 content: RichContent(
-                    row.text, Typography.Size.s12, TextLook(color: look.high, isCode: true), leading: 1.6,
-                    wrap: .letters
+                    runs: row.runs, size: Typography.Size.s12, leading: 1.6, wrap: .letters, isCode: true
                 ),
                 isOnSurface: true
             )
@@ -371,9 +374,11 @@ private struct Change: View {
 
 /// What an agent read of a file.
 private struct ReadLines: View {
+    let path: String
     let numbers: [String]?
     let lines: [String]
 
+    @State private var colors = CodeColors()
     @Environment(\.look) private var look
 
     var body: some View {
@@ -390,8 +395,10 @@ private struct ReadLines: View {
                     }
                     WideText(
                         content: RichContent(
-                            lines.joined(separator: "\n"), Typography.Size.s11_5,
-                            TextLook(color: look.high, isCode: true), leading: 1.6, wrap: .never
+                            runs: colors.runs(
+                                of: lines.joined(separator: "\n"), in: codeLanguage(path: path), look
+                            ),
+                            size: Typography.Size.s11_5, leading: 1.6, wrap: .never, isCode: true
                         )
                     )
                     .padding(.leading, numbers == nil ? 12 : 0)

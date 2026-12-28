@@ -19,6 +19,8 @@ const WHEEL: f32 = 0.9;
 const LINE: f32 = 100.0 / 3.0;
 /// How wide the thumb beside what scrolls is.
 pub const THUMB: f32 = 4.0;
+/// Closer than this to the end, the user reads what comes.
+const NEAR_END: Pixels = px(40.0);
 /// Closer than this is there.
 const THERE: Pixels = px(0.5);
 
@@ -29,6 +31,9 @@ pub struct SmoothScroll {
     way: Rc<Cell<Option<Way>>>,
     /// What had the keyboard when it was last brought in sight.
     seen: Rc<RefCell<Option<FocusHandle>>>,
+    /// Whether the end stays in sight as the content grows, in an area that is
+    /// followed.
+    keeps_end: Rc<Cell<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +68,8 @@ impl SmoothScroll {
                 if to == now && way.is_none() {
                     return;
                 }
+                let is_near = to + scroll.handle.max_offset().y < NEAR_END;
+                scroll.keeps_end.set(is_near);
                 let since = way.map_or_else(Instant::now, |way| way.since);
                 scroll.way.set(Some(Way { to, since }));
                 cx.stop_propagation();
@@ -105,6 +112,14 @@ impl SmoothScroll {
         }));
     }
 
+    /// Goes to `top`, from the start of the content. The caller has its view
+    /// drawn.
+    pub fn go_to(&self, top: f32) {
+        let to = px(-top).clamp(-self.handle.max_offset().y, px(0.0));
+        let since = self.way.get().map_or_else(Instant::now, |way| way.since);
+        self.way.set(Some(Way { to, since }));
+    }
+
     /// Goes to the end of what was drawn last. The caller has its view drawn.
     pub fn to_end(&self) {
         let to = -self.handle.max_offset().y;
@@ -112,6 +127,33 @@ impl SmoothScroll {
             let since = self.way.get().map_or_else(Instant::now, |way| way.since);
             self.way.set(Some(Way { to, since }));
         }
+    }
+
+    /// Has the end stay in sight as the content grows, until the user scrolls
+    /// away from it. It takes a [`Self::keeper`].
+    pub fn keep_end(&self) {
+        self.keeps_end.set(true);
+    }
+
+    /// How high the area is, how much more there is, and how much of that is
+    /// above, for a [`thumb`].
+    pub fn place(&self) -> (Pixels, Pixels, Pixels) {
+        let page = self.handle.bounds().size.height;
+        (page, self.handle.max_offset().y, -self.handle.offset().y)
+    }
+
+    /// To put after the area, whose content grows.
+    pub fn keeper(&self) -> impl IntoElement {
+        let scroll = self.clone();
+        let keep = move |_, window: &mut Window, _: &mut App| {
+            let at = scroll.handle.offset();
+            let end = -scroll.handle.max_offset().y;
+            if scroll.keeps_end.get() && scroll.way.get().is_none() && at.y != end {
+                scroll.handle.set_offset(point(at.x, end));
+                window.request_animation_frame();
+            }
+        };
+        canvas(keep, |_, (), _, _| ()).absolute().size_0()
     }
 
     /// Has all of `part`, which is drawn there now, be in the area at once: as

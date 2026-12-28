@@ -55,16 +55,7 @@ struct ServerCard: View {
 
     private var standing: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if server.standing.tone == .bad {
-                // What went wrong takes the lines it needs, the dot beside the first.
-                HStack(alignment: .top, spacing: 7) {
-                    Circle().fill(settingsRed).frame(width: 7, height: 7).padding(.top, 5)
-                    Paragraph(server.standing.text, 12, .medium, leading: 17 / 12).foregroundStyle(look.med)
-                }
-                .accessibilityElement(children: .combine)
-            } else {
-                StandingPill(standing: server.standing)
-            }
+            ServerStanding(standing: server.standing)
             if let note = server.note {
                 Paragraph(note, 12).foregroundStyle(look.dim).padding(.top, 4)
             }

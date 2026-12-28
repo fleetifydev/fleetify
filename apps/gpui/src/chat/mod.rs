@@ -13,16 +13,22 @@ mod memory;
 mod menu;
 mod message;
 mod notices;
+mod refusal;
+mod server_chip;
+mod share;
 mod steps;
 pub(crate) mod transcript;
+mod turn;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::{DateTime, Local};
 use fleetify_host::session_removal::is_terminal_linked;
-use fleetify_viewmodel::chat::ChatTranscriptVm;
+use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus};
 use fleetify_viewmodel::draft::{self, Draft};
+use fleetify_viewmodel::workspace::View;
 use gpui::{
     canvas, div, prelude::*, px, App, Context, Entity, Focusable as _, Pixels, StyleRefinement,
     Window,
@@ -58,8 +64,12 @@ pub struct ChatPage {
     is_measured: bool,
     composer_height: Rc<Cell<Pixels>>,
     width: f32,
+    /// How wide the column is that the messages and the composer are in.
+    column: f32,
     /// It is inside of another page, which has a header of its own.
     is_inside: bool,
+    /// How many agents the chat's own has started, once that is known.
+    agents: Option<usize>,
 }
 
 impl ChatPage {
@@ -128,6 +138,7 @@ impl ChatPage {
                 has_messages && !this.is_landing(cx) && !session.is_some_and(is_terminal_linked);
             this.header
                 .update(cx, |header, cx| header.set_can_clear(can_clear, cx));
+            this.look_for_agents(cx);
             // Its first message docks the composer.
             if this.landing.is_landed() != this.is_landing(cx) {
                 cx.notify();
@@ -180,9 +191,11 @@ impl ChatPage {
             welcome: String::new(),
             chat,
             landing: Landing::new(Place::of_chat(draft.is_some())),
+            agents: None,
             is_measured: false,
             composer_height: Rc::default(),
             width: 0.0,
+            column: 0.0,
             is_inside,
         }
     }
@@ -249,27 +262,53 @@ impl ChatPage {
     }
 }
 
+impl ChatPage {
+    /// Opens the run of an agent that begins to work, beside the chat.
+    fn look_for_agents(&mut self, cx: &mut Context<Self>) {
+        let agents = {
+            let now = self.transcript.read(cx).transcript();
+            let is_agent = |one: &&Arc<Subagent>| one.kind.as_deref() != Some("local_bash");
+            now.subagents
+                .iter()
+                .filter(is_agent)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let before = self.agents.replace(agents.len());
+        let last = agents.last();
+        let works = last.is_some_and(|one| one.status == SubagentStatus::Running);
+        let begins = works && before.is_some_and(|before| before < agents.len());
+        if begins && !self.is_inside {
+            self.state.update(cx, |state, cx| {
+                state.change_workspace(|workspace| workspace.open(View::Agent), cx);
+            });
+        }
+    }
+}
+
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = {
             let state = self.state.read(cx);
-            let sidebar = if state.sidebar_open {
+            let sidebar = if state.sidebar_open && !state.has_wide_workspace() {
                 state.sidebar_width
             } else {
                 0.0
             };
-            f32::from(window.viewport_size().width) - sidebar - PAGE_GAP
+            let whole = f32::from(window.viewport_size().width);
+            whole - sidebar - PAGE_GAP - state.workspace_takes
         };
         self.transcript
             .update(cx, |transcript, cx| transcript.set_width(page, cx));
         let is_landing = self.is_landing(cx);
         let landing = self.landing.now(Place::of_chat(is_landing), window, cx);
         let width = landing.composer_room(page);
-        if self.width != width {
-            self.width = width;
+        let column = ink::column(self.state.read(cx).reads().style);
+        if (self.width, self.column) != (width, column) {
+            (self.width, self.column) = (width, column);
             self.is_measured = false;
             self.composer
-                .update(cx, |composer, cx| composer.set_width(width, cx));
+                .update(cx, |composer, cx| composer.set_width(width, column, cx));
         }
         let palette = palette(window, cx);
         let composer = self.composer.read(cx);

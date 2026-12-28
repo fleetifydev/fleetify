@@ -83,7 +83,8 @@ private struct FleetFeedView: View {
             .frame(height: 27)
         }
         .frame(width: 298)
-        .onCard(radius: 12, look.theme.color.surface.sidebar.opacity(0.96), line: look.theme.color.border.strong)
+        // As the palette, it covers what today's blurs.
+        .onCard(radius: 12, look.theme.color.surface.sidebar, line: look.theme.color.border.strong)
         .contentShape(box(12))
         .shadows([TokenShadow(.black.opacity(0.7), y: 18, blur: 44, spread: -20)], radius: 12)
         .pointer(.arrow)

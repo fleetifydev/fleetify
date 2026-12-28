@@ -38,6 +38,8 @@ enum End {
     Out,
     /// The row is the chosen one.
     Tick,
+    /// Whether it is on, which a press changes.
+    Switch(bool),
 }
 
 /// A row of a menu.
@@ -94,6 +96,11 @@ impl MenuRow {
 
     pub fn ticked(mut self, on: bool) -> Self {
         self.ends.extend(on.then_some(End::Tick));
+        self
+    }
+
+    pub fn switched(mut self, on: bool) -> Self {
+        self.ends.push(End::Switch(on));
         self
     }
 
@@ -161,6 +168,29 @@ impl RenderOnce for MenuRow {
                 .flex_none()
                 .text_color(palette.high())
                 .child(icon(Icon::Check, 14.0)),
+            End::Switch(is_on) => {
+                let (track, knob) = if is_on {
+                    (palette.high(), hsla(palette.theme.color.surface.card))
+                } else {
+                    (palette.fg(0.2), gpui::white())
+                };
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(28.0))
+                    .h(px(16.0))
+                    .rounded_full()
+                    .bg(track)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .left(px(if is_on { 14.0 } else { 2.0 }))
+                            .size(px(12.0))
+                            .rounded_full()
+                            .bg(knob),
+                    )
+            }
         };
         let leading = if self.is_back {
             let back = icon(Icon::ChevronLeft, if words { 15.0 } else { 16.0 });

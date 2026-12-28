@@ -32,7 +32,7 @@ struct LandingPage: View, Animatable {
                 }
                 ComposerView(
                     app: app, composer: chat.composer, draft: chat.draft, page: page.size,
-                    room: Docking.room(in: page.size.width, wide: docked)
+                    room: Docking.room(in: page.size.width, wide: docked), column: app.chatReads.style.column
                 )
                 .id(ObjectIdentifier(chat))
             }

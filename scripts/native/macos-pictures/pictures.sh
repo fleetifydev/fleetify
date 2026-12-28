@@ -87,7 +87,8 @@ if [ "$theme" = setup ]; then
   hand click 752 573
   goes_on
   picture setup-check 15
-  hand click 746 571
+  # The chat is still shorter than the window.
+  hand click 748 482
   goes_on
   picture setup-github 2
   hand click 287 572
@@ -187,13 +188,16 @@ if [ "$theme" = map ]; then
   picture map-mention
   hand key escape
   hand key 51
-  # Into the first agent: on the way, there, its menu, and out again.
+  # Into the first agent: on the way, there with its workspace, without that and
+  # with its menu, and out again.
   hand key escape
   hand key 1
   hand key 36
   picture map-dive 0
-  picture map-inside 3
-  hand click 993 53
+  picture map-inside 4
+  hand key 34
+  sleep 1
+  hand click 937 53
   picture map-inside-menu
   hand key escape
   hand key escape
@@ -305,6 +309,35 @@ hand key escape
 hand click 330 53
 picture renaming
 hand key escape
+# Where a session is exported to: its menu, "Export", "Markdown".
+hand right 100 329
+sleep 1
+hand click 140 479
+sleep 1
+hand click 140 390
+picture export 3
+hand key escape
+# What the agent does, from the mark before the field.
+hand click 301 631
+picture presence-card 2
+hand key escape
+# How the chat reads: "⋯", then Reading and Focused, and Clean again for the rest.
+hand scroll 640 400 2000
+hand click 942 631
+sleep 1
+picture chat-menu
+hand click 713 590
+hand key escape
+picture chat-reading 2
+hand click 924 631
+sleep 1
+hand click 880 590
+hand key escape
+picture chat-focused 2
+hand click 942 631
+sleep 1
+hand click 805 590
+hand key escape
 
 # The composer, whose field is at the end of the page.
 hand click 600 633
@@ -333,12 +366,136 @@ hand click 984 632
 picture microphones
 hand key escape
 
+# Who can see the session.
+hand click 952 53
+picture share
+hand key escape
+
+# What is open beside the chat: the list of views, two of them, and the menu.
+hand key . cmd shift
+picture workspace 2
+hand key d cmd shift
+hand key f cmd shift
+picture workspace-tabs
+hand click 836 53
+picture workspace-menu
+# A shell in the session's folder, and one more.
+hand click 736 180
+picture workspace-terminal 3
+hand click 930 53
+picture workspace-terminal-menu
+hand click 850 91
+picture workspace-terminals 3
+# Questions beside the chat.
+hand key ';' cmd
+picture side-chat 2
+hand key . cmd shift
+sleep 1
+# What goes on beside it, from the menu of the views.
+hand click 1001 53
+hand click 804 214
+picture tasks 2
+hand key . cmd shift
+sleep 1
+# What its agent remembers.
+hand click 1001 53
+hand click 804 244
+picture memories 2
+hand key . cmd shift
+sleep 1
+# What its folder has changed: a sample repository, for as long as that shows.
+sample() { git -C /tmp -c user.name=Sample -c user.email=sample@example.com "$@"; }
+sample init -q -b main
+echo '*' > /tmp/.git/info/exclude
+cp "$here/pictures.sh" "$here/hand.swift" /tmp/
+sample add -f pictures.sh hand.swift
+sample commit -qm "Sample files"
+perl -pi -e 's/^# (.*)$/# $1 Once more./ if $. < 12; $_ .= "# A new line\n" if $. == 60' /tmp/pictures.sh
+perl -ni -e 'print unless $. > 4 && $. < 8' /tmp/hand.swift
+printf '# The shop\n\nRun `npm test` before each commit.\n' > /tmp/SHOP.md
+sample add -fN SHOP.md
+hand key d cmd shift
+picture changes 4
+# The list of the files, and the search.
+hand click 962 97
+hand click 928 97
+sleep 1
+hand type window
+picture changes-find 2
+hand key escape
+# Its files: the tree, a file as text, and a Markdown file as its page.
+hand key f cmd shift
+picture files 4
+hand key p cmd
+sleep 1
+hand type pictures.sh
+sleep 2
+hand key down
+hand key return
+picture files-text 4
+hand key f cmd
+sleep 1
+picture files-find
+hand key escape
+hand key p cmd
+sleep 1
+hand type SHOP
+sleep 2
+hand key down
+hand key return
+picture files-page 3
+rm -rf /tmp/.git
+# The browser, with a page of this Mac's, and its menu.
+site=$(mktemp -d)
+cat > "$site/index.html" <<'HTML'
+<!doctype html><title>The shop</title>
+<body style="font: 16px -apple-system; margin: 48px; background: #fffaf2; color: #222">
+<h1>The shop</h1><p>Bread, tea and a bicycle bell.</p><button>Add to basket</button>
+HTML
+python3 -m http.server 5173 --bind 127.0.0.1 --directory "$site" > /dev/null 2>&1 &
+server=$!
+hand key b cmd shift
+picture browser-empty 3
+hand click 780 97
+sleep 1
+hand type localhost:5173
+hand key return
+picture browser 6
+hand click 1004 97
+picture browser-menu 2
+hand key escape
+# An element of it is picked for the chat, and the page is marked up.
+hand click 944 97
+sleep 1
+hand click 730 250
+sleep 1
+hand type "Make it green"
+picture browser-pick
+hand key return
+picture browser-picked 2
+hand click 944 97
+sleep 1
+hand click 683 674
+sleep 2
+hand drag 680 160 900 200
+picture browser-marked
+hand click 944 97
+kill $server
+rm -rf "$site"
+hand key . cmd shift
+sleep 1
+
 # A new session, whose composer is in the middle of the page.
 hand key n cmd
 picture new-session
 hand click 345 365
 picture source-menu
-hand click 375 266
+hand click 418 266
+picture remote-tab 2
+# What a tab holds has a height of its own, and the menu grows upwards.
+hand click 480 190
+picture container-tab 2
+hand click 375 251
 picture git-tab 2
 hand click 341 117
 hand key escape
@@ -386,6 +543,19 @@ picture settings-remote 2
 hand click 920 159
 picture settings-remote-form
 hand key escape
+# A server whose name leads nowhere, which ssh says in its terminal. The page
+# reads the servers as the settings open.
+curl -fsS "${sessions%/sessions}/remote/connections" -H "Content-Type: application/json" \
+  -d '{"name":"staging","host":"staging.invalid","user":"deploy"}' > /dev/null
+hand key escape
+hand key , cmd
+hand click 120 294
+picture settings-remote-server 2
+hand click 944 246
+hand click 870 349
+picture server-terminal 4
+# Its "Close": every key is the terminal's.
+hand click 895 619
 # Nothing here saves a key or downloads a model.
 hand click 120 326
 picture settings-voice 2
@@ -513,6 +683,25 @@ hand type "The sidebar is quick."
 picture feedback
 hand key escape
 hand key escape
+
+# A session on the server that can't be reached. The list reads anew only once in
+# a while. The session goes again, so that the light pictures' list is as it was.
+server=$(curl -fsS "${sessions%/sessions}/remote/connections" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+moved=$(curl -fsS "$sessions" -H "Content-Type: application/json" -d "{\"title\":\"Move the shop\",
+  \"tool\":\"claude-code\",\"exec_mode\":\"ssh\",\"remote_connection_id\":\"$server\",
+  \"remote_workdir\":\"/srv/shop\",\"use_worktree\":false}" | sed 's/^{"id":"\([^"]*\)".*/\1/')
+sleep 12
+# From the list: on the page of the plugins ⌘K looks for one of those.
+hand click 88 511
+sleep 2
+hand click 600 633
+hand type "Hello"
+hand key 36
+picture server-refusal 8
+hand click 892 53
+picture server-chip
+hand key escape
+curl -fsS -X DELETE "$sessions/$moved" > /dev/null
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""

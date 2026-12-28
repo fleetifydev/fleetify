@@ -130,6 +130,77 @@ pub struct UserMemory {
     pub source: String,
 }
 
+/// A note that is kept for a session's project
+/// (`/api/sessions/{id}/memory`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProjectNote {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    /// In RFC 3339.
+    #[serde(default)]
+    pub created_at: String,
+    /// `agent`, `user` or a name.
+    #[serde(default)]
+    pub created_by: String,
+    /// Another session of the project saved it.
+    #[serde(default)]
+    pub from_other_session: bool,
+}
+
+/// What the agent of a session remembers by itself, and what it is told to
+/// begin with (`/api/sessions/{id}/agent-memory`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentMemory {
+    /// The folder of its notes.
+    #[serde(default)]
+    pub memory_dir: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<MemoryFile>,
+    #[serde(default)]
+    pub instructions: Vec<InstructionFile>,
+}
+
+/// One of an agent's own notes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MemoryFile {
+    pub path: String,
+    pub file: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Without what stands before the text.
+    #[serde(default)]
+    pub body: String,
+    /// It is longer: `body` isn't to be saved back.
+    #[serde(default)]
+    pub truncated: bool,
+    /// The list of the notes in its folder, if there is one.
+    #[serde(default)]
+    pub index_path: Option<String>,
+    /// In Unix milliseconds.
+    #[serde(default)]
+    pub modified: Option<i64>,
+}
+
+/// A CLAUDE.md or an AGENTS.md.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InstructionFile {
+    pub path: String,
+    /// `project` or `user`.
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub content: String,
+    /// It is longer: `content` isn't to be saved back.
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub modified: Option<i64>,
+}
+
 /// The fleet as its panel shows it, for a question to Fleet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FleetSnapshot {

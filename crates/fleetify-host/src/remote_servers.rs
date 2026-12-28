@@ -8,11 +8,14 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use fleetify_client::protocol::{
-    ConfigHost, PromptAnswer, ServerEvent, ServerRemoved, ServerSetup, ServerTest,
+    Attachment, ConfigHost, PromptAnswer, ServerEvent, ServerFolder, ServerPlace, ServerRemoved,
+    ServerSetup, ServerState, ServerTest, ToAttach,
 };
 use fleetify_client::servers::{follow, Following};
 use fleetify_client::Client;
-use fleetify_viewmodel::remote::{changes, refusal, Deed, Servers};
+use fleetify_viewmodel::chat::RefusalCard;
+use fleetify_viewmodel::remote::attached::Change;
+use fleetify_viewmodel::remote::{changes, refusal, session, Deed, Servers};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
@@ -128,6 +131,55 @@ impl RemoteServers {
         }
     }
 
+    /// Connects to the server `id` unless it is connected, and reads the folder
+    /// `at` there. `reads` is called in between.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be reached, or can't read the folder.
+    pub(crate) async fn folder(
+        &self,
+        id: &str,
+        at: &ServerPlace,
+        reads: impl FnOnce(),
+    ) -> Result<ServerFolder, String> {
+        let client = &self.kept.client;
+        if !self.is_connected(id) {
+            let state = client.connect_server(id).await;
+            if let ServerState::Error { why, .. } = state.map_err(|why| refusal(&why))? {
+                return Err(why.message);
+            }
+        }
+        reads();
+        let folder = client.server_folder(id, at).await;
+        folder.map_err(|why| refusal(&why))
+    }
+
+    pub(crate) fn is_connected(&self, id: &str) -> bool {
+        let now = self.kept.now.borrow();
+        let state = now.servers.get(id).map(|server| &server.state);
+        matches!(state, Some(ServerState::Connected { .. }))
+    }
+
+    /// Changes the servers whose tools the agent of `session` gets, and returns
+    /// what it has then. It may have others than the app knows of: those stay.
+    ///
+    /// # Errors
+    ///
+    /// When the backend refuses it.
+    pub async fn attach(&self, session: &str, change: Change) -> Result<Vec<Attachment>, String> {
+        let client = &self.kept.client;
+        let had = client.attached_servers(session).await;
+        let had = had.map_err(|why| refusal(&why))?.into_iter();
+        let had = had.map(|had| ToAttach {
+            connection_id: had.server.connection_id,
+            workdir: had.workdir,
+        });
+        let all = change.of(had.collect());
+        let attached = client.attach_servers(session, &all);
+        attached.await.map_err(|why| refusal(&why))
+    }
+
     /// Does something about the connection to the server `id`. How it goes
     /// comes as its state.
     ///
@@ -137,11 +189,38 @@ impl RemoteServers {
     pub async fn run(&self, deed: Deed, id: &str) -> Result<(), String> {
         let client = &self.kept.client;
         let done = match deed {
-            Deed::Connect => client.connect_server(id).await,
+            Deed::Connect => client.connect_server(id).await.map(drop),
             Deed::Disconnect => client.disconnect_server(id).await,
-            Deed::Probe => client.probe_server(id).await,
+            Deed::Probe => client.probe_server(id).await.map(drop),
         };
         done.map_err(|why| refusal(&why))
+    }
+
+    /// Whether what `card` was refused for is fixed by now. `folder` is the
+    /// session's folder there.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be found out.
+    pub async fn is_fixed(
+        &self,
+        card: &RefusalCard,
+        folder: Option<String>,
+    ) -> Result<bool, String> {
+        let client = &self.kept.client;
+        if card.reason == "no_folder" {
+            let Some(folder) = folder else {
+                return Ok(false);
+            };
+            let place = ServerPlace::Folder(folder);
+            return Ok(client
+                .server_folder(&card.connection_id, &place)
+                .await
+                .is_ok());
+        }
+        let found = client.probe_server(&card.connection_id).await;
+        let found = found.map_err(|why| refusal(&why))?;
+        Ok(session::is_fixed(card, &found))
     }
 
     /// Tries out a server that isn't saved, until the future is dropped.

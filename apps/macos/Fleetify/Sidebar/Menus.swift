@@ -52,6 +52,33 @@ struct OpenMenu: View {
         case .choices(let open, let field): choices(open, by: field)
         case .models(_, let card): models(under: card)
         case .server(let id, let button): server(id, by: button)
+        case .serverOf(let id, let button): serverOf(id, by: button)
+        case .terminal(let button):
+            let left = button.maxX - TerminalMenu.width
+            context(at: CGPoint(x: left, y: button.maxY + 4), width: TerminalMenu.width) { TerminalMenu(app: model) }
+        case .changes(let which, let button):
+            let left = max(button.maxX - ChangesMenu.width, 8)
+            context(at: CGPoint(x: left, y: button.maxY + 4), width: ChangesMenu.width) {
+                ChangesMenu(app: model, which: which)
+            }
+        case .files(let button):
+            let left = max(button.maxX - FilesMenu.width, 8)
+            context(at: CGPoint(x: left, y: button.maxY + 6), width: FilesMenu.width) { FilesMenu(app: model) }
+        case .treeRow(let row, let point):
+            let left = min(point.x, window.width - TreeMenu.width - 8)
+            context(at: CGPoint(x: left, y: min(point.y, window.height - 40)), width: TreeMenu.width) {
+                TreeMenu(app: model, row: row)
+            }
+        case .browser(let which, _, let bar):
+            let width = BrowserMenu.width(of: which, model.workspace.browser)
+            let right: CGFloat = switch which { case .picks: 70; case .servers: 40; case .history, .more: 6 }
+            let left = which == .history ? bar.minX + 90 : bar.maxX - right - width
+            context(at: CGPoint(x: max(left, 8), y: bar.minY + 40), width: width) {
+                BrowserMenu(app: model, which: which)
+            }
+        case .views(let button, let below):
+            let left = button.maxX - ViewsMenu.width
+            context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }
         case .tool(let name, let button): tool(name, by: button)
         case .card(let id, .at(let point)): card(id, at: point)
         case .card(let id, .over(let button)): card(id, over: button)
@@ -79,6 +106,14 @@ struct OpenMenu: View {
                 model.menuFrame = $0
             }
             .offset(x: button.maxX - FleetAgentMenu.width, y: button.maxY + 4)
+    }
+
+    private func serverOf(_ id: String, by button: CGRect) -> some View {
+        ServerChipMenu(app: model, id: id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
+                model.menuFrame = $0
+            }
+            .offset(x: button.maxX - ServerChipMenu.width, y: button.maxY + 6)
     }
 
     private func server(_ id: String, by button: CGRect) -> some View {
@@ -236,10 +271,12 @@ struct OpenMenu: View {
         }
     }
 
-    private func context(at point: CGPoint, @ViewBuilder _ content: () -> some View) -> some View {
+    private func context(
+        at point: CGPoint, width: CGFloat = Self.width, @ViewBuilder _ content: () -> some View
+    ) -> some View {
         content()
             .padding(5)
-            .frame(width: Self.width)
+            .frame(width: width)
             .float(look)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
                 model.menuFrame = $0
@@ -345,8 +382,8 @@ private struct SessionMenu: View {
     @ViewBuilder private var export: some View {
         MenuRow.back("Export") { model.menuPage = .main }
         MenuLine()
-        row("Markdown", .export)
-        row("JSON", .export)
+        row("Markdown", .export(.markdown))
+        row("JSON", .export(.json))
     }
 }
 

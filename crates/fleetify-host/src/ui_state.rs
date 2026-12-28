@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_viewmodel::account::Account;
+use fleetify_viewmodel::chat::turns::{Reads, Style, View};
 use fleetify_viewmodel::fleet::map::CameraMode;
 use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::github::Choice;
@@ -15,6 +16,10 @@ use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
+use fleetify_viewmodel::workspace::browser::BrowserSettings;
+use fleetify_viewmodel::workspace::changes::Scope;
+use fleetify_viewmodel::workspace::files::FilesSettings;
+use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 
@@ -85,6 +90,19 @@ pub struct UiState {
     /// The tasks that agents do again and again, and their runs.
     #[serde(with = "shared")]
     pub routines: Arc<Book>,
+    /// How the chats read, and what shows of the agents' work there.
+    pub chat_style: Style,
+    pub transcript_view: View,
+    /// How large a terminal's letters are, where that isn't as usual.
+    pub terminal_size: Option<u8>,
+    /// What the changes of a session compare.
+    pub changes_scope: Scope,
+    /// How the files of a session show.
+    pub files: FilesSettings,
+    /// The browser's bookmarks, and how its pages show.
+    pub browser: BrowserSettings,
+    /// The user wants nothing open beside the agents on Fleet's map.
+    pub is_shut_inside: bool,
 }
 
 /// Something shared, as what it is of.
@@ -155,6 +173,24 @@ pub enum Grouped {
 }
 
 impl UiState {
+    /// How the user wants to read the chats.
+    pub fn reads(&self) -> Reads {
+        Reads {
+            style: self.chat_style,
+            view: self.transcript_view,
+        }
+    }
+
+    /// How large a terminal's letters are.
+    pub fn terminal_size(&self) -> u8 {
+        let size = self.terminal_size.filter(|size| SIZES.contains(size));
+        size.unwrap_or(USUAL_SIZE)
+    }
+
+    pub fn set_reads(&mut self, reads: Reads) {
+        (self.chat_style, self.transcript_view) = (reads.style, reads.view);
+    }
+
     /// The session list as the user left it.
     pub fn list_options(&self) -> ListOptions {
         ListOptions {

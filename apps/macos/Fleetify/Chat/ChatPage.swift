@@ -43,38 +43,52 @@ extension View {
         environment(app)
             .environment(chat)
             .environment(\.pageTexts, chat.texts)
-            .environment(\.followLink) { [weak app] link in
-                switch link {
-                case .external(let address):
-                    // The core lets through what leads to a page or to a mail.
-                    if let url = URL(string: address) { NSWorkspace.shared.open(url) }
-                case .file: app?.notHereYet("The editor")
-                case .anchor, .blocked: break
-                }
-            }
+            .environment(\.chatReads, app.chatReads)
+            .environment(\.chatType, app.chatReads.style.type)
+            .followsLinks(of: app)
             .task(id: ObjectIdentifier(chat)) { await chat.follow() }
     }
-}
 
-/// The widest that a chat's column is, with what is free beside it.
-private let column = Typography.Chat.Clean.column + 64
+    /// Opens what a link in here leads to.
+    func followsLinks(of app: AppModel) -> some View {
+        environment(\.followLink) { [weak app] link in
+            switch link {
+            case .external(let address):
+                // The core lets through what leads to a page or to a mail.
+                if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+            case .file(let file): app?.openFile(file.path, line: file.line)
+            case .anchor, .blocked: break
+            }
+        }
+    }
+}
 
 extension View {
     /// Puts this in the middle of the page, where the messages are. The page's
     /// bar has 4 points of its own.
-    fileprivate func inColumn() -> some View {
-        padding(.horizontal, 32)
-            .frame(maxWidth: column)
+    fileprivate func inColumn() -> some View { modifier(InColumn()) }
+}
+
+private struct InColumn: ViewModifier {
+    @Environment(\.chatReads) private var reads
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 32)
+            .frame(maxWidth: reads.style.column + 64)
             .frame(maxWidth: .infinity)
             .padding(.trailing, 4)
     }
 }
 
 /// The messages (`chat/chat-messages.tsx`).
-struct Transcript: View {
+struct Transcript<Over: View, Under: View>: View {
     let chat: ChatModel
     /// No header lies over it.
     var isBare = false
+    /// What is over the messages, and under them.
+    @ViewBuilder let over: Over
+    @ViewBuilder let under: Under
 
     @Environment(\.look) private var look
 
@@ -82,6 +96,7 @@ struct Transcript: View {
         GeometryReader { page in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    over
                     if chat.hidden > 0 { EarlierButton(chat: chat) }
                     ForEach(chat.shown, id: \.id) { message in
                         MessageView(message: message)
@@ -95,6 +110,7 @@ struct Transcript: View {
                             .environment(\.textPath, TextPath(part: ChatModel.live))
                     }
                     ForEach(Array(chat.status.progress.enumerated()), id: \.offset) { ProgressLine(progress: $1) }
+                    under
                 }
                 .inColumn()
                 .padding(.top, isBare ? 24 : 68)
@@ -117,6 +133,14 @@ struct Transcript: View {
             .frame(height: 16)
             .inColumn()
             .allowsHitTesting(false)
+    }
+}
+
+extension Transcript where Over == EmptyView, Under == EmptyView {
+    init(chat: ChatModel, isBare: Bool = false) {
+        self.init(chat: chat, isBare: isBare) {
+        } under: {
+        }
     }
 }
 
@@ -149,15 +173,16 @@ private struct EarlierButton: View {
 // MARK: The header
 
 /// What keeps the header's line readable over what is scrolled under it. The
-/// React UI blurs that; here, more of the surface covers it.
+/// React UI blurs that; here, the surface covers it, as there for who wants less
+/// transparency.
 struct HeaderCover: View {
     @Environment(\.look) private var look
 
     var body: some View {
         let card = look.theme.color.surface.card
         VStack(spacing: 0) {
-            card.opacity(0.94).frame(height: 34)
-            LinearGradient(colors: [card.opacity(0.94), card.opacity(0)], startPoint: .top, endPoint: .bottom)
+            card.frame(height: 34)
+            LinearGradient(colors: [card, card.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 10)
         }
         .allowsHitTesting(false)

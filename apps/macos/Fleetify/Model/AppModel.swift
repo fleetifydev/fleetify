@@ -16,6 +16,8 @@ final class AppModel {
 
     let list = SessionListModel()
     let servers: ServersModel
+    /// What is open beside the chats.
+    let workspace: WorkspaceModel
     /// What Fleet does for the user's goals.
     let planner: FleetPlannerModel
 
@@ -38,6 +40,8 @@ final class AppModel {
     private(set) var activity = FleetActivity(agents: 0, isWorking: false, isOnMap: false, hasFleet: true)
     private(set) var account: Account
     private(set) var theme: ThemeMode
+    /// How the user wants to read the chats.
+    private(set) var chatReads: ChatReads
     private(set) var fleetView: FleetView
     private(set) var start = Start.pending
     /// Fleet's map, while it shows.
@@ -72,6 +76,10 @@ final class AppModel {
     private(set) var palette: PaletteModel?
     /// Where the user writes to the people behind Fleetify, over all of it.
     private(set) var feedback: FeedbackModel?
+    /// Who can see a session, over all of it.
+    private(set) var sharing: ShareModel?
+    /// A terminal on a server, over all of it.
+    private(set) var terminal: ServerTerminalModel?
     /// The tour of the first launch, over all of it, and where its parts are.
     private(set) var tour: TourModel?
     @ObservationIgnored let spots = TourSpots()
@@ -79,7 +87,8 @@ final class AppModel {
     private(set) var syncQuestion: SetUpSyncQuestion?
     /// One of these has the keyboard.
     var isUnderForm: Bool {
-        gitHub != nil || palette != nil || feedback != nil || tour != nil || syncQuestion != nil
+        gitHub != nil || palette != nil || feedback != nil || terminal != nil || sharing != nil
+            || tour != nil || syncQuestion != nil
     }
     /// The way from the first set-up into the app, while it takes.
     var wayIn: WayIn?
@@ -105,8 +114,10 @@ final class AppModel {
         here = navigation.here()
         account = core.account()
         theme = core.theme()
+        chatReads = core.chatReads()
         fleetView = core.fleetView()
         servers = ServersModel(core: core)
+        workspace = WorkspaceModel(core: core)
         planner = FleetPlannerModel(core: core)
         servers.asks = { [weak self] in self?.put($0) }
         planner.tells = { [weak self] in self?.tell($0, $1) }
@@ -332,6 +343,11 @@ final class AppModel {
         launch?.show(theme: mode)
     }
 
+    func read(as reads: ChatReads) {
+        core.setChatReads(reads: reads)
+        chatReads = reads
+    }
+
     // MARK: What opens over the window
 
     /// Hides the sidebar, and what belongs to it, or shows it.
@@ -358,6 +374,10 @@ final class AppModel {
     /// on them.
     private func followPages() {
         let page = here.session == nil && start == .up ? here.page : nil
+        // Whoever goes elsewhere is inside of no agent on Fleet's map any more.
+        if here.session != nil || page != .fleet { workspace.follow(nil, isThere: false) }
+        // The pages of these have nothing beside them.
+        if page == .plugins || page == .routines { workspace.change { $0.close() } }
         if (page == .plugins) != (plugins != nil) {
             plugins?.left()
             plugins = page == .plugins ? PluginsModel(core: core) { [weak self] in self?.tell($0, $1) } : nil
@@ -416,8 +436,13 @@ final class AppModel {
 
     /// Closes the dialog and does what it asked about.
     func agree() {
+        if let dialog, dialog.namesFile, let problem = fileNameProblem(name: dialog.typed) {
+            dialog.problem = problem
+            return
+        }
         guard let dialog = takeDialog() else { return }
-        dialog.answer(dialog.typed)
+        let typed = dialog.typed
+        dialog.answer(dialog.namesFile ? typed.trimmingCharacters(in: .whitespacesAndNewlines) : typed)
         dialogClosed()
     }
 
@@ -580,6 +605,35 @@ final class AppModel {
         }
     }
 
+    /// Shows who can see a session, and copies of it.
+    func share(_ session: String) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        sharing = ShareModel(core: core, session: session) { [weak self] why in
+            self?.tell("Couldn't copy the session", why)
+        } closed: { [weak self] in
+            self?.sharing = nil
+            self?.dialogClosed()
+        }
+    }
+
+    /// Opens a terminal on the server `id`, which the user calls `name`.
+    /// `ended` hears of the code that its program ended with.
+    func openTerminal(
+        on id: String, name: String, for job: TerminalJob, ended: @escaping @MainActor (Int64?) -> Void = { _ in }
+    ) {
+        guard !isUnderForm else { return }
+        closeMenu()
+        rows.closeCard()
+        composer?.givesKeyboardAway()
+        terminal = ServerTerminalModel(core: core, id: id, name: name, job: job, ended: ended) { [weak self] in
+            self?.terminal = nil
+            self?.dialogClosed()
+        }
+    }
+
     // MARK: The library
 
     func openLibrary() {
@@ -715,7 +769,7 @@ final class AppModel {
         case .openChat: openChat(id)
         case .fork: fork(id)
         case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
-        case .export: notHereYet("Export")
+        case .export(let format): export(id, as: format)
         case .stop: sessions.stop(sessionId: id)
         case .restart: sessions.restart(sessionId: id)
         case .reset: reset(id)
@@ -777,6 +831,25 @@ final class AppModel {
                 sessions.reset(sessionId: id)
             }
         )
+    }
+
+    /// Asks where to, and saves all that was said there.
+    func export(_ id: String, as format: ExportFormat) {
+        guard let place = core.exportPlace(sessionId: id, format: format) else { return }
+        let panel = NSSavePanel()
+        panel.directoryURL = URL(fileURLWithPath: place.folder, isDirectory: true)
+        panel.nameFieldStringValue = place.name
+        panel.begin { [self] answer in
+            guard answer == .OK, let file = panel.url else { return }
+            save(id, as: format, to: file.path(percentEncoded: false))
+        }
+    }
+
+    func save(_ id: String, as format: ExportFormat, to path: String) {
+        Task {
+            let failed = await core.exportSession(sessionId: id, format: format, path: path)
+            if let failed { tell("Couldn't export the session", failed) }
+        }
     }
 
     /// Deletes the session once the user agrees.
@@ -886,6 +959,26 @@ enum Menu: Equatable {
     /// What can be done with the server that has this ID, by the button that is
     /// here.
     case server(String, by: CGRect)
+    /// What can be done about the server with this ID, which the open session
+    /// runs on, by the button that is here.
+    case serverOf(String, by: CGRect)
+    /// The views that can be opened beside a chat, by the button that is here and
+    /// so far under it.
+    case views(by: CGRect, below: CGFloat)
+    /// What can be done with the terminals beside the chat, by the button that is
+    /// here.
+    case terminal(by: CGRect)
+    /// What can be done with the changes beside the chat, by the button that is
+    /// here.
+    case changes(ChangesMenu.Which, by: CGRect)
+    /// What can be done with the files beside the chat, by the button that is
+    /// here.
+    case files(by: CGRect)
+    /// What can be done with a row of their tree, or with the folder itself.
+    case treeRow(TreeRow?, at: CGPoint)
+    /// What the browser beside the chat knows, and what can be done with its
+    /// page, by the button that is here, in this bar.
+    case browser(BrowserMenu.Which, by: CGRect, of: CGRect)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -910,11 +1003,13 @@ enum Menu: Equatable {
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
+            .serverOf(_, let button), .views(let button, _), .terminal(let button),
+            .changes(_, let button), .files(let button), .browser(_, let button, _),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button
         case .card(_, .over(let button)): button
-        case .session, .draft, .list, .selection, .account, .card: nil
+        case .session, .draft, .list, .selection, .account, .card, .treeRow: nil
         }
     }
 }
@@ -938,18 +1033,25 @@ extension AppModel {
     /// The form that is over the others, if one is open.
     var pageForm: (any PageForm)? {
         // Of what is under the settings none shows.
-        feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
+        terminal ?? sharing ?? feedback ?? gitHub ?? remote?.form ?? tools?.bundle ?? tools?.form ?? (settings == nil ? library?.form : nil)
     }
 }
 
 /// A page of a menu, which turns to it in place.
 enum MenuPage {
     case main, openIn, export, groupBy, sortBy, appearance
+    /// How large a terminal's letters are.
+    case letters
+    /// Those of the files.
+    case treePlace, tabs, moreFiles
+    /// Those of the browser.
+    case viewport, moreBrowser
 }
 
 /// What a session's menu does.
 enum SessionAction: Equatable {
-    case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    case pin, rename, fork, foldNest, stop, restart, reset, archive, delete
+    case export(ExportFormat)
     /// Only from Fleet's panel.
     case openChat
     /// Only from the session's own chat.
@@ -1024,12 +1126,18 @@ final class Dialog {
     /// Nothing is asked: it can only be closed.
     let isNotice: Bool
     let hasField: Bool
+    /// How much of what is in the field is selected, or all of it.
+    let selected: String?
+    /// The field has the name of a file or a folder.
+    let namesFile: Bool
+    /// Why the name that the user tried won't do.
+    var problem: String?
     /// ssh asks it. A press beside it doesn't cancel then.
     let ssh: Ssh?
     /// What the keyboard is on. The button that cancels then takes Return.
     var focus: Part?
     /// What its field holds.
-    var typed: String
+    var typed: String { didSet { problem = nil } }
     @ObservationIgnored let answer: (String) -> Void
 
     init(
@@ -1041,6 +1149,8 @@ final class Dialog {
         warnings: [String] = [],
         isNotice: Bool = false,
         field: String? = nil,
+        selected: String? = nil,
+        namesFile: Bool = false,
         ssh: Ssh? = nil,
         answer: @escaping (String) -> Void = { _ in }
     ) {
@@ -1053,6 +1163,8 @@ final class Dialog {
         self.isNotice = isNotice
         hasField = field != nil
         typed = field ?? ""
+        self.selected = selected
+        self.namesFile = namesFile
         self.ssh = ssh
         self.answer = answer
         focus = firstFocus

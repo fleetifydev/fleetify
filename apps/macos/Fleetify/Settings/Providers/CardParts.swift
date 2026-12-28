@@ -125,13 +125,16 @@ struct StandingPill: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var color: Color {
-        switch standing.tone {
-        case .good: providerGreen
-        case .idle: look.ghost
-        case .bad: settingsRed
-        case .pending: providerAmber
-        }
+    private var color: Color { toneColor(standing.tone, look) }
+}
+
+/// The colour that stands for how something is.
+func toneColor(_ tone: ProviderTone, _ look: Look) -> Color {
+    switch tone {
+    case .good: providerGreen
+    case .idle: look.ghost
+    case .bad: settingsRed
+    case .pending: providerAmber
     }
 }
 

@@ -8,16 +8,23 @@ use std::task::Poll;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
+use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
 use fleetify_viewmodel::agents::AgentsVm;
 use fleetify_viewmodel::chat::reading::{shown, title_of};
-use fleetify_viewmodel::chat::{Block, ChatTranscriptVm, CompactionState, Message, Transcript};
+use fleetify_viewmodel::chat::turns::{self, Item, Reads};
+use fleetify_viewmodel::chat::{
+    Block, ChatTranscriptVm, ChatsVm, CompactionState, Message, Subagent, SubagentStatus,
+    Transcript,
+};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
+use fleetify_viewmodel::workspace::{agent_shown, word};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use crate::composer::{Composer, Links};
 use crate::core::Core;
@@ -26,13 +33,15 @@ use crate::fleet::FleetMap;
 use crate::updates::Updates;
 use details::StepDetail;
 use known::Known;
-use messages::{Call, ChatMessage, LiveAnswer};
+use messages::{AgentRun, Call, ChatMessage, LiveAnswer};
 
 pub(crate) mod cards;
 pub(crate) mod details;
 mod known;
 pub(crate) mod markdown;
 pub(crate) mod messages;
+pub(crate) mod reads;
+pub(crate) mod server;
 
 /// A window on the chat of a session, and what the user does in it. A command
 /// returns at once, and what it did comes with the updates.
@@ -46,18 +55,34 @@ pub struct Chat {
     sessions: SessionListVm,
     agents: AgentsVm,
     /// The servers attached to the session, once they were asked for.
-    servers: watch::Receiver<Vec<Attachment>>,
+    servers: watch::Sender<Vec<Attachment>>,
+    /// The user's servers.
+    remote: RemoteServers,
+    reads: watch::Receiver<Reads>,
+    chats: ChatsVm,
     client: Client,
     remembered: UiStateStore,
     whisper: WhisperModels,
     runtime: Handle,
+    /// Keeps up with an agent whose run it is.
+    _run: Option<Follows>,
+}
+
+/// A task that ends with it.
+struct Follows(AbortHandle);
+
+impl Drop for Follows {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Chat {
     pub(crate) fn open(core: &Core, session_id: &str) -> Self {
         let chats = core.view_models.chats.clone();
         let vm = chats.open(session_id);
-        let (tell, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
+        let tell = servers.clone();
         let (asked, id) = (core.link.client().clone(), session_id.to_owned());
         core.link.handle().spawn(async move {
             // Without an answer their tools are named by the servers' slugs.
@@ -71,7 +96,7 @@ impl Chat {
 
     /// Fleet's own chat, under its map.
     pub(crate) fn of_fleet(core: &Core, map: Arc<FleetMap>) -> Self {
-        let (_, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
         let chat = map.own.chat();
         map.own.read_access();
         Self {
@@ -82,7 +107,7 @@ impl Chat {
 
     /// The chat of a session that isn't started yet.
     pub(crate) fn of_draft(core: &Core, draft: Arc<Drafting>) -> Self {
-        let (_, servers) = watch::channel(Vec::new());
+        let servers = watch::Sender::new(Vec::new());
         Self::new(core, draft.chat.clone(), Some(draft), servers)
     }
 
@@ -90,7 +115,7 @@ impl Chat {
         core: &Core,
         vm: ChatTranscriptVm,
         draft: Option<Arc<Drafting>>,
-        servers: watch::Receiver<Vec<Attachment>>,
+        servers: watch::Sender<Vec<Attachment>>,
     ) -> Self {
         let models = &core.view_models;
         Self {
@@ -100,10 +125,30 @@ impl Chat {
             sessions: models.sessions.clone(),
             agents: models.agents.clone(),
             servers,
+            remote: core.servers.clone(),
+            reads: core.reads.subscribe(),
+            chats: models.chats.clone(),
             client: core.link.client().clone(),
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
             runtime: core.link.handle().clone(),
+            _run: None,
+        }
+    }
+
+    /// What the agent `agent_id` does that the one of a session started. One
+    /// that is a session of its own has that one's chat.
+    pub(crate) fn of_run(core: &Core, session_id: &str, agent_id: &str) -> Self {
+        let sessions = core.view_models.sessions.sessions().snapshot().0;
+        if sessions.iter().any(|session| session.id == agent_id) {
+            return Self::open(core, agent_id);
+        }
+        let vm = core.view_models.chats.open(session_id);
+        let (own, follows) = vm.run_of(agent_id);
+        let follows = core.link.handle().spawn(follows);
+        Self {
+            _run: Some(Follows(follows.abort_handle())),
+            ..Self::new(core, own, None, watch::Sender::new(Vec::new()))
         }
     }
 
@@ -146,7 +191,8 @@ impl Chat {
         Arc::new(ChatUpdates {
             chat: Updates::of(self.vm.transcript()),
             sessions: Updates::of(self.sessions.sessions()),
-            servers: Mutex::new(self.servers.clone()),
+            servers: Mutex::new(self.servers.subscribe()),
+            reads: Mutex::new(self.reads.clone()),
             session_id: self.vm.session_id().to_owned(),
             vms: (self.vm.clone(), self.sessions.clone()),
             told: Mutex::default(),
@@ -157,11 +203,13 @@ impl Chat {
     pub fn composer(&self) -> Arc<Composer> {
         Arc::new(Composer::new(Links {
             chat: self.vm.clone(),
+            chats: self.chats.clone(),
             draft: self.draft.clone(),
             map: self.map.clone(),
             sessions: self.sessions.clone(),
             agents: self.agents.clone(),
             servers: self.servers.clone(),
+            remote: self.remote.clone(),
             client: self.client.clone(),
             remembered: self.remembered.clone(),
             whisper: self.whisper.clone(),
@@ -237,20 +285,23 @@ pub struct ChatUpdates {
     sessions: Updates<Sessions>,
     /// It has seen the servers that the subscriber was told of.
     servers: Mutex<watch::Receiver<Vec<Attachment>>>,
+    /// Likewise.
+    reads: Mutex<watch::Receiver<Reads>>,
     session_id: String,
     vms: (ChatTranscriptVm, SessionListVm),
     told: Mutex<Told>,
 }
 
-/// A message, and what the chat shows of it.
-type Read = (Arc<Message>, ChatMessage);
+/// A message or a turn, and what the chat shows of it.
+type Read = (Item, ChatMessage);
 
 /// What the subscriber has.
 #[derive(Default)]
 struct Told {
     known: Known,
-    /// The messages, each with what it was made of.
+    /// The messages, each with what it was made of, and all of those.
     messages: Vec<Read>,
+    source: Arc<Vec<Arc<Message>>>,
     live: Option<LiveAnswer>,
     /// `None` before the first update.
     status: Option<ChatStatus>,
@@ -263,16 +314,24 @@ impl ChatUpdates {
     pub async fn next(&self) -> Option<ChatUpdate> {
         loop {
             let mut servers = self.servers().clone();
+            let mut reads = self.reads().clone();
             {
                 let mut attached = pin!(servers.changed());
+                let mut read_as = pin!(reads.changed());
                 // Once they are told, nobody is left to tell more.
-                let mut is_told = false;
+                let (mut is_told, mut is_read) = (false, false);
                 let goes_on = poll_fn(|cx| {
                     let mut has_changed = false;
                     if !is_told {
                         if let Poll::Ready(told) = attached.as_mut().poll(cx) {
                             is_told = true;
                             has_changed = told.is_ok();
+                        }
+                    }
+                    if !is_read {
+                        if let Poll::Ready(read) = read_as.as_mut().poll(cx) {
+                            is_read = true;
+                            has_changed |= read.is_ok();
                         }
                     }
                     let polled = [self.chat.drain(cx), self.sessions.drain(cx)];
@@ -307,25 +366,39 @@ impl ChatUpdates {
         self.servers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn reads(&self) -> MutexGuard<'_, watch::Receiver<Reads>> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What the subscriber hasn't been told.
     fn look(&self) -> Option<ChatUpdate> {
         let transcript = self.vms.0.transcript().snapshot();
         let sessions = self.vms.1.sessions().snapshot();
-        let known = Known::of(&transcript, &sessions, &self.servers().borrow_and_update());
+        let reads = *self.reads().borrow_and_update();
+        let servers = self.servers().borrow_and_update().clone();
+        let known = Known::of(&transcript, &sessions, &servers, reads);
         let session = sessions.0.iter().find(|one| one.id == self.session_id);
         let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
 
         let had = std::mem::take(&mut told.messages);
         let is_same_known = known == told.known;
-        let messages = read_all(&transcript.messages, &had, &known, is_same_known);
+        let is_first = told.status.is_none();
+        let mut changes = Vec::new();
+        // With every part of an answer that is written, they stay as they are.
+        let messages = if is_same_known && Arc::ptr_eq(&told.source, &transcript.messages) {
+            had
+        } else {
+            let messages = read_all(&transcript.messages, &had, &known, is_same_known);
+            if !is_first {
+                message_changes(&had, &messages, &mut changes);
+            }
+            messages
+        };
         let live = messages::live(&transcript, &known);
         let session = session.map(|session| &**session);
         let is_draft = self.session_id == draft::ID;
         let status = ChatStatus::of(&transcript, session, is_draft, &messages);
-        let is_first = told.status.is_none();
-        let mut changes = Vec::new();
         if !is_first {
-            message_changes(&had, &messages, &mut changes);
             if live != told.live {
                 changes.push(ChatChange::Live { live: live.clone() });
             }
@@ -343,11 +416,14 @@ impl ChatUpdates {
         *told = Told {
             known,
             messages,
+            source: transcript.messages.clone(),
             live,
             status: Some(status),
         };
         match first {
-            Some(chat) => Some(ChatUpdate::Reset { chat }),
+            Some(chat) => Some(ChatUpdate::Reset {
+                chat: Box::new(chat),
+            }),
             None if changes.is_empty() => None,
             None => Some(ChatUpdate::Changes { changes }),
         }
@@ -362,21 +438,25 @@ fn read_all(
     is_same_known: bool,
 ) -> Vec<Read> {
     let had: HashMap<_, _> = if is_same_known {
-        had.iter().map(|one| (&*one.0.id, one)).collect()
+        had.iter().map(|one| (&*one.1.id, one)).collect()
     } else {
         HashMap::new()
     };
-    let read = |message: Arc<Message>| {
-        let same = had
-            .get(&*message.id)
-            .filter(|(of, _)| Arc::ptr_eq(of, &message) || *of == message);
-        let made = match same {
-            Some((_, made)) => made.clone(),
-            None => messages::read(&message, known)?,
+    let read = |(_, item): (usize, Item)| {
+        let id = match &item {
+            Item::Message(message) => &*message.id,
+            Item::Turn(turn) => &*turn.id,
         };
-        Some((message, made))
+        let same = had.get(id).filter(|(of, _)| *of == item);
+        let made = match (same, &item) {
+            (Some((_, made)), _) => made.clone(),
+            (None, Item::Message(message)) => messages::read(message, known)?,
+            (None, Item::Turn(turn)) => messages::turn(turn, known),
+        };
+        Some((item, made))
     };
-    shown(messages).into_iter().filter_map(read).collect()
+    let items = turns::items(&shown(messages), known.reads);
+    items.into_iter().filter_map(read).collect()
 }
 
 fn owned(messages: &[Read]) -> Vec<ChatMessage> {
@@ -421,7 +501,7 @@ fn message_changes(had: &[Read], now: &[Read], changes: &mut Vec<ChatChange>) {
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum ChatUpdate {
     /// All there is to show: the first update.
-    Reset { chat: ChatState },
+    Reset { chat: Box<ChatState> },
     /// What changed since the update before, in the order to apply it.
     Changes { changes: Vec<ChatChange> },
 }
@@ -475,6 +555,40 @@ pub struct ChatStatus {
     pub can_clear: bool,
     /// What goes on below the messages.
     pub progress: Vec<ChatProgress>,
+    /// The agent whose run shows beside the chat: one that its own started.
+    pub agent: Option<AgentLook>,
+    /// How many it has started, and whether the last of them works.
+    pub agents: usize,
+    pub agent_works: bool,
+}
+
+/// An agent that the chat's own started.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentLook {
+    pub id: String,
+    pub description: String,
+    /// What kind of agent it is.
+    pub kind: Option<String>,
+    pub status: AgentRun,
+    /// How it stands, in a word.
+    pub word: String,
+    /// What it came to, once it has.
+    pub summary: Option<String>,
+}
+
+impl AgentLook {
+    fn of(agent: &Subagent) -> Self {
+        let has_ended = agent.status != SubagentStatus::Running;
+        let summary = agent.summary.clone().filter(|_| has_ended);
+        Self {
+            id: agent.id.clone(),
+            description: agent.description.clone(),
+            kind: agent.task_type.clone().filter(|kind| !kind.is_empty()),
+            status: agent.status.into(),
+            word: word(agent.status).to_owned(),
+            summary: summary.filter(|summary| !summary.trim().is_empty()),
+        }
+    }
 }
 
 /// Something that takes a while: a container that starts, or a compaction.
@@ -514,7 +628,14 @@ impl ChatStatus {
                 part: None,
                 since: Some(compaction.started_at),
             });
+        let started = transcript.subagents.iter();
+        let started = started.filter(|one| one.kind.as_deref() != Some("local_bash"));
+        let last = started.clone().next_back();
+        let shown = agent_shown(&transcript.subagents, transcript.subagent.as_deref());
         Self {
+            agent: shown.map(|agent| AgentLook::of(agent)),
+            agents: started.count(),
+            agent_works: last.is_some_and(|one| one.status == SubagentStatus::Running),
             running: transcript.turn.running,
             loaded: history.loaded,
             has_older: history.older,

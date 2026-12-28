@@ -2,6 +2,7 @@
 //! goes with a message, and what the agent asks of the user.
 
 mod asks;
+mod card;
 mod choices;
 mod dictation;
 mod field;
@@ -12,6 +13,7 @@ mod picking;
 mod presence;
 mod run_panel;
 mod sending;
+pub(in crate::chat) mod servers;
 mod setup;
 mod starting;
 mod tray;
@@ -25,6 +27,7 @@ use fleetify_client::protocol::PluginCommand;
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::turns::Style;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Transcript};
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::steps::Names;
@@ -35,6 +38,7 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, TextareaState};
 
+use crate::chat::ink::column;
 use crate::chat::transcript::{Compose, TranscriptView};
 use crate::state::AppState;
 use crate::theme::{hsla, palette, Palette};
@@ -42,6 +46,7 @@ use crate::ui::strut;
 use crate::ui::text::label;
 
 use asks::{Asking, Own};
+use card::Card;
 use choices::Choices;
 use dictation::{Dictation, Wave};
 use files::Added;
@@ -50,12 +55,11 @@ use menus::Menu;
 use picking::Picking;
 use presence::{Mark, Place};
 use run_panel::RunPanel;
+use servers::Attaching;
 use setup::Setup;
 
 pub use hub::Leaves;
 
-/// The column the chat and the composer are in.
-const COLUMN: f32 = 780.0;
 /// What is free at each side of it at the least, and under it.
 const SIDE: f32 = 16.0;
 /// How long the field says how long a turn took.
@@ -83,6 +87,8 @@ pub struct Unsent {
 enum Open {
     Run(RunPanel),
     Menu(Menu),
+    /// What the agent does and did, over its mark.
+    Agent(Card),
 }
 
 /// What became of the last draft that was to be written better.
@@ -151,6 +157,9 @@ pub struct Composer {
 
     dictation: Dictation,
 
+    /// What goes on in the menu of the servers.
+    attaching: Attaching,
+
     /// What the session is going to work in, until it is started.
     setup: Option<Entity<Setup>>,
     /// The warning that is being written into the chat.
@@ -198,7 +207,12 @@ impl Composer {
             },
         )
         .detach();
-        cx.observe(&state, |this, state, cx| {
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            let mine = |(session, _): &mut (String, String)| *session == this.session;
+            let words = state.update(cx, |state, _| state.for_composer.take_if(mine));
+            if let Some((_, words)) = words {
+                this.put_in_heard(&words, window, cx);
+            }
             // The settings take the window's place, and what is open here goes.
             if state.read(cx).is_covered() {
                 this.open = None;
@@ -207,6 +221,16 @@ impl Composer {
             this.look_at_voice(false, cx);
         })
         .detach();
+        let overlays = state.read(cx).overlays.clone();
+        cx.observe(&overlays, |this, _, cx| {
+            // What is open over it goes under a dialog.
+            if this.open.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
+        let remote = state.read(cx).remote.clone();
+        cx.observe(&remote, |_, _, cx| cx.notify()).detach();
         let models = state.read(cx).voice.clone();
         cx.observe(&models, |this, _, cx| this.look_at_voice(false, cx))
             .detach();
@@ -225,7 +249,7 @@ impl Composer {
             transcript,
             seen: Transcript::default(),
             choices: Choices::default(),
-            width: COLUMN,
+            width: column(Style::Clean),
             field,
             text: String::new(),
             caret: 0,
@@ -253,6 +277,7 @@ impl Composer {
             enhanced: Enhanced::No,
             forgets_enhanced: Task::ready(()),
             dictation: Dictation::new(cx),
+            attaching: Attaching::default(),
             setup: None,
             _warns: Task::ready(()),
             git: Git::default(),
@@ -287,9 +312,9 @@ impl Composer {
         self.dictation.wave()
     }
 
-    /// Takes the width of the page it is in.
-    pub fn set_width(&mut self, page: f32, cx: &mut Context<Self>) {
-        let width = (page - 2.0 * SIDE).min(COLUMN);
+    /// Takes the width of the page it is in, and of the column in that.
+    pub fn set_width(&mut self, page: f32, column: f32, cx: &mut Context<Self>) {
+        let width = (page - 2.0 * SIDE).min(column);
         if self.width != width {
             self.width = width;
             cx.notify();
@@ -354,6 +379,7 @@ impl Composer {
                 });
             }
         }
+        self.look_at_work(cx);
         self.look_at_questions(window, cx);
         self.look_at_permission(window, cx);
         // It stays there until the core has carried out `draft_taken`.
@@ -392,6 +418,7 @@ impl Composer {
                 folder: folder.filter(|folder| !folder.is_empty()),
                 done_in: self.done_in,
                 is_draft: self.choices.is_draft(),
+                is_fleet: self.hub.is_some(),
             };
             let names = Names {
                 server: &server,
@@ -406,6 +433,7 @@ impl Composer {
             self.spoke += 1;
         }
         self.mark.update(cx, |mark, cx| mark.show(says.0, cx));
+        self.show_in_card(says.0, cx);
         self.says = says;
         cx.notify();
     }
@@ -504,12 +532,13 @@ impl Composer {
     ) -> impl IntoElement {
         let does = self.does();
         let arrow = self.arrow_width(does == Does::Listen, window, cx);
-        let field = self.field(arrow, palette, window, cx);
+        let room = arrow + self.servers_width(window, cx);
+        let field = self.field(room, palette, window, cx);
         let is_here = self.hub.is_none();
         let tools = is_here.then(|| self.tools(palette, window, cx));
         let primary = self.primary(does, palette, window, cx);
         let primary = self.with_microphones(primary, arrow, palette, window, cx);
-        let presence = presence::button(&self.place, self.says.0, palette, window, cx);
+        let presence = self.presence(palette, window, cx);
         div()
             .flex()
             .items_end()
@@ -625,6 +654,8 @@ impl Composer {
         let shown = self
             .picking(palette, cx)
             .or_else(|| self.run_panel(palette, window, cx))
+            .or_else(|| self.card(palette, window, cx))
+            .or_else(|| self.servers_menu(palette, window, cx))
             .or_else(|| self.mode_menu(palette, window, cx))?;
         let above = div().absolute().left_0().right_0().bottom(relative(1.0));
         Some(above.child(shown))

@@ -9,9 +9,11 @@
 //!
 //! So far it covers the life of a session: listing, creating, changing,
 //! copying and archiving it, reading its messages, following it, sending to
-//! it, interrupting and stopping it; and what the settings ask for.
+//! it, interrupting and stopping it, asking about it on the side; and what the
+//! settings ask for.
 
 mod client;
+mod events;
 #[cfg(feature = "live")]
 pub mod live;
 #[cfg(feature = "loopback")]
@@ -24,7 +26,8 @@ pub mod servers;
 pub mod status;
 mod transport;
 
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, SideAnswer};
 pub use transport::{
-    Body, BoxFuture, ByteStream, Method, Request, Response, Socket, Transport, TransportError,
+    Body, BoxFuture, ByteStream, Method, OpenAnswer, Request, Response, Socket, Transport,
+    TransportError,
 };

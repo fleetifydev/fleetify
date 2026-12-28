@@ -40,6 +40,7 @@ pub mod pty;
 pub mod routers;
 pub mod routers_link;
 pub mod runtime;
+pub mod screenshots;
 pub mod single_instance;
 pub mod sound;
 pub mod system;

@@ -34,7 +34,7 @@ impl SessionList {
         }
     }
 
-    fn find(&self, id: &str) -> Option<Arc<Session>> {
+    pub(crate) fn find(&self, id: &str) -> Option<Arc<Session>> {
         let sessions = self.vm.sessions().snapshot().0;
         sessions.iter().find(|session| session.id == id).cloned()
     }

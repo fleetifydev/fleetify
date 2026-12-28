@@ -11,12 +11,18 @@ use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
+use fleetify_host::browser::Browser;
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
+use fleetify_host::session_changes::Viewed;
+use fleetify_host::session_files::AllFiles;
+use fleetify_host::session_tasks::SessionTasks;
+use fleetify_host::side_chat::SideChats;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
 use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::agents::{AgentsVm, Lineup};
+use fleetify_viewmodel::chat::turns::Reads;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm};
 use fleetify_viewmodel::draft;
 use fleetify_viewmodel::fleet::access::Access;
@@ -28,6 +34,7 @@ use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
 use fleetify_viewmodel::usage::Usage;
+use fleetify_viewmodel::workspace::{View, Workspace, Workspaces};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -60,6 +67,11 @@ pub struct Core {
     pub sessions: SessionListVm,
     pub chats: ChatsVm,
     pub agents: AgentsVm,
+    pub side_chats: SideChats,
+    pub tasks: SessionTasks,
+    pub viewed: Viewed,
+    pub files: AllFiles,
+    pub browser: Browser,
     /// The agents' models are asked for while somebody has this.
     pub prepared: watch::Receiver<bool>,
     pub client: Client,
@@ -89,6 +101,14 @@ pub struct AppState {
     pub services: Arc<dyn DesktopHost>,
     chats: ChatsVm,
     pub agents: AgentsVm,
+    /// What is asked about the sessions beside their chats.
+    pub side_chats: SideChats,
+    /// What goes on beside the chats.
+    pub tasks: SessionTasks,
+    /// The changed files that the user has looked at.
+    pub viewed: Viewed,
+    pub files: AllFiles,
+    pub browser: Browser,
     pub setup: AgentSetup,
     /// Reads the services that route, and changes them.
     pub routing: RouterServices,
@@ -98,6 +118,7 @@ pub struct AppState {
     pub pulls: broadcast::Sender<Value>,
     pub runtime: Handle,
     pub remembered: UiStateStore,
+    reads: Reads,
     pub overlays: Entity<Overlays>,
     /// The way in from the first set-up, if the user came by that.
     pub way_in: Option<WayIn>,
@@ -108,6 +129,12 @@ pub struct AppState {
     /// Whether Fleet's panel is open beside its page, and how wide the user
     /// made it.
     pub panel_open: bool,
+    /// What is open beside a chat, and how much of the window it takes in this
+    /// frame. It is as wide as Fleet's panel.
+    pub workspaces: Workspaces,
+    /// What goes into the message that is being written to this session.
+    pub for_composer: Option<(String, String)>,
+    pub workspace_takes: f32,
     pub panel_width: Option<f32>,
     /// How much of the window it takes in the frame that is being drawn.
     pub panel_takes: f32,
@@ -178,6 +205,11 @@ impl AppState {
             sessions: vm,
             chats,
             agents,
+            side_chats,
+            tasks,
+            viewed,
+            files,
+            browser,
             prepared,
             client,
             services,
@@ -196,7 +228,7 @@ impl AppState {
         let mut routers = routing.routers();
         // These run on the window's thread and only wait there: what they wait
         // for is made on the core's.
-        let tasks = [
+        let own_tasks = [
             // Fleetify brings the plugin for GitHub as soon as the user signs in.
             // Its server may be there already, and shows how it stood before.
             crate::github::when_changed(&github, cx, |this, cx| {
@@ -254,12 +286,18 @@ impl AppState {
             services,
             chats,
             agents,
+            side_chats,
+            tasks,
+            viewed,
+            files,
+            browser,
             setup,
             routing,
             github,
             routines,
             pulls,
             runtime,
+            reads: remembered.get().reads(),
             remembered,
             overlays,
             way_in: None,
@@ -268,6 +306,9 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
+            workspaces: Workspaces::new(kept.is_shut_inside),
+            for_composer: None,
+            workspace_takes: 0.0,
             panel_width: None,
             panel_takes: 0.0,
             search_open: false,
@@ -297,7 +338,7 @@ impl AppState {
             usage: Shown::default(),
             accounts_read: None,
             servers: HashMap::new(),
-            _tasks: tasks,
+            _tasks: own_tasks,
             _prepared: prepared,
             deleting: HashSet::new(),
         };
@@ -402,9 +443,7 @@ impl AppState {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.chats.set_servers(&id, servers.clone());
-                this.servers.insert(id, servers.into());
-                cx.notify();
+                this.put_attached(&id, servers, cx);
             });
         })
         .detach();
@@ -416,6 +455,13 @@ impl AppState {
             self.servers.insert(id.to_owned(), Arc::default());
             self.ask_for_servers(id, cx);
         }
+    }
+
+    /// Takes the servers that a session has from now on.
+    pub fn put_attached(&mut self, id: &str, servers: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.chats.set_servers(id, servers.clone());
+        self.servers.insert(id.to_owned(), servers.into());
+        cx.notify();
     }
 
     /// The servers attached to a session, as far as they were asked for.
@@ -465,6 +511,17 @@ impl AppState {
 
     pub fn fleet_view(&self) -> FleetView {
         self.remembered.get().fleet_view
+    }
+
+    /// How the user wants to read the chats.
+    pub fn reads(&self) -> Reads {
+        self.reads
+    }
+
+    pub fn set_reads(&mut self, reads: Reads, cx: &mut Context<Self>) {
+        self.reads = reads;
+        self.remembered.update(|state| state.set_reads(reads));
+        cx.notify();
     }
 
     /// Goes to a page.
@@ -541,8 +598,15 @@ impl AppState {
     pub(crate) fn moved(&mut self, cx: &mut Context<Self>) {
         self.drop_draft();
         let here = self.history.here();
+        // Whoever goes elsewhere is inside of no agent on Fleet's map any more.
+        if here.session.is_some() || here.page != Page::Fleet {
+            self.workspaces.follow(None, false);
+        }
         // The other pages have no panel.
         self.panel_open &= here.page == Page::Fleet;
+        if here.session.is_none() && here.page != Page::Fleet {
+            self.workspaces.change(Workspace::close);
+        }
         let open = here.session.clone();
         self.vm.set_open(open.into_iter().collect());
         cx.notify();
@@ -551,6 +615,57 @@ impl AppState {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
+    }
+
+    /// Changes what is open beside the chat.
+    pub fn change_workspace(
+        &mut self,
+        change: impl FnOnce(&mut Workspace),
+        cx: &mut Context<Self>,
+    ) {
+        let was_shut = self.workspaces.is_shut_inside();
+        if self.workspaces.change(change) {
+            cx.notify();
+        }
+        let is_shut = self.workspaces.is_shut_inside();
+        if is_shut != was_shut {
+            self.remembered.update(|kept| kept.is_shut_inside = is_shut);
+        }
+    }
+
+    /// The user is inside of the agent that works in this session, or of none.
+    pub fn follow_inside(&mut self, session: Option<&str>, is_there: bool, cx: &mut Context<Self>) {
+        // Fleet's page tells it once more as it goes.
+        let is_on_map = self.open().is_none() && self.history.here().page == Page::Fleet;
+        if self
+            .workspaces
+            .follow(session.filter(|_| is_on_map), is_there)
+        {
+            cx.notify();
+        }
+    }
+
+    /// The session that something can be open beside: the one whose chat shows,
+    /// or that of the agent that the user is inside of on Fleet's map.
+    pub fn beside(&self) -> Option<&Session> {
+        let inside = self.workspaces.inside();
+        inside.map_or_else(|| self.open(), |id| self.session(id))
+    }
+
+    /// Whether what is open beside the chat has the sidebar's room too.
+    pub fn has_wide_workspace(&self) -> bool {
+        self.workspaces.now().is_wide() && self.open().is_some()
+    }
+
+    /// Shows the run of the agent `agent` that the one of `session` started.
+    /// Only a chat's own page has a place for it: whether this one has.
+    pub fn open_run(&mut self, session: &str, agent: &str, cx: &mut Context<Self>) -> bool {
+        if self.beside().is_none() {
+            return false;
+        }
+        self.chats.look_at(session, agent);
+        self.change_workspace(|workspace| workspace.open(View::Agent), cx);
+        true
     }
 
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
@@ -683,11 +798,36 @@ pub fn pick_theme(remembered: &UiStateStore, mode: ThemeMode, window: &mut Windo
     window.refresh();
 }
 
-/// Goes where a link in a text leads.
-pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Window, cx: &mut App) {
+/// Shows a file that belongs to a session beside its chat.
+pub fn open_file(
+    state: &Entity<AppState>,
+    session: &str,
+    path: &str,
+    line: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Fleet's map and a routine's run have nothing beside them.
+    if state.read(cx).beside().is_none() {
+        return not_here_yet(state, "Opening files from here", window, cx);
+    }
+    state.update(cx, |state, cx| {
+        state.files.of(session).open(path, line);
+        state.change_workspace(|open| open.open(View::Files), cx);
+    });
+}
+
+/// Goes where a link in a text of a session leads.
+pub fn follow_link(
+    state: &Entity<AppState>,
+    session: &str,
+    link: &LinkTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match link {
         LinkTarget::External(url) => cx.open_url(url),
-        LinkTarget::File(_) => not_here_yet(state, "The editor", window, cx),
+        LinkTarget::File(file) => open_file(state, session, &file.path, file.line, window, cx),
         LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
     }
 }

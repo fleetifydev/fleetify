@@ -5,6 +5,23 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+/// A question asked about a session on the side, with what was answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideAnswered {
+    pub question: String,
+    pub answer: String,
+}
+
+/// What comes of a question that is asked on the side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideEvent {
+    /// More of the answer.
+    Text(String),
+    Done,
+    /// Why there is no answer, or no more of it.
+    Failed(String),
+}
+
 /// A question of whether a tool may run.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PermissionPrompt {
@@ -40,6 +57,9 @@ pub struct AttachedServer {
 pub struct Attachment {
     /// The `<slug>` of `server_<slug>__<tool>`.
     pub slug: String,
+    /// The folder there that its tools start in. Without it, the usual one.
+    #[serde(default)]
+    pub workdir: Option<String>,
     #[serde(flatten)]
     pub server: AttachedServer,
 }

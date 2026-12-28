@@ -1,5 +1,6 @@
 //! A session's chat.
 
+pub mod about;
 pub mod asking;
 mod board;
 pub mod branches;
@@ -8,6 +9,8 @@ pub mod composer;
 mod connection;
 mod context;
 pub mod dictation;
+pub mod element;
+pub mod export;
 mod fleet;
 mod glance;
 mod history;
@@ -24,6 +27,7 @@ mod send;
 mod state;
 mod transcript;
 mod turn;
+pub mod turns;
 mod vm;
 
 pub use context::EnhanceError;

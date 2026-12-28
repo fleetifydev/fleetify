@@ -21,7 +21,7 @@ use super::message::{Attachment, Block, Message, Role};
 use super::orders::{self, Context, Order};
 use super::send::Outgoing;
 use super::state::Chat;
-use super::transcript::Transcript;
+use super::transcript::{Subagent, Transcript};
 use crate::agents::Lineup;
 use crate::clock;
 use crate::draft;
@@ -161,6 +161,36 @@ impl ChatsVm {
         ChatTranscriptVm { window, transcript }
     }
 
+    /// The server that a turn of `session_id` was refused for was found ready
+    /// since: the card in the message `message_id` says so.
+    pub fn refusal_fixed(&self, session_id: &str, message_id: &str) {
+        let (id, message) = (session_id.to_owned(), message_id.to_owned());
+        self.asks.tell(move |core| {
+            core.board
+                .on(&id, now(), |chat, _| chat.refusal_fixed(&message));
+        });
+    }
+
+    /// Looks at the run of the agent `agent_id` that the one of `session_id`
+    /// started.
+    pub fn look_at(&self, session_id: &str, agent_id: &str) {
+        let (id, agent) = (session_id.to_owned(), agent_id.to_owned());
+        self.asks.tell(move |core| {
+            core.board
+                .on(&id, now(), |chat, _| chat.shown.subagent = Some(agent));
+        });
+    }
+
+    /// When the user wrote, in all chats that were open, in Unix milliseconds.
+    pub fn prompted(&self) -> Vec<i64> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let messages = latest.values().flat_map(|chat| chat.messages.iter());
+        messages
+            .filter(|message| message.role == Role::User)
+            .filter_map(|message| clock::parse(&message.timestamp))
+            .collect()
+    }
+
     /// What the agents tell of their accounts.
     pub fn usage(&self) -> &Observable<Usage> {
         &self.usage
@@ -216,6 +246,41 @@ impl ChatsVm {
 static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl ChatTranscriptVm {
+    /// What the agent `id` does that this chat's own started, as a chat of its
+    /// own. The caller spawns the task that keeps up with it, and stops it.
+    pub fn run_of(&self, id: &str) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let whole = self.transcript.clone();
+        let agent = |now: &Transcript, id: &str| {
+            let agent = now.subagents.iter().find(|agent| agent.id == id);
+            agent.cloned()
+        };
+        let log = |agent: Option<&Arc<Subagent>>| {
+            agent.map(|agent| agent.transcript()).unwrap_or_default()
+        };
+        let mut had = agent(&whole.snapshot(), id);
+        let shown = Publisher::new(log(had.as_ref()));
+        let own = Self {
+            window: self.window.clone(),
+            transcript: shown.observable(),
+        };
+        let id = id.to_owned();
+        let follows = async move {
+            let mut changes = whole.subscribe();
+            while changes.next().await.is_some() {
+                let now = agent(&whole.snapshot(), &id);
+                let is_same = match (&now, &had) {
+                    (Some(now), Some(had)) => Arc::ptr_eq(now, had),
+                    (now, had) => now.is_none() && had.is_none(),
+                };
+                if !is_same {
+                    shown.publish(log(now.as_ref()));
+                    had = now;
+                }
+            }
+        };
+        (own, follows)
+    }
+
     pub fn session_id(&self) -> &str {
         &self.window.session_id
     }
@@ -392,13 +457,6 @@ impl ChatTranscriptVm {
         self.act(|chat, _| chat.shown.draft = None);
     }
 
-    /// The server a turn was refused for was found ready since: the card in
-    /// the message `message_id` says so.
-    pub fn refusal_fixed(&self, message_id: &str) {
-        let id = message_id.to_owned();
-        self.act(move |chat, _| chat.refusal_fixed(&id));
-    }
-
     /// Has the session's agent write a draft better. The chat doesn't show
     /// it.
     pub fn enhance(
@@ -453,7 +511,7 @@ impl Drop for Window {
 }
 
 /// The time as the chats count it: Unix milliseconds.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     i64::try_from(now_ms()).unwrap_or(i64::MAX)
 }
 
@@ -671,7 +729,12 @@ impl Core {
     }
 }
 
-async fn fetch(client: &Client, session_id: &str, what: Rows) -> Result<Messages, ClientError> {
+/// Asks for messages of `session_id`, oldest first.
+pub(super) async fn fetch(
+    client: &Client,
+    session_id: &str,
+    what: Rows,
+) -> Result<Messages, ClientError> {
     let stored = match what {
         Rows::Newest => client.messages(session_id, PAGE, None).await?,
         Rows::Before(at) => client.messages(session_id, PAGE, Some(&at)).await?,

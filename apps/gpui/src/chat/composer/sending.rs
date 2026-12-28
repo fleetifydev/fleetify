@@ -555,7 +555,7 @@ impl Composer {
                 self.leave_run_panel(cx);
                 true
             }
-            Some(Open::Menu(_)) => {
+            Some(Open::Menu(_) | Open::Agent(_)) => {
                 self.open = None;
                 cx.notify();
                 true

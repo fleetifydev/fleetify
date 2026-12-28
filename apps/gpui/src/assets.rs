@@ -12,6 +12,8 @@ pub const FAMILY: &str = "Geist Static";
 
 /// Lucide's stroke width, which the icon files have.
 const FILE_STROKE: &str = "stroke-width=\"2\"";
+/// After the width in the path of an icon whose shape is filled.
+const FILLED: &str = "+";
 
 macro_rules! icons {
     ($($name:ident = $file:literal),+ $(,)?) => {
@@ -75,6 +77,7 @@ icons! {
     ChevronUp = "chevron-up",
     ChevronsDownUp = "chevrons-down-up",
     ChevronsUpDown = "chevrons-up-down",
+    Circle = "circle",
     CircleAlert = "circle-exclamation-point",
     CircleCheck = "circle-check",
     CircleCheckBig = "circle-check-big",
@@ -86,6 +89,7 @@ icons! {
     Clock = "clock-3",
     ClockFour = "clock",
     Cloud = "cloud",
+    Code = "code",
     CodeXml = "code-xml",
     Coffee = "coffee",
     Cog = "cog",
@@ -111,9 +115,11 @@ icons! {
     FilePen = "file-pen",
     FilePlus = "file-plus",
     FileQuestionMark = "file-question-mark",
+    FileImage = "file-image",
     FileText = "file-text",
     Film = "film",
     FlaskConical = "flask-conical",
+    FoldVertical = "arrows-to-axis-dashed-horizontal",
     Folder = "folder",
     FolderGit = "folder-git-2",
     FolderInput = "folder-input",
@@ -145,15 +151,18 @@ icons! {
     LayoutTemplate = "layout-template",
     Library = "library",
     Link = "link",
+    LinkHorizontal = "link-horizontal",
     List = "list",
     ListChecks = "list-checks",
     ListPlus = "list-plus",
+    ListTodo = "list-todo",
     LoaderCircle = "loader-circle",
     Locate = "locate",
     Lock = "lock",
     LogIn = "log-in",
     LogOut = "log-out",
     Maximize = "maximize-2",
+    Minimize = "minimize-2",
     MessageCircle = "message-circle",
     MessageSquare = "message-square",
     MessageSquareText = "message-square-text",
@@ -198,6 +207,7 @@ icons! {
     Share2 = "share-2",
     Shield = "shield",
     ShieldAlert = "shield-exclamation-point",
+    Share = "share",
     ShieldCheck = "shield-check",
     Ship = "ship",
     Slash = "slash",
@@ -205,8 +215,10 @@ icons! {
     Smartphone = "smartphone",
     Sparkles = "sparkles",
     Square = "square",
+    Star = "star",
     SquareTerminal = "square-terminal",
     Store = "store",
+    StickyNote = "sticky-note",
     Sun = "sun",
     Terminal = "terminal",
     TextSearch = "text-search",
@@ -238,6 +250,11 @@ impl Icon {
     /// Lucide's grid of 24.
     pub fn path(self, stroke: f32) -> SharedString {
         format!("icons/{}@{stroke}.svg", self.name()).into()
+    }
+
+    /// The same with its shape filled.
+    pub fn filled_path(self, stroke: f32) -> SharedString {
+        format!("icons/{}@{stroke}{FILLED}.svg", self.name()).into()
     }
 }
 
@@ -309,8 +326,16 @@ impl AssetSource for Assets {
             .and_then(|path| path.split_once('@'))
             .and_then(|(name, stroke)| Some((Icon::source(name)?, stroke)));
         Ok(icon.map(|(source, stroke)| {
+            let (stroke, is_filled) = match stroke.strip_suffix(FILLED) {
+                Some(stroke) => (stroke, true),
+                None => (stroke, false),
+            };
             let stroke = format!("stroke-width=\"{stroke}\"");
-            source.replacen(FILE_STROKE, &stroke, 1).into_bytes().into()
+            let mut source = source.replacen(FILE_STROKE, &stroke, 1);
+            if is_filled {
+                source = source.replacen("fill=\"none\"", "fill=\"#000\"", 1);
+            }
+            source.into_bytes().into()
         }))
     }
 
@@ -339,6 +364,25 @@ fn first_installed(names: impl Iterator<Item = &'static str>, cx: &App) -> Share
     let is_there = |name: &&str| installed.iter().any(|other| other == name);
     let found = names.into_iter().find(is_there);
     SharedString::new_static(found.unwrap_or(FAMILY))
+}
+
+/// A serif font for a chat that is read like a book, in the design's order of
+/// preference; the app ships none.
+pub fn serif(cx: &App) -> SharedString {
+    static FOUND: OnceLock<SharedString> = OnceLock::new();
+    /// What `serif` is on Windows and on most Linux systems.
+    const SYSTEMS: [&str; 5] = [
+        "Times New Roman",
+        "Liberation Serif",
+        "Noto Serif",
+        "DejaVu Serif",
+        "FreeSerif",
+    ];
+    let find = || {
+        let known = typography::chat::reading::FAMILY.iter().chain(&SYSTEMS);
+        first_installed(known.copied(), cx)
+    };
+    FOUND.get_or_init(find).clone()
 }
 
 /// The font of the system's own windows (`system-ui`).

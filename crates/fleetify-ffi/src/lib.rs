@@ -6,18 +6,24 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod browser;
+mod changes;
 mod chat;
+mod chat_export;
+mod code;
 mod composer;
 mod core;
 mod draft;
 mod facts;
 mod feedback;
+mod files;
 mod first_setup;
 mod fleet;
 mod github;
 mod launch;
 mod library;
 mod machine;
+mod memories;
 mod navigation;
 mod palette;
 mod plugins;
@@ -25,9 +31,22 @@ mod routines;
 mod running;
 mod sessions;
 mod settings;
+mod side_chat;
+mod tasks;
+mod terminal;
 mod tour;
 mod updates;
+mod workspace;
 
+pub use browser::{
+    is_page_address, page_address, page_host, page_pick_modes, page_picker, page_picks,
+    page_refusal, page_step, page_target, page_widths, AgentPath, BrowserBook, BrowserPage,
+    PageOpened, PageRead, PageStep, PageWidth, PickChoice, SavedPicture,
+};
+pub use changes::{
+    code_columns, searched_parts, ChangeFile, ChangeLine, ChangePaint, ChangeRow, ChangeSide,
+    ChangesBook, ChangesFound, ChangesLook, SearchedPart,
+};
 pub use chat::{
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
@@ -36,22 +55,37 @@ pub use chat::{
         MarkdownNode,
     },
     messages::{
-        AgentRun, ChatMessage, ChatMessageBody, ChatPiece, ChatStep, LiveAnswer, MaybeMention,
+        AgentRun, ChatMessage, ChatMessageBody, ChatPart, ChatPiece, ChatStep, ChatTurn,
+        LiveAnswer, MaybeMention,
     },
-    Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
+    reads::{ChatReads, ChatStyle, ChatView},
+    server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
+    AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
+pub use chat_export::{ExportFormat, SessionCopy};
+pub use code::{code_language, color_code, CodeRun};
 pub use composer::{
+    card::PresenceCard,
     hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
+    servers::{ComposerServer, ComposerServers, ComposerServersNote},
     state::{
         CommandRow, ComposerChoices, ComposerEffect, ComposerEnhanced, ComposerFile,
-        ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion, ComposerState,
-        ComposerText, EffortChoice, FileRow, MentionRow, ModeChoice, ModelChoice, ModelGroup,
-        OwnAnswer, PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
+        ComposerFileKind, ComposerOption, ComposerPermission, ComposerPicking, ComposerQuestion,
+        ComposerState, ComposerText, EffortChoice, FileRow, MentionRow, ModeChoice, ModelChoice,
+        ModelGroup, OwnAnswer, PickingRows, QueuedMessage, TextRange, WorkBranch, WorkPlace,
     },
     Composer, ComposerUpdates,
 };
 pub use core::{Core, CoreError};
 pub use draft::{
+    container::{
+        ContainerBrowser, ContainerForm, ContainerImage, ContainerLeave, ContainerMenu,
+        ContainerPlaces, ContainerRow, ContainerSource,
+    },
+    remote::{
+        RemoteChoice, RemoteCrumb, RemoteDoing, RemoteEntry, RemoteFolder, RemoteListing,
+        RemotePlaces,
+    },
     state::{
         AddressCheck, BranchList, BranchRow, ConversationAccount, ConversationList,
         ConversationRow, DraftChip, DraftFolder, DraftNotice, DraftStart, DraftState, Repository,
@@ -139,6 +173,7 @@ pub use library::{
     LibraryRulePlace, LibraryScope, LibrarySection, LibraryTrigger, LibraryWriting,
 };
 pub use machine::{Editor, FolderChanges};
+pub use memories::{memory_words, MemoryBook, MemoryWords};
 pub use navigation::{Navigation, Page, Whereabouts};
 pub use palette::{Palette, PaletteDoes, PaletteLook, PaletteRow, PaletteSection};
 pub use plugins::{
@@ -168,7 +203,7 @@ pub use settings::{
         AccountDetails, AccountDevices, DeviceAction, DeviceBrowser, DeviceDeed, DeviceDesktop,
         DeviceSession,
     },
-    diagnostics::{LogsPlace, Outcome},
+    diagnostics::{Outcome, SavePlace},
     general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
     mcp::{
         McpBundle, McpBundleAnswer, McpBundleReading, McpBundleSetting, McpForm, McpKind,
@@ -226,7 +261,25 @@ macro_rules! export_to_swift {
     };
 }
 
+pub use files::{
+    color_file, file_name_problem, file_stem, tree_glyph, tree_width, tree_width_limits, FileBook,
+    FileLooks, FilesFound, FilesLook, TreeWidth,
+};
+pub use side_chat::{side_chat_hint, side_chat_intro, side_chat_suggestions, SideChat};
+pub use tasks::{
+    task_can_stop, task_folder, task_output_pause, task_said, task_said_nothing, task_time,
+    task_word, tasks_shown, TaskList, TaskOutput,
+};
+pub use terminal::{
+    terminal_caret, terminal_sizes, terminal_theme, terminal_title, SessionShells, TerminalButton,
+    TerminalEnd, TerminalJob, TerminalLink, TerminalPlace, TerminalPress, TerminalScreen,
+    TerminalSize, TerminalTheme,
+};
 pub use tour::{tour_steps, TourSpot, TourStep};
+
+pub use workspace::{
+    workspace_entries, workspace_view_name, Workspace, WorkspaceEntry, WorkspaceLook,
+};
 
 #[doc(hidden)]
 pub use fleetify_content as content;
