@@ -13,10 +13,30 @@ use super::TerminalView;
 use crate::assets::Icon;
 use crate::settings::parts::line;
 use crate::settings::remote::kit::{pressed_by, Kind};
+use crate::state::AppState;
 use crate::theme::{cast, hsla, palette};
 use crate::ui::dialog::{coming_in, scrim};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
+
+/// The program ended, with this code if it said one.
+pub struct Ended(pub Option<i64>);
+
+/// Opens a terminal for `job` on the server with this ID and name.
+pub fn open(
+    state: &Entity<AppState>,
+    server: (String, String),
+    job: Job,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ServerTerminal> {
+    let state = state.read(cx);
+    let (overlays, runtime) = (state.overlays.clone(), state.runtime.clone());
+    let terminal = cx.new(|cx| ServerTerminal::new(server, job, runtime, window, cx));
+    // It stays: Escape is the terminal's.
+    overlays.update(cx, |overlays, cx| overlays.insist(&terminal, window, cx));
+    terminal
+}
 
 pub struct ServerTerminal {
     title: SharedString,
@@ -24,6 +44,7 @@ pub struct ServerTerminal {
 }
 
 impl EventEmitter<DismissEvent> for ServerTerminal {}
+impl EventEmitter<Ended> for ServerTerminal {}
 
 impl Focusable for ServerTerminal {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -33,7 +54,7 @@ impl Focusable for ServerTerminal {
 
 impl ServerTerminal {
     /// For `job` on the server `id`, which the user calls `name`.
-    pub fn new(
+    fn new(
         (id, name): (String, String),
         job: Job,
         runtime: Handle,
@@ -42,10 +63,10 @@ impl ServerTerminal {
     ) -> Self {
         let title = job.title(&name).into();
         let purpose = Purpose::Server { id, name, job };
-        Self {
-            title,
-            terminal: cx.new(|cx| TerminalView::new(purpose, runtime, window, cx)),
-        }
+        let terminal = cx.new(|cx| TerminalView::new(purpose, runtime, window, cx));
+        cx.subscribe(&terminal, |_, _, Ended(code), cx| cx.emit(Ended(*code)))
+            .detach();
+        Self { title, terminal }
     }
 }
 

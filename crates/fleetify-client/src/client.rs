@@ -17,7 +17,7 @@ use crate::protocol::{
     KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpBundle,
     McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
     Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone,
-    PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource,
+    PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe,
     RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
     ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
     Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, ToAttach, TokenCheck,
@@ -827,9 +827,9 @@ impl Client {
 
     /// Looks again what there is on a server, and connects to it first if need
     /// be. What it finds comes as an event too.
-    pub async fn probe_server(&self, id: &str) -> Result<(), ClientError> {
+    pub async fn probe_server(&self, id: &str) -> Result<Probe, ClientError> {
         let path = format!("{}/probe", server_path(id));
-        self.call_slowly(path, None).await.map(done)
+        self.call_slowly(path, None).await
     }
 
     /// Whether Docker can be used here.

@@ -5,6 +5,7 @@ pub mod attached;
 pub mod folders;
 mod form;
 pub mod run;
+pub mod session;
 mod words;
 
 use std::collections::HashMap;
@@ -61,6 +62,15 @@ impl Servers {
         opened
             .and_then(|id| prompts.find(|prompt| prompt.id == *id))
             .or_else(|| self.prompts.iter().find(|prompt| prompt.interactive))
+    }
+
+    /// What ssh asks for the server `id`, by its ID.
+    pub fn question_of(&self, id: &str) -> Option<&str> {
+        if let Some(ServerState::NeedsYou { prompt_id }) = self.get(id).map(|of| &of.state) {
+            return Some(prompt_id);
+        }
+        let asked = self.prompts.iter().find(|asked| asked.connection_id == id);
+        asked.map(|asked| &*asked.id)
     }
 
     /// Takes what the socket says. Whether the list has to be read again.

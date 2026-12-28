@@ -38,6 +38,7 @@ mod known;
 pub(crate) mod markdown;
 pub(crate) mod messages;
 pub(crate) mod reads;
+pub(crate) mod server;
 
 /// A window on the chat of a session, and what the user does in it. A command
 /// returns at once, and what it did comes with the updates.

@@ -591,12 +591,15 @@ final class AppModel {
     }
 
     /// Opens a terminal on the server `id`, which the user calls `name`.
-    func openTerminal(on id: String, name: String, for job: TerminalJob) {
+    /// `ended` hears of the code that its program ended with.
+    func openTerminal(
+        on id: String, name: String, for job: TerminalJob, ended: @escaping @MainActor (Int64?) -> Void = { _ in }
+    ) {
         guard !isUnderForm else { return }
         closeMenu()
         rows.closeCard()
         composer?.givesKeyboardAway()
-        terminal = ServerTerminalModel(core: core, id: id, name: name, job: job) { [weak self] in
+        terminal = ServerTerminalModel(core: core, id: id, name: name, job: job, ended: ended) { [weak self] in
             self?.terminal = nil
             self?.dialogClosed()
         }
@@ -927,6 +930,9 @@ enum Menu: Equatable {
     /// What can be done with the server that has this ID, by the button that is
     /// here.
     case server(String, by: CGRect)
+    /// What can be done about the server with this ID, which the open session
+    /// runs on, by the button that is here.
+    case serverOf(String, by: CGRect)
     /// What can be done with the MCP server that has this name, by the button
     /// that is here.
     case tool(String, by: CGRect)
@@ -951,6 +957,7 @@ enum Menu: Equatable {
     var button: CGRect? {
         switch self {
         case .device(_, let button), .choices(_, let button), .models(let button, _), .server(_, let button),
+            .serverOf(_, let button),
             .tool(_, let button), .agent(_, let button), .item(_, let button), .agents(let button),
             .routine(_, let button), .routineModes(let button), .routineModels(let button):
             button

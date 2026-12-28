@@ -16,8 +16,8 @@ pub struct DraftState {
     pub place: Option<String>,
     /// The container that it is to run in.
     pub container: Option<Chip>,
-    /// Its agent runs on a server, so nothing of git shows.
-    pub is_on_server: bool,
+    /// The server that its agent runs on. Nothing of git shows then.
+    pub server_id: Option<String>,
     /// The folder the user worked in last.
     pub last_folder: Option<DraftFolder>,
     pub branch: DraftChip,

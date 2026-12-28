@@ -9,16 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fleetify_content::terminal::{caret, Button, Frame, Held, Place, Press, Reach, Size, Theme};
-use fleetify_host::terminal::{Purpose, Terminal};
+use fleetify_host::terminal::{Purpose, Standing, Terminal};
 use fleetify_tokens::Color;
 use gpui::{
-    div, prelude::*, px, App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Modifiers,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    div, prelude::*, px, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
+    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
     Subscription, Task, Window,
 };
 use tokio::runtime::Handle;
 
-pub use dialog::ServerTerminal;
+pub use dialog::{open, Ended};
 
 use crate::theme::{hsla, palette};
 use crate::ui::motion::Hover;
@@ -62,6 +62,7 @@ pub struct TerminalView {
     focus: FocusHandle,
     /// Once it is known how much fits.
     terminal: Option<Terminal>,
+    has_ended: bool,
     /// What shows, until something changes.
     frame: Option<Arc<Frame>>,
     /// Where the letters are, and how big each is.
@@ -104,6 +105,8 @@ impl Focusable for TerminalView {
     }
 }
 
+impl EventEmitter<Ended> for TerminalView {}
+
 impl TerminalView {
     pub fn new(
         purpose: Purpose,
@@ -133,6 +136,7 @@ impl TerminalView {
             runtime,
             focus,
             terminal: None,
+            has_ended: false,
             frame: None,
             area: Bounds::default(),
             cell: Cell {
@@ -207,6 +211,11 @@ impl TerminalView {
         self.frame = None;
         self.since = Instant::now();
         self.link = None;
+        let standing = self.terminal.as_ref().map(Terminal::standing);
+        if let Some(Standing::Ended(code)) = standing.filter(|_| !self.has_ended) {
+            self.has_ended = true;
+            cx.emit(Ended(code));
+        }
         cx.notify();
     }
 

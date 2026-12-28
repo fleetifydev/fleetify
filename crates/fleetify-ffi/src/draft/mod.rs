@@ -657,7 +657,7 @@ impl SessionDraft {
             tab: now.tab,
             place: draft.place(),
             last_folder: last,
-            is_on_server: draft.server().is_some(),
+            server_id: draft.server().map(|(id, _)| id.to_owned()),
             branch: DraftChip {
                 name: branch.name,
                 title: branch.title,

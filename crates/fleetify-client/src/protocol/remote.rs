@@ -146,6 +146,11 @@ pub struct ServerFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Probe {
     #[serde(default)]
+    pub platform: Platform,
+    /// Its shell says something as it starts, which gets into what is read.
+    #[serde(default)]
+    pub login_noise: bool,
+    #[serde(default)]
     pub os: String,
     #[serde(default)]
     pub arch: String,

@@ -18,7 +18,7 @@ struct SetupRow: View {
             source
             folder
             if let chip = draft.state.container { ContainerChipView(composer: composer, draft: draft, chip: chip) }
-            if !draft.state.isOnServer {
+            if draft.state.serverId == nil {
                 BranchChip(app: app, composer: composer, draft: draft, window: window)
                     .zIndex(composer.open == .branches ? 1 : 0)
             }

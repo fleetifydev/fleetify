@@ -161,6 +161,16 @@ impl ChatsVm {
         ChatTranscriptVm { window, transcript }
     }
 
+    /// The server that a turn of `session_id` was refused for was found ready
+    /// since: the card in the message `message_id` says so.
+    pub fn refusal_fixed(&self, session_id: &str, message_id: &str) {
+        let (id, message) = (session_id.to_owned(), message_id.to_owned());
+        self.asks.tell(move |core| {
+            core.board
+                .on(&id, now(), |chat, _| chat.refusal_fixed(&message));
+        });
+    }
+
     /// When the user wrote, in all chats that were open, in Unix milliseconds.
     pub fn prompted(&self) -> Vec<i64> {
         let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
@@ -400,13 +410,6 @@ impl ChatTranscriptVm {
     /// The composer has taken [`Transcript::draft`].
     pub fn draft_taken(&self) {
         self.act(|chat, _| chat.shown.draft = None);
-    }
-
-    /// The server a turn was refused for was found ready since: the card in
-    /// the message `message_id` says so.
-    pub fn refusal_fixed(&self, message_id: &str) {
-        let id = message_id.to_owned();
-        self.act(move |chat, _| chat.refusal_fixed(&id));
     }
 
     /// Has the session's agent write a draft better. The chat doesn't show

@@ -5,7 +5,7 @@ use std::time::Duration;
 use fleetify_content::terminal::{
     caret, Button, Frame, Held, Key, Place, Press, Reach, Size, Theme,
 };
-use fleetify_host::terminal::{Agent, Job, Purpose, Terminal};
+use fleetify_host::terminal::{Agent, Job, Purpose, Standing, Terminal};
 use tokio::sync::{watch, Mutex, Notify};
 
 use crate::Core;
@@ -140,6 +140,12 @@ impl From<TerminalPress> for Press {
     }
 }
 
+/// How a program ended. It has no code if it couldn't start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalEnd {
+    pub code: Option<i64>,
+}
+
 /// A web address, and the columns that it takes of its line.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TerminalLink {
@@ -201,6 +207,14 @@ impl TerminalScreen {
     pub fn close(&self) {
         self.terminal.end();
         self.closed.notify_one();
+    }
+
+    /// The code that its program ended with, once it has.
+    pub fn ended(&self) -> Option<TerminalEnd> {
+        match self.terminal.standing() {
+            Standing::Ended(code) => Some(TerminalEnd { code }),
+            Standing::Starting | Standing::Running => None,
+        }
     }
 
     /// What shows of it now.

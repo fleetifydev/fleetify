@@ -13,8 +13,9 @@ use fleetify_client::protocol::{
 };
 use fleetify_client::servers::{follow, Following};
 use fleetify_client::Client;
+use fleetify_viewmodel::chat::RefusalCard;
 use fleetify_viewmodel::remote::attached::Change;
-use fleetify_viewmodel::remote::{changes, refusal, Deed, Servers};
+use fleetify_viewmodel::remote::{changes, refusal, session, Deed, Servers};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
@@ -190,9 +191,36 @@ impl RemoteServers {
         let done = match deed {
             Deed::Connect => client.connect_server(id).await.map(drop),
             Deed::Disconnect => client.disconnect_server(id).await,
-            Deed::Probe => client.probe_server(id).await,
+            Deed::Probe => client.probe_server(id).await.map(drop),
         };
         done.map_err(|why| refusal(&why))
+    }
+
+    /// Whether what `card` was refused for is fixed by now. `folder` is the
+    /// session's folder there.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be found out.
+    pub async fn is_fixed(
+        &self,
+        card: &RefusalCard,
+        folder: Option<String>,
+    ) -> Result<bool, String> {
+        let client = &self.kept.client;
+        if card.reason == "no_folder" {
+            let Some(folder) = folder else {
+                return Ok(false);
+            };
+            let place = ServerPlace::Folder(folder);
+            return Ok(client
+                .server_folder(&card.connection_id, &place)
+                .await
+                .is_ok());
+        }
+        let found = client.probe_server(&card.connection_id).await;
+        let found = found.map_err(|why| refusal(&why))?;
+        Ok(session::is_fixed(card, &found))
     }
 
     /// Tries out a server that isn't saved, until the future is dropped.

@@ -20,12 +20,15 @@ final class TerminalModel {
     @ObservationIgnored private(set) var screen: TerminalScreen?
     @ObservationIgnored private var open: ((Start) -> TerminalScreen)?
     @ObservationIgnored private var follows: Task<Void, Never>?
+    /// Is told once of the code that the program ended with.
+    @ObservationIgnored private var ended: ((Int64?) -> Void)?
 
     /// The smallest that a program starts with.
     private static let least = TerminalSize(columns: 20, rows: 5)
 
-    init(open: @escaping (Start) -> TerminalScreen) {
+    init(open: @escaping (Start) -> TerminalScreen, ended: @escaping (Int64?) -> Void = { _ in }) {
         self.open = open
+        self.ended = ended
     }
 
     /// Takes the room that it has, and starts the program once it has some.
@@ -39,13 +42,21 @@ final class TerminalModel {
         let screen = open(Start(size: first, isDark: isDark, ground: ground))
         self.screen = screen
         follows = Task { [weak self] in
-            while await screen.next() { self?.changes += 1 }
+            while await screen.next() { self?.changed(screen) }
         }
+    }
+
+    private func changed(_ screen: TerminalScreen) {
+        changes += 1
+        guard let ended, let end = screen.ended() else { return }
+        self.ended = nil
+        ended(end.code)
     }
 
     /// Ends the program.
     func close() {
         open = nil
+        ended = nil
         screen?.close()
         follows?.cancel()
     }
@@ -58,13 +69,19 @@ final class ServerTerminalModel: PageForm {
     let terminal: TerminalModel
     private var closed: (@MainActor () -> Void)?
 
-    init(core: Core, id: String, name: String, job: TerminalJob, closed: @escaping @MainActor () -> Void) {
+    init(
+        core: Core, id: String, name: String, job: TerminalJob, ended: @escaping @MainActor (Int64?) -> Void,
+        closed: @escaping @MainActor () -> Void
+    ) {
         title = terminalTitle(job: job, server: name)
-        terminal = TerminalModel { start in
-            core.serverTerminal(
-                id: id, name: name, job: job, size: start.size, isDark: start.isDark, ground: start.ground
-            )
-        }
+        terminal = TerminalModel(
+            open: { start in
+                core.serverTerminal(
+                    id: id, name: name, job: job, size: start.size, isDark: start.isDark, ground: start.ground
+                )
+            },
+            ended: ended
+        )
         self.closed = closed
     }
 

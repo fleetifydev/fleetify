@@ -267,7 +267,7 @@ impl Composer {
                 .iter()
                 .filter_map(|other| Some((other, offer.attach(&other.id)?)))
                 .map(|(other, change)| {
-                    let dot = dot(other.standing.as_ref(), palette).into_any_element();
+                    let dot = standing_dot(other.standing.as_ref(), palette).into_any_element();
                     let id = SharedString::from(other.id.clone());
                     item(id, other.name.clone(), !is_busy, dot, palette, window, cx)
                         .child(div().flex_1())
@@ -390,7 +390,7 @@ impl Composer {
             .bg(palette.srf())
             .text_size(px(11.5))
             .text_color(palette.high())
-            .child(dot(had.standing.as_ref(), palette))
+            .child(standing_dot(had.standing.as_ref(), palette))
             .child(
                 div()
                     .min_w_0()
@@ -407,8 +407,14 @@ impl Composer {
 }
 
 /// How a connection stands, in a dot.
-fn dot(standing: Option<&Standing>, palette: Palette) -> Div {
-    let tone = standing.map_or(Tone::Idle, |standing| standing.tone);
+fn standing_dot(standing: Option<&Standing>, palette: Palette) -> Div {
+    dot(
+        standing.map_or(Tone::Idle, |standing| standing.tone),
+        palette,
+    )
+}
+
+pub(in crate::chat) fn dot(tone: Tone, palette: Palette) -> Div {
     div().flex().flex_none().child(
         dot_drawing()
             .size(px(6.0))

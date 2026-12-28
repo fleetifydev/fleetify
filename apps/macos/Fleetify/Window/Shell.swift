@@ -186,10 +186,14 @@ private struct PageArea: View {
                 .frame(height: 44)
             }
             if let chat {
-                ChatHeader(app: model, chat: chat, window: window)
-                    .padding(.leading, model.isSidebarOpen ? 16 : 136)
-                    .padding(.trailing, 18)
-                    .id(ObjectIdentifier(chat))
+                HStack(spacing: 8) {
+                    ChatHeader(app: model, chat: chat, window: window)
+                    Spacer(minLength: 0)
+                    ServerChipView(app: model, chat: chat).layoutPriority(1)
+                }
+                .padding(.leading, model.isSidebarOpen ? 16 : 136)
+                .padding(.trailing, 10)
+                .id(ObjectIdentifier(chat))
             }
             if model.showsFleet {
                 FleetHeader(app: model)

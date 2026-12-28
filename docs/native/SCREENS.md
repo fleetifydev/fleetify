@@ -2282,6 +2282,34 @@ arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the sys
 window for a bundle, and how a card with a server, its menu, the form of a server with an
 address and a bundle's settings look.
 
+## A session on a server
+
+`remote/run-indicator.tsx` and `remote/remote-refusal-card.tsx`: the server at the right
+of the chat's head with its menu, and the card of a turn that didn't start there, with a
+button for each thing that can fix it.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-viewmodel/src/remote/session.rs` | What the chip and its menu say, the fixes of a card, and whether what was found on the server fixes it |
+| `crates/fleetify-host/src/remote_servers.rs` (`is_fixed`) | Looking at the server again |
+| `apps/gpui/src/chat/server_chip.rs`, `refusal.rs` | The GPUI app's |
+| `apps/macos/Fleetify/Chat/ServerChipView.swift`, `RefusalCardView.swift` | The macOS app's |
+| `crates/fleetify-ffi/src/chat/server.rs` | What Swift sees of it |
+
+An agent's sign-in or install opens in [a terminal](#a-terminal), and the server is looked
+at again once that ended well.
+
+**Left out:** "Pick another folder", for a session whose folder is gone. It needs the row
+that a new session is set up with, under a session that has started.
+
+**Checked on Linux** with a stand-in for `ssh` that only says what it would run in a
+terminal. The GPUI app beside today's: the chip, its menu, and the card of an agent that
+isn't installed. Without today's: "Check again" before and after, the install that ends
+well, a server that can't be reached and one that allows no port forwarding. The macOS
+app's model over the same, without a window.
+
+**Not checked:** a real server, an agent's real sign-in or install there.
+
 ## A terminal
 
 `workspace/xterm-shell.tsx` and `remote/remote-terminal-dialog.tsx`. A server's menu in

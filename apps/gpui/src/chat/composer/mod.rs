@@ -13,7 +13,7 @@ mod picking;
 mod presence;
 mod run_panel;
 mod sending;
-mod servers;
+pub(in crate::chat) mod servers;
 mod setup;
 mod starting;
 mod tray;
