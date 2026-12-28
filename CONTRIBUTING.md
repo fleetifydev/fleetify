@@ -89,7 +89,7 @@ npm run build:sidecars                                  # stage the MCP sidecars
 cargo fmt --all -- --check                              # Rust formatting
 cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings # compiles everything; any warning fails
 cargo run -p fleetify-tokens -- --check                 # what the design tokens generate is up to date
-cargo test --workspace --exclude fleetify-gpui --no-fail-fast   # Rust tests (advisory)
+cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-fail-fast   # Rust tests
 npm run lint                                            # ESLint
 npx tsc -b ui/tsconfig.build.json --noEmit                 # TypeScript type check
 npm test                                                # renderer tests, Vitest (advisory)
@@ -98,9 +98,10 @@ node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"   # tests of th
 actionlint                                              # the GitHub Actions workflows
 ```
 
-The two steps marked advisory don't block a merge, and every other step does. Treat a red test as red all the same: check whether it also fails on `main`, and don't leave a new failure behind. CI also runs `cargo audit` and `npm audit --omit=dev`, both advisory.
+The step marked advisory doesn't block a merge, and every other step does. Treat a red renderer test as red all the same: check whether it also fails on `main`, and don't leave a new failure behind. CI also runs `cargo audit` and `npm audit --omit=dev`, both advisory.
 
 - CI runs the Rust checks on Windows, and clippy on Linux and macOS as well, so code behind one OS's `cfg`, such as `cfg(windows)`, gets compiled and linted even when your machine skips it.
+- The Rust tests leave out the Tauri app's own (`fleetify-app`), whose test program doesn't start on CI's Windows, and tests behind `cfg(unix)` don't run in CI at all. If you change what they cover, run them on Linux or macOS: `cargo test -p <crate>`.
 - The Rust checks leave out `fleetify-gpui`, the native Windows and Linux app in the making, which takes minutes to compile. A change to `apps/gpui`, or to the crates below it, also lints, builds and starts that app on Linux and Windows, which doesn't block a merge. Locally: [docs/native/README.md](docs/native/README.md#running-the-gpui-app).
 - A change to `apps/macos`, the native macOS app in the making, or to the crates below it also builds and starts that app on a Mac, which doesn't block a merge. Locally, on a Mac: `npm run build:macos` ([docs/native/README.md](docs/native/README.md#running-the-macos-app)).
 - A change to `ui/src` can turn the "Native parity" check red. It doesn't block a merge either, and you needn't do anything about it: it tells the maintainers that the native apps have something to catch up with.
