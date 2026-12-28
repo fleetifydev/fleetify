@@ -17,13 +17,13 @@ use crate::protocol::{
     FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama, FoundProviders, GitDiff,
     GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
     ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
-    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
-    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
-    PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules,
-    ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup,
-    ServerStands, ServerState, ServerTest, Session, SessionChange, SessionDetail, SideAnswered,
-    SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck,
-    UserMemory,
+    NextRound, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand,
+    PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret,
+    PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels,
+    RoutingSummary, Rules, ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace,
+    ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest, Session, SessionChange,
+    SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit,
+    ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -177,6 +177,19 @@ impl Client {
     /// new conversation. The messages stay.
     pub async fn reset_session(&self, session_id: &str) -> Result<(), ClientError> {
         self.act_on(session_id, "reset").await.map(done)
+    }
+
+    /// Gives `session_id` a new worktree and branch, off `base`, for what comes
+    /// after a pull request that was merged. The worktree it had goes, **with
+    /// what is uncommitted there**, and so does that one's branch here.
+    pub async fn start_next_round(
+        &self,
+        session_id: &str,
+        base: &str,
+    ) -> Result<NextRound, ClientError> {
+        let path = format!("{}/worktree/next-round", session_path(session_id));
+        let body = json!({ "base": base });
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// Stops `session_id` and takes it off the list. It is kept.

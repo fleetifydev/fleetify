@@ -60,6 +60,18 @@ final class FileTextScroll: NSScrollView {
 
     override var findBarView: NSView? { didSet { ringFind() } }
 
+    /// The bar that finds leaves the keyboard to nobody as it goes, and then the
+    /// composer gets it. It goes back to the text.
+    override var isFindBarVisible: Bool {
+        didSet {
+            guard oldValue, !isFindBarVisible else { return }
+            Task { [weak self] in
+                guard let self, let window, !isFindBarVisible else { return }
+                window.makeFirstResponder(code)
+            }
+        }
+    }
+
     override func findBarViewDidChangeHeight() {
         super.findBarViewDidChangeHeight()
         ringFind()

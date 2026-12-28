@@ -213,6 +213,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `crates/fleetify-viewmodel/src/chat/about.rs`, `apps/gpui/src/chat/composer/card.rs` | The card over the presence mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
 | `crates/fleetify-viewmodel/src/chat/branches.rs`, `crates/fleetify-host/src/branches.rs`, `apps/gpui/src/chat/composer/branches.rs` | The branches under the composer, with their menus |
+| `crates/fleetify-viewmodel/src/chat/pulls.rs`, `crates/fleetify-host/src/branches/pulls.rs`, `apps/gpui/src/chat/composer/pulls.rs` | The pull requests beside them |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
 | `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
 | `crates/fleetify-content/` | Markdown as a tree |
@@ -230,6 +231,13 @@ workspace's changes, and "Sync main" once the base is behind its remote and can 
 moved on. `chat/branches.rs` in the view models says what shows, and `branches.rs` in
 `fleetify-host` asks git every five seconds, and at once when the folder gets another
 branch, and does what was picked. Git itself refuses what would lose work.
+
+**With GitHub connected, the pull requests are there too:** a chip with the one that shows
+and the list of all that are open, a ring with its checks, which can be read and run again,
+and what can be done with it: open it, merge it, have the session's agent resolve its
+conflicts first, or start the next round once a worktree's was merged.
+`chat/pulls.rs` in the view models says what shows and when it can be merged, by the same
+rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds.
 
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
@@ -259,8 +267,8 @@ These say that they aren't here yet where the user can reach them.
   issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
   that writes it better.
-- **Under the composer:** everything about pull requests, among it which of the
-  branches in the menu has one.
+- **Under the composer:** making a pull request, and "Review", which has an agent read the
+  branch's changes.
 - **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
@@ -308,6 +316,18 @@ These say that they aren't here yet where the user can reach them.
   looks for its folder on this computer, and offers to make a repository there.
 - **A folder with a commit checked out and no branch** says so. Today it shows the name of
   a branch that isn't there.
+- **Merging asks first,** and names the pull request, its branches and what happens to the
+  folder. Today one press merges, also a pull request that somebody else made.
+- **Merging loses nothing on this computer.** The folder goes to the base as GitHub has it
+  then, and the merged branch stays here. Today that branch is deleted, with commits that
+  were never pushed, also after merging somebody else's.
+- **The next round starts only when it is pressed,** and only when all of the worktree is on
+  GitHub. Today it also starts by itself, and what isn't committed is lost.
+- **In a narrow chat the row under the composer fits:** the buttons are only icons then, and
+  at its narrowest only the session's branch, its pull request, the checks and merging are
+  there. Today the row runs out of the composer.
+- **"Resolve & merge" merges the pull request it was pressed for,** and only one of the
+  session's own branch. Today it merges whichever shows by then.
 - **The arrow of the microphone** also shows while the keyboard is on it or on the
   button, and both have a ring then. Today Tab stops at an arrow that nobody sees.
 
@@ -334,6 +354,9 @@ and calls tools on command.
 - **The branches,** dark only and without today's beside them: both menus, switching, also
   where git refuses, a new branch, another base, syncing, a branch changed from outside,
   a worktree, and the menu while the agent works.
+- **The pull requests,** the same way, with a stand-in for GitHub's CLI: the list, the
+  checks, running one again, merging, one with conflicts that the agent resolves, one of
+  another branch, and the next round, also where a file or a commit is only here.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
@@ -407,6 +430,7 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
 | `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, and the panel that changes it |
 | `apps/macos/Fleetify/Composer/BranchStrip.swift` | The branches the session works on, with their menus, what they change, and "Sync main" |
+| `apps/macos/Fleetify/Composer/PullStrip.swift` | The pull requests beside them: the chip with its list, the checks, and merging |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
 | `apps/macos/Fleetify/Composer/Dictating.swift` | Dictation: the arrow beside the microphone's button with its menu, the wave, and why it didn't work |
 | `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
@@ -445,7 +469,8 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
   microphones.
 - **The arrow beside the microphone** also shows when the keyboard is on the button.
 - **The branches** differ as in the GPUI app: they wait for the agent's turn, there are none
-  for a folder that isn't on this Mac, and a commit without a branch says so.
+  for a folder that isn't on this Mac, and a commit without a branch says so. So do the pull
+  requests: merging asks first and loses nothing here, and no round starts by itself.
 
 ### Checked
 
@@ -458,7 +483,8 @@ dictation, with silence for a microphone and a stand-in for the service: into an
 field and into the middle of a text, picking a microphone and one that is gone, and
 closing the microphone while it opens, while it listens and with its chat. The branches, in a
 sample repository with a remote: switching, also where git refuses, a new one, another
-base, syncing, and the changes that the counts open.
+base, syncing, and the changes that the counts open. The pull requests, with a stand-in for
+GitHub's CLI: the list, the checks, running one again and merging.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
 to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over

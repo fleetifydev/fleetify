@@ -20,7 +20,11 @@ struct FileTree: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: { files.treeFrame = $0 }
         }
-        .onChange(of: files.filterCalls) { isInField = true }
+        .onChange(of: files.filterCalls) {
+            // It may still say so after AppKit gave the keyboard to the text.
+            isInField = false
+            Task { isInField = true }
+        }
     }
 
     private var filter: some View {

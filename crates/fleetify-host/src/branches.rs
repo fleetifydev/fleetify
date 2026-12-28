@@ -1,23 +1,30 @@
 //! The branches a session works on: what git says of them, again and again
 //! while someone looks, and what the menus under the composer change.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::Session;
+use fleetify_client::Client;
 use fleetify_desktop::events::EventSink;
 use fleetify_desktop::{git, head_watcher};
 use fleetify_viewmodel::chat::branches::{new_branch, Doing, Git, Menu, Side, Strip};
 use fleetify_viewmodel::chat::ChatTranscriptVm;
-use fleetify_viewmodel::draft::branches::Branches;
+use fleetify_viewmodel::draft::{self, branches::Branches};
+use fleetify_viewmodel::sessions::SessionListVm;
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 use tokio::sync::{watch, Notify};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
+
+use crate::github::GitHubSetup;
+
+mod pulls;
 
 /// How often git is asked for what the branches are.
 const ASKS: Duration = Duration::from_secs(5);
@@ -33,21 +40,36 @@ pub fn folder_of(session: &Session) -> Option<PathBuf> {
     (!folder.is_empty() && !folder.contains("://")).then(|| folder.into())
 }
 
-/// The branches of a session's folder. Git is asked as long as this is there
-/// and someone [watches](Self::watch).
+/// What it talks to.
+#[derive(Clone)]
+pub struct Links {
+    /// The session's, where it says that something didn't work.
+    pub chat: ChatTranscriptVm,
+    pub sessions: SessionListVm,
+    pub client: Client,
+    pub github: GitHubSetup,
+    pub runtime: Handle,
+}
+
+/// The branches of a session's folder, and the pull requests of its repository.
+/// Git and GitHub are asked as long as this is there and someone
+/// [watches](Self::watch).
 pub struct SessionBranches {
     kept: Arc<Kept>,
-    asks: AbortHandle,
+    asks: Vec<AbortHandle>,
 }
 
 struct Kept {
-    runtime: Handle,
-    /// Where it says that something didn't work.
-    chat: ChatTranscriptVm,
+    links: Links,
     folder: PathBuf,
+    /// The folder that the user works in, whose worktree the other may be.
+    source: PathBuf,
     now: watch::Sender<Strip>,
     asks: Notify,
+    asks_pulls: Notify,
     fetched: Mutex<Option<Instant>>,
+    /// When it was looked last who is signed in to GitHub.
+    looked: Mutex<Option<Instant>>,
     /// How many menus were opened, and how many changes ended.
     opened: AtomicU64,
     ended: AtomicU64,
@@ -55,31 +77,48 @@ struct Kept {
 
 impl Drop for SessionBranches {
     fn drop(&mut self) {
-        self.asks.abort();
+        self.asks.iter().for_each(AbortHandle::abort);
     }
 }
 
+/// What is there of a session: the branches that are looked at, and what they
+/// are kept in, which stays until all that was begun is done.
+type Known = (Weak<SessionBranches>, Weak<Kept>);
+
+fn known() -> MutexGuard<'static, HashMap<String, Known>> {
+    static KNOWN: LazyLock<Mutex<HashMap<String, Known>>> = LazyLock::new(Mutex::default);
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl SessionBranches {
-    /// `None` for a session without a folder here.
-    pub fn of(session: &Session, chat: ChatTranscriptVm, runtime: Handle) -> Option<Self> {
+    /// `None` for a session without a folder here. Whoever asks for the same
+    /// session gets the same: a pull request that is being merged still is when
+    /// the user comes back to the chat.
+    pub fn of(session: &Session, links: Links) -> Option<Arc<Self>> {
         let folder = folder_of(session)?;
-        let worktree = session.worktree_path.as_deref();
-        let now = Strip {
-            is_worktree: worktree.is_some_and(|folder| !folder.is_empty()),
-            ..Strip::default()
-        };
-        let kept = Arc::new(Kept {
-            runtime,
-            chat,
-            folder,
-            now: watch::Sender::new(now),
-            asks: Notify::new(),
-            fetched: Mutex::default(),
-            opened: AtomicU64::default(),
-            ended: AtomicU64::default(),
+        let mut known = known();
+        known.retain(|_, (_, kept)| kept.strong_count() > 0);
+        let before = known.get(&session.id);
+        let shown = before.and_then(|(shown, _)| shown.upgrade());
+        if let Some(shown) = shown.filter(|shown| shown.kept.folder == folder) {
+            return Some(shown);
+        }
+        let kept = before.and_then(|(_, kept)| kept.upgrade());
+        let kept = kept.filter(|kept| kept.folder == folder);
+        let kept = kept.unwrap_or_else(|| Kept::new(session, folder, links));
+        let runtime = &kept.links.runtime;
+        let mut asks = vec![runtime.spawn(kept.clone().ask()).abort_handle()];
+        // One that isn't started only picks a branch.
+        if session.id != draft::ID {
+            asks.push(runtime.spawn(kept.clone().follow_pulls()).abort_handle());
+        }
+        let shown = Arc::new(Self {
+            kept: kept.clone(),
+            asks,
         });
-        let asks = kept.runtime.spawn(kept.clone().ask()).abort_handle();
-        Some(Self { kept, asks })
+        let both = (Arc::downgrade(&shown), Arc::downgrade(&kept));
+        known.insert(session.id.clone(), both);
+        Some(shown)
     }
 
     pub fn folder(&self) -> &Path {
@@ -93,13 +132,16 @@ impl SessionBranches {
     pub fn watch(&self) -> watch::Receiver<Strip> {
         let now = self.kept.now.subscribe();
         self.kept.asks.notify_one();
+        self.kept.asks_pulls.notify_one();
         now
     }
 
     /// The user is back at the app, and may have done something in between.
     pub fn look_again(&self) {
         self.kept.asks.notify_one();
+        self.kept.asks_pulls.notify_one();
         self.kept.fetch();
+        self.kept.look_at_account();
     }
 
     /// Opens the menu of `side`.
@@ -113,7 +155,7 @@ impl SessionBranches {
         };
         self.kept.now.send_modify(|now| now.menu = Some(menu));
         let kept = self.kept.clone();
-        self.kept.runtime.spawn(async move {
+        self.kept.links.runtime.spawn(async move {
             let said = Branches::read(&git::list_branches(&kept.folder).await);
             kept.now.send_modify(|now| {
                 if let Some(menu) = now.menu.as_mut().filter(|menu| menu.nth == nth) {
@@ -201,7 +243,7 @@ impl SessionBranches {
     /// says what went wrong with it: git's words, else `failed`.
     fn act(&self, doing: Doing, failed: String, act: impl Future<Output = Value> + Send + 'static) {
         let is_free = self.kept.now.send_if_modified(|now| {
-            let is_free = now.doing.is_none();
+            let is_free = now.doing.is_none() && now.pulls.doing.is_none();
             if is_free {
                 now.doing = Some(doing);
                 if let Some(menu) = &mut now.menu {
@@ -217,7 +259,7 @@ impl SessionBranches {
         // Syncing isn't in a menu.
         let is_sync = self.kept.now.borrow().doing == Some(Doing::Syncing);
         let menu = self.kept.menu().filter(|_| !is_sync);
-        self.kept.runtime.spawn(async move {
+        self.kept.links.runtime.spawn(async move {
             let said = act.await;
             let git = Git::read(&git::get_context(&kept.folder).await);
             let why = (said["ok"] != true).then(|| {
@@ -228,7 +270,7 @@ impl SessionBranches {
             // Whatever is being read says what was before.
             kept.ended.fetch_add(1, Ordering::Relaxed);
             kept.now.send_modify(|now| {
-                now.git = git;
+                kept.take(now, git);
                 now.doing = None;
                 // Another one may be open by now.
                 if why.is_none() && menu.is_some() {
@@ -239,13 +281,33 @@ impl SessionBranches {
             if let Some(why) = why {
                 tracing::warn!(%why, "the branches stay as they are");
                 kept.say(menu, &why);
-                kept.chat.note_error(&why);
+                kept.links.chat.note_error(&why);
             }
         });
     }
 }
 
 impl Kept {
+    fn new(session: &Session, folder: PathBuf, links: Links) -> Arc<Self> {
+        let worktree = session.worktree_path.as_deref();
+        let now = Strip {
+            is_worktree: worktree.is_some_and(|folder| !folder.is_empty()),
+            ..Strip::default()
+        };
+        Arc::new(Self {
+            links,
+            folder,
+            source: session.project_path.clone().into(),
+            now: watch::Sender::new(now),
+            asks: Notify::new(),
+            asks_pulls: Notify::new(),
+            fetched: Mutex::default(),
+            looked: Mutex::default(),
+            opened: AtomicU64::default(),
+            ended: AtomicU64::default(),
+        })
+    }
+
     /// Which menu is open.
     fn menu(&self) -> Option<u64> {
         self.now.borrow().menu.as_ref().map(|menu| menu.nth)
@@ -259,6 +321,23 @@ impl Kept {
             menu.map(|menu| menu.trouble = Some(why.to_owned()))
                 .is_some()
         });
+    }
+
+    /// Takes what git says. What is known of a branch's pull request is nothing
+    /// to another.
+    fn take(&self, now: &mut Strip, git: Git) {
+        let is_other = now.git.own_branch() != git.own_branch();
+        now.git = git;
+        if is_other {
+            now.pulls.own = None;
+            self.asks_pulls.notify_one();
+        }
+    }
+
+    async fn look_at_branch(&self) {
+        let said = Git::read(&git::get_context(&self.folder).await);
+        self.ended.fetch_add(1, Ordering::Relaxed);
+        self.now.send_modify(|now| self.take(now, said));
     }
 
     async fn ask(self: Arc<Self>) {
@@ -275,7 +354,7 @@ impl Kept {
                 let is_late = ended != self.ended.load(Ordering::Relaxed);
                 let is_new = now.doing.is_none() && !is_late && now.git != said;
                 if is_new {
-                    now.git = said;
+                    self.take(now, said);
                 }
                 is_new
             });
@@ -292,7 +371,7 @@ impl Kept {
     }
 
     fn fetch_first(self: &Arc<Self>) {
-        let is_first = self.fetched().is_none();
+        let is_first = lock(&self.fetched).is_none();
         if is_first {
             self.fetch();
         }
@@ -306,13 +385,11 @@ impl Kept {
             return;
         };
         drop(now);
-        let mut fetched = self.fetched();
-        if fetched.is_some_and(|at| at.elapsed() < FETCHES) {
+        if !is_due(&self.fetched) {
             return;
         }
-        *fetched = Some(Instant::now());
         let kept = self.clone();
-        self.runtime.spawn(async move {
+        self.links.runtime.spawn(async move {
             let said = git::fetch_base(&kept.folder, &base).await;
             match said["error"].as_str() {
                 Some(error) => tracing::debug!(%error, "the base couldn't be fetched"),
@@ -320,10 +397,21 @@ impl Kept {
             }
         });
     }
+}
 
-    fn fetched(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.fetched.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether something was `last` done long enough ago to do it again, which it
+/// is now.
+fn is_due(last: &Mutex<Option<Instant>>) -> bool {
+    let mut last = lock(last);
+    let is_due = last.is_none_or(|at| at.elapsed() >= FETCHES);
+    if is_due {
+        *last = Some(Instant::now());
     }
+    is_due
 }
 
 /// Hears that the folder gets another branch, whoever does it.

@@ -12,6 +12,7 @@ mod hub;
 mod menus;
 mod picking;
 mod presence;
+mod pulls;
 mod run_panel;
 mod sending;
 pub(in crate::chat) mod servers;

@@ -44,6 +44,11 @@ pub(super) enum Menu {
     Servers,
     /// The session's branch, or the one it comes from.
     Branches,
+    /// The open pull requests, and the checks of the one that shows.
+    Pulls,
+    Checks,
+    /// Whether this one is to be merged.
+    Merging(u64),
 }
 
 impl Composer {

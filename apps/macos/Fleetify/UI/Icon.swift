@@ -62,6 +62,7 @@ enum Glyph: String {
     case gitBranch = "git-branch"
     case gitFork = "git-fork"
     case gitMerge = "git-merge"
+    case gitPullRequest = "git-pull-request"
     case github
     case globe
     case history = "rotate-ccw-clock"

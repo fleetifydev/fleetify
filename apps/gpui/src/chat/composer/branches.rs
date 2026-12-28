@@ -1,9 +1,10 @@
 //! The branches the session works on, with the menus to change them
 //! (`git/branch-strip.tsx`, `git/branch-picker-menu.tsx`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use fleetify_host::branches::{folder_of, SessionBranches};
+use fleetify_host::branches::{folder_of, Links, SessionBranches};
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::chat::branches::{
@@ -15,7 +16,10 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, InputState};
 
+use fleetify_viewmodel::chat::pulls::Look;
+
 use super::menus::{rising_over, Menu};
+use super::pulls::{TIGHT, TIGHTER};
 use super::setup::parts::bare;
 use super::{noted, Composer, Open};
 use crate::assets::{mono, Icon};
@@ -41,8 +45,8 @@ const RED: u32 = 0xf8_71_71_eb;
 
 /// The branches of the session's folder.
 pub(super) struct Branches {
-    of: Option<SessionBranches>,
-    strip: Strip,
+    pub of: Option<Arc<SessionBranches>>,
+    pub strip: Strip,
     /// The field for the name of another base, once it was asked for.
     naming: Option<Entity<InputState>>,
     /// The one whose name was just copied.
@@ -77,14 +81,21 @@ impl Composer {
         // Fleet works in no folder of the user's.
         let session = self.choices.session().filter(|_| self.hub.is_none());
         let folder = session.and_then(folder_of);
-        let known = self.branches.of.as_ref().map(SessionBranches::folder);
+        let known = self.branches.of.as_deref().map(SessionBranches::folder);
         if folder.as_deref() == known {
             return;
         }
-        let (chat, runtime) = (self.chat.clone(), self.state.read(cx).runtime.clone());
-        let of = session.and_then(|session| SessionBranches::of(session, chat, runtime));
-        let mut now = of.as_ref().map(SessionBranches::watch);
-        let strip = of.as_ref().map(SessionBranches::now).unwrap_or_default();
+        let state = self.state.read(cx);
+        let links = Links {
+            chat: self.chat.clone(),
+            sessions: state.vm.clone(),
+            client: state.client.clone(),
+            github: state.github.clone(),
+            runtime: state.runtime.clone(),
+        };
+        let of = session.and_then(|session| SessionBranches::of(session, links));
+        let mut now = of.as_deref().map(SessionBranches::watch);
+        let strip = of.as_deref().map(SessionBranches::now).unwrap_or_default();
         let follows = cx.spawn(async move |this, cx| {
             let Some(now) = &mut now else { return };
             while now.changed().await.is_ok() {
@@ -95,6 +106,7 @@ impl Composer {
                         this.open = None;
                     }
                     this.branches.strip = strip;
+                    this.shut_pulls();
                     cx.notify();
                 });
                 if told.is_err() {
@@ -102,7 +114,7 @@ impl Composer {
                 }
             }
         });
-        if self.has_branches_open() {
+        if self.has_branches_open() || self.has_pulls_open() {
             self.open = None;
         }
         self.branches = Branches {
@@ -181,7 +193,7 @@ impl Composer {
         }
     }
 
-    fn is_running(&self) -> bool {
+    pub(super) fn is_running(&self) -> bool {
         self.seen.turn.running
     }
 
@@ -208,6 +220,9 @@ impl Composer {
         };
         let names: Vec<_> = match place {
             Place::Base(branch) => vec![name(Side::Base, branch, palette.dim())],
+            Place::Own { branch, .. } if self.width < TIGHTER => {
+                vec![name(Side::Own, branch, palette.low())]
+            }
             Place::Own { branch, base } => vec![
                 name(Side::Own, branch, palette.low()),
                 div()
@@ -231,9 +246,10 @@ impl Composer {
             .children(is_open.then(|| noted(&self.opener)))
             .children(names)
             .children(is_open.then(|| self.branch_menu(palette, cx)).flatten());
-        let counts = strip.counts().filter(|_| is_started);
+        let has_room = self.width >= TIGHTER;
+        let counts = strip.counts().filter(|_| is_started && has_room);
         let counts = counts.map(|counts| self.counts(counts, palette, cx));
-        let sync = strip.sync().filter(|_| is_started);
+        let sync = strip.sync().filter(|_| is_started && has_room);
         let sync = sync.map(|sync| self.sync(sync, palette, cx));
         let worktree = strip.is_worktree.then(|| {
             let title = "This session works in an isolated git worktree — its file edits are \
@@ -243,6 +259,16 @@ impl Composer {
                 .opacity(0.7)
                 .child(icon(Icon::FolderGit, 12.0).stroke(1.9))
         });
+        let look = is_started.then(|| Look::of(strip, self.is_running()));
+        let look = look.unwrap_or_default();
+        let glyph = look.chip.is_none().then(|| {
+            div()
+                .flex_none()
+                .opacity(0.55)
+                .child(icon(Icon::GitBranch, 12.0).stroke(1.85))
+        });
+        let chip = self.pull_chip(&look, palette, cx);
+        let pull = self.pull_actions(&look, palette, cx);
         let row = div()
             .flex()
             .flex_1()
@@ -255,17 +281,14 @@ impl Composer {
             .border_color(palette.fg(0.08))
             .text_size(px(sizes::S11_5))
             .text_color(palette.dim())
-            .child(
-                div()
-                    .flex_none()
-                    .opacity(0.55)
-                    .child(icon(Icon::GitBranch, 12.0).stroke(1.85)),
-            )
+            .children(glyph)
+            .children(chip)
             .child(names)
             .children(counts)
             .children(worktree)
             .child(div().flex_1())
-            .children(sync);
+            .children(sync)
+            .children(pull.map(|pull| pull.ml(px(2.0))));
         Some(row)
     }
 
@@ -404,7 +427,7 @@ impl Composer {
                 }
             })
             .child(shown)
-            .child(label(sync.says))
+            .children((self.width >= TIGHT).then(|| label(sync.says)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, _, _| this.change_branches(SessionBranches::sync)));
         coming(button, "sync comes")
@@ -529,6 +552,7 @@ impl Composer {
                             .child(icon(Icon::Check, 11.0)),
                     )
             })
+            .children(row.pull.map(|number| pull_badge(number, palette)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // The others come from the base: nobody goes to it from here.
                 if side == Side::Base || row.is_current {
@@ -648,8 +672,27 @@ fn line(
         .child(div().flex().flex_1().min_w_0().child(label(says).cut()))
 }
 
+/// Says that a branch has an open pull request.
+fn pull_badge(number: u64, palette: Palette) -> Stateful<Div> {
+    let color = gpui::rgb(palette.pick(0x4a_de_80, 0x1a_7f_37));
+    titled(div().id("pull"), format!("PR #{number} · OPEN"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.0))
+        .py(px(2.0))
+        .px(px(6.0))
+        .rounded(px(4.0))
+        .bg(gpui::rgba(0x4a_de_80_24))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(icon(Icon::GitPullRequest, 9.0))
+        .child(label(format!("#{number}")))
+}
+
 /// Lets something new in the row come in from the right.
-fn coming(button: Stateful<Div>, name: &'static str) -> AnyElement {
+pub(super) fn coming(button: Stateful<Div>, name: &'static str) -> AnyElement {
     let comes = Animation::new(COMES).with_easing(curve(easing::GLIDE));
     button
         .relative()

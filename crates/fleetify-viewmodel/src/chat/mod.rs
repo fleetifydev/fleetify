@@ -22,6 +22,7 @@ pub mod orders;
 #[cfg(test)]
 mod parity;
 mod prompts;
+pub mod pulls;
 pub mod reading;
 mod send;
 mod state;

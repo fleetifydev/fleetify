@@ -71,6 +71,9 @@ final class ComposerModel {
     /// The other button that says what runs the next message, under Fleet's map.
     @ObservationIgnored var chipFrame = CGRect.zero
     @ObservationIgnored var branchesFrame = CGRect.zero
+    @ObservationIgnored var pullFrame = CGRect.zero
+    @ObservationIgnored var checksFrame = CGRect.zero
+    @ObservationIgnored var mergeFrame = CGRect.zero
     @ObservationIgnored var place = CGRect.zero
     /// How far the wheel turned since it last changed the effort.
     @ObservationIgnored private var turned: CGFloat = 0
@@ -78,7 +81,7 @@ final class ComposerModel {
     @ObservationIgnored private var asks: Task<Void, Never>?
     @ObservationIgnored private var pictures: [UInt64: NSImage?] = [:]
 
-    enum Open {
+    enum Open: Equatable {
         case attach, more, microphones, run
         /// What the agent does and did.
         case agent
@@ -90,6 +93,9 @@ final class ComposerModel {
         case source, branches, history
         /// Those of the branches that a session works on.
         case workBranches
+        /// The open pull requests, the checks of the one that shows, and whether
+        /// that is to be merged.
+        case pulls, checks, merging(UInt64)
     }
 
     enum Stands {
@@ -141,6 +147,14 @@ final class ComposerModel {
         if next != state { state = next }
         // What was picked is done.
         if open == .workBranches, next.place?.menu == nil { close() }
+        // What it is about is gone.
+        let pulls = next.place?.pulls
+        if open == .pulls, pulls?.chip == nil { close() }
+        if open == .checks, pulls?.cluster?.checks == nil { close() }
+        if case .merging(let number) = open {
+            let cluster = pulls?.cluster
+            if cluster?.number != number || cluster?.button.canPress != true { close() }
+        }
         // The agents that are written to have their own models, and Fleet's mode
         // isn't theirs.
         if next.onMap?.hasTarget == true, open == .run || open == .mode { open = nil }

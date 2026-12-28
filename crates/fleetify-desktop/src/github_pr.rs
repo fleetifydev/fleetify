@@ -813,10 +813,19 @@ pub fn map_pr_status(pull: &Value, checks: &Value) -> Value {
         .map(|v| v.as_slice())
         .unwrap_or(&[]);
     let checks_obj = super::git::normalize_check_runs(runs);
+    // REST calls a merged one closed, and says that it was merged beside that.
+    let state = match pull.get("merged").and_then(Value::as_bool) {
+        Some(true) => "MERGED".to_string(),
+        _ => pull
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase())
+            .unwrap_or_default(),
+    };
     json!({
         "number": pull.get("number").cloned().unwrap_or(Value::Null),
         "url": pull.get("html_url").cloned().unwrap_or(Value::Null),
-        "state": pull.get("state").and_then(|v| v.as_str()).map(|s| s.to_uppercase()).unwrap_or_default(),
+        "state": state,
         "mergeable": mergeable,
         "mergeStateStatus": merge_state,
         "isDraft": pull.get("draft").cloned().unwrap_or(Value::Bool(false)),
@@ -961,6 +970,52 @@ pub fn build_delete_ref_request(o: &Origin, branch: &str) -> (&'static str, Stri
     )
 }
 
+/// Merges the PR on GitHub. `None` when it is, else why not.
+async fn put_merge(
+    o: &Origin,
+    headers: reqwest::header::HeaderMap,
+    pr_number: u64,
+    method: &str,
+) -> Option<Value> {
+    let (_, merge_url, merge_body) = build_merge_request(o, pr_number, method);
+    let sent = fleetify_core::tls::http_client()
+        .put(&merge_url)
+        .headers(headers)
+        .json(&merge_body)
+        .send()
+        .await;
+    match sent {
+        Ok(r) if r.status().is_success() => {
+            tracing::info!(target: "merge/rest", "ok · PUT merge · merged #{pr_number} ({method})");
+            None
+        }
+        Ok(r) => {
+            let code = r.status();
+            let txt = r.text().await.unwrap_or_default();
+            tracing::info!(target: "merge/rest", "FAIL · PUT merge · #{pr_number} · {code}");
+            Some(fail(
+                "MERGE_BLOCKED",
+                &format!("{code}: {}", txt.chars().take(200).collect::<String>()),
+            ))
+        }
+        Err(e) => {
+            tracing::info!(target: "merge/rest", "FAIL · PUT merge · #{pr_number} · net {e}");
+            Some(fail("NET", &e.to_string()))
+        }
+    }
+}
+
+/// Merges the PR on GitHub and touches nothing else: no checkout here, and
+/// its branch stays, there and here. For a caller that cleans up itself.
+pub async fn merge_pr_only_rest(folder: &Path, token: &str, pr_number: u64, method: &str) -> Value {
+    let Some(o) = resolve_origin(folder).await else {
+        return fail("NO_ORIGIN", "no origin remote");
+    };
+    let headers = auth_headers(token).await;
+    let failed = put_merge(&o, headers, pr_number, method).await;
+    failed.unwrap_or_else(|| json!({ "ok": true }))
+}
+
 /// Sender: squash-merge → delete remote branch → local cleanup (REST doesn't
 /// switch the checkout, so checkout base + delete the local branch).
 pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &str) -> Value {
@@ -987,30 +1042,8 @@ pub async fn merge_pr_rest(folder: &Path, token: &str, pr_number: u64, method: &
         .unwrap_or("main")
         .to_string();
 
-    let (_, merge_url, merge_body) = build_merge_request(&o, pr_number, method);
-    match client
-        .put(&merge_url)
-        .headers(headers.clone())
-        .json(&merge_body)
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            tracing::info!(target: "merge/rest", "ok · PUT merge · merged #{pr_number} ({method})");
-        }
-        Ok(r) => {
-            let code = r.status();
-            let txt = r.text().await.unwrap_or_default();
-            tracing::info!(target: "merge/rest", "FAIL · PUT merge · #{pr_number} · {code}");
-            return fail(
-                "MERGE_BLOCKED",
-                &format!("{code}: {}", txt.chars().take(200).collect::<String>()),
-            );
-        }
-        Err(e) => {
-            tracing::info!(target: "merge/rest", "FAIL · PUT merge · #{pr_number} · net {e}");
-            return fail("NET", &e.to_string());
-        }
+    if let Some(failed) = put_merge(&o, headers.clone(), pr_number, method).await {
+        return failed;
     }
     if let Some(branch) = &head_ref {
         let (_, del_url) = build_delete_ref_request(&o, branch);

@@ -205,6 +205,15 @@ pub struct Cloned {
     pub path: String,
 }
 
+/// A session that has a new worktree, after a pull request was merged.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextRound {
+    /// The branch it had until now, which is gone from this computer.
+    #[serde(default)]
+    pub removed_branch: String,
+}
+
 /// The branches a repository has where it comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct RemoteBranches {

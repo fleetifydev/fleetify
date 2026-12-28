@@ -1,13 +1,16 @@
 //! The branches under the composer, and the menus to change them.
 
-use std::sync::Arc;
-
-use fleetify_host::branches::{folder_of, SessionBranches};
+use fleetify_host::branches::{folder_of, Links, SessionBranches};
 use fleetify_viewmodel::chat::branches::{
     cut_in_the_middle, place, Branch, Doing, Place, Side, Strip, WAITS,
 };
 
-use super::state::{SyncButton, WorkBranch, WorkBranchMenu, WorkBranchRow, WorkCounts, WorkPlace};
+use fleetify_viewmodel::chat::pulls::{Asking, Button, Look, Status, Tally};
+
+use super::state::{
+    MergeAsking, MergedPull, PullButton, PullCheck, PullChecks, PullChip, PullCluster, PullRow,
+    SyncButton, WorkBranch, WorkBranchMenu, WorkBranchRow, WorkCounts, WorkPlace, WorkPulls,
+};
 use super::{Composer, ComposerUpdates, Now};
 
 /// How many letters of a branch show.
@@ -47,6 +50,40 @@ impl Composer {
         self.now().change_branches(SessionBranches::sync);
     }
 
+    /// Shows another pull request.
+    pub fn pick_pull(&self, number: u64) {
+        self.now()
+            .with_branches(|branches| branches.pick_pull(number));
+    }
+
+    /// Opens the pull request in the user's browser.
+    pub fn open_pull(&self, number: u64) {
+        self.now()
+            .with_branches(|branches| branches.open_pull(number));
+    }
+
+    /// Merges the pull request, which the user was asked about.
+    pub fn merge_pull(&self, number: u64) {
+        self.now()
+            .with_branches(|branches| branches.merge_pull(number));
+    }
+
+    /// Has the agent resolve the conflicts of the branch's own first.
+    pub fn resolve_pull(&self) {
+        self.now().with_branches(SessionBranches::resolve_pull);
+    }
+
+    /// Gives the session a new worktree, once its branch was merged.
+    pub fn start_next_round(&self) {
+        self.now().with_branches(SessionBranches::start_next_round);
+    }
+
+    /// Runs one check of the pull request again, or all that failed.
+    pub fn run_again(&self, number: u64, check: Option<String>) {
+        self.now()
+            .with_branches(|branches| branches.run_again(number, check.as_deref()));
+    }
+
     /// The app is in front again: the branches may be others.
     pub fn look_at_branches(&self) {
         self.now().with_branches(SessionBranches::look_again);
@@ -76,9 +113,14 @@ impl Now {
         if folder.as_deref() == known {
             return;
         }
-        let (chat, runtime) = (self.links.chat.clone(), self.links.runtime.clone());
-        let branches = session.and_then(|session| SessionBranches::of(session, chat, runtime));
-        self.branches = branches.map(Arc::new);
+        let links = Links {
+            chat: self.links.chat.clone(),
+            sessions: self.links.sessions.clone(),
+            client: self.links.client.clone(),
+            github: self.links.github.clone(),
+            runtime: self.links.runtime.clone(),
+        };
+        self.branches = session.and_then(|session| SessionBranches::of(session, links));
         self.door.other_branches.notify_one();
     }
 
@@ -113,6 +155,7 @@ impl Now {
                 is_enabled: is_free && strip.doing.is_none(),
             }),
             menu: menu(&strip, is_free).filter(|_| has_menus),
+            pulls: pulls(&strip, is_started, !is_free),
         })
     }
 }
@@ -125,6 +168,77 @@ fn counted((plus, minus): (u64, u64)) -> WorkCounts {
     }
 }
 
+fn pulls(strip: &Strip, is_started: bool, is_running: bool) -> WorkPulls {
+    let look = is_started.then(|| Look::of(strip, is_running));
+    let look = look.unwrap_or_default();
+    let button = |button: Button| PullButton {
+        says: button.says,
+        hint: button.hint,
+        is_busy: button.is_busy,
+        can_press: button.can_press,
+    };
+    WorkPulls {
+        chip: look.chip.map(|chip| PullChip {
+            number: chip.number,
+            standing: chip.standing,
+            word: chip.standing.word().to_owned(),
+            hint: chip.hint,
+        }),
+        rows: look
+            .rows
+            .into_iter()
+            .map(|row| PullRow {
+                number: row.number,
+                name: row.name,
+                is_draft: row.is_draft,
+                standing: row.standing,
+                is_shown: row.is_shown,
+            })
+            .collect(),
+        is_checking: look.is_checking,
+        cluster: look.cluster.map(|cluster| PullCluster {
+            number: cluster.number,
+            checks: cluster
+                .tally
+                .and_then(|tally| Some((tally, strip.pulls.status(cluster.number)?)))
+                .map(|(tally, status)| checks(tally, &status)),
+            button: button(cluster.button),
+            resolves: cluster.resolves,
+            asking: Asking::of(strip, cluster.number).map(|asking| MergeAsking {
+                branches: format!("{} → {}", asking.head, asking.base),
+                title: asking.title,
+                name: asking.name,
+                says: asking.says,
+                agrees: asking.agrees.to_owned(),
+            }),
+        }),
+        merged: look.merged.map(|merged| MergedPull {
+            number: merged.number,
+            starts: merged.starts.map(button),
+        }),
+        closed: look.closed,
+    }
+}
+
+fn checks(tally: Tally, status: &Status) -> PullChecks {
+    let all = status.checks.iter().map(|check| PullCheck {
+        name: check.name.clone(),
+        outcome: check.outcome,
+        url: check.url.clone(),
+        can_run_again: check.can_run_again(),
+    });
+    PullChecks {
+        passed: tally.passed,
+        failed: tally.failed,
+        running: tally.running,
+        done: tally.done(),
+        title: tally.title(),
+        all: all.collect(),
+        page: status.checks_page(),
+        can_run_again: !status.failed_runs().is_empty(),
+    }
+}
+
 fn menu(strip: &Strip, is_free: bool) -> Option<WorkBranchMenu> {
     let menu = strip.menu.as_ref()?;
     let rows = strip.rows().map(|rows| {
@@ -133,6 +247,7 @@ fn menu(strip: &Strip, is_free: bool) -> Option<WorkBranchMenu> {
             name: row.name,
             is_current: row.is_current,
             is_coming: row.is_coming,
+            pull: row.pull,
         });
         rows.collect()
     });

@@ -106,7 +106,10 @@ jobs:
             app=$!
             curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
           }
-          start
+          # With a stand-in for GitHub's CLI, which has sample pull requests.
+          mkdir "$RUNNER_TEMP/stand-ins"
+          cp scripts/native/macos-pictures/gh "$RUNNER_TEMP/stand-ins/"
+          PATH="$RUNNER_TEMP/stand-ins:$PATH" start
           scripts/native/macos-pictures/pictures.sh dark "$RUNNER_TEMP/pictures"
           # It must not end by itself.
           kill -0 "$app"

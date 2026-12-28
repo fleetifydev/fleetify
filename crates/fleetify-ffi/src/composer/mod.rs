@@ -15,6 +15,7 @@ use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
 use fleetify_client::Client;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches::SessionBranches;
+use fleetify_host::github::GitHubSetup;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
@@ -86,6 +87,7 @@ pub(crate) struct Links {
     /// The user's servers.
     pub remote: RemoteServers,
     pub client: Client,
+    pub github: GitHubSetup,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
     pub whisper: WhisperModels,
