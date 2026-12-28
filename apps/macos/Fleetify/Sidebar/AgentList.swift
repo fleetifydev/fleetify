@@ -206,7 +206,10 @@ private struct Nest: View {
                 switch nested {
                 case .session(let row): SessionRowView(model: model, row: row)
                 case .subagent(let session, let agent):
-                    SubagentRow(agent: agent) { model.open(session) }
+                    SubagentRow(agent: agent) {
+                        model.open(session)
+                        model.core.lookAtAgent(sessionId: session, agentId: agent.id)
+                    }
                 }
             }
         }

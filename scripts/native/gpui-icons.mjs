@@ -43,7 +43,7 @@ const ICONS = [
   "file-question-mark", "file-text", "film", "flask-conical", "folder", "folder-git-2",
   "folder-input", "folder-open", "folder-plus", "folder-search", "folder-tree",
   "funnel", "gauge", "gem", "git-branch", "git-fork", "git-merge", "git-pull-request", "git-pull-request-draft", "globe",
-  "hammer", "hard-drive", "hash", "hexagon", "image", "inbox", "info", "key-round",
+  "hammer", "hard-drive", "hash", "hexagon", "hourglass", "image", "inbox", "info", "key-round",
   "laptop", "layers", "layout-grid", "layout-template", "library", "lightbulb", "link", "link-horizontal", "list", "list-checks", "list-plus", "list-todo",
   "loader-circle", "locate", "lock", "log-in", "log-out", "message-circle",
   "message-square", "message-square-text", "messages-square", "mic", "minimize-2", "minus",

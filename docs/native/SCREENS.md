@@ -58,24 +58,25 @@ on its own.
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
+| `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
 restart, reset and fork a session, search, sort, group and fold, drag to reorder
-and to pin, change its width, and pick the theme.
+and to pin, change its width, and pick the theme. An agent that waits where no chat shows
+it is named at the window's bottom right, and the system says so while the user is elsewhere.
 
 ### What it leaves out
 
-- **In the sidebar:** the usage line and bars with their cost, the read-only
-  sections (sessions of other backends, "On other devices"), and the models' display
-  names: the card shows the model's ID.
-- **At the window's bottom right:** the notice that an agent waits.
+- **In the sidebar:** the read-only sections: sessions of other backends, "On other
+  devices".
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
 ### What differs on purpose
 
 - **Tooltips** are the app's own; today they are the browser's.
+- **An agent that waits** is named also while the settings or the library lie over its chat.
 - **Renaming and resetting** ask in the app's own dialog; today the web view's
   `prompt` and `confirm` do.
 - **The session menu and the delete dialog show whole.** Today they are cut off at
@@ -158,7 +159,6 @@ What isn't here yet says so.
 ### What it leaves out
 
 - **In the sidebar:** what [the GPUI app's](#what-it-leaves-out) leaves out.
-- **At the window's bottom right:** the notice that an agent waits.
 - **The desktop picture's colour** in the light at the window's corner. It is
   Fleetify's blue, as on Windows and Linux.
 - **Shortcuts** for what isn't here yet: ⇧⌘A, which stops all agents, and those of
@@ -291,8 +291,6 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the sidebar:** the agents that a chat's own agent started, listed below
-  its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
 - **In `/help`:** the shortcuts to commit and push, merge, pull, open a pull request and

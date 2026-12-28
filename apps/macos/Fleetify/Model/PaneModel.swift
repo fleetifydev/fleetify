@@ -44,6 +44,12 @@ extension AppModel {
 
     var isSplit: Bool { pane != nil }
 
+    /// The sessions whose chats show.
+    var shownSessions: [String] {
+        if isSplit { return panes.map(\.id) }
+        return chat.flatMap { $0.draft == nil ? [$0.session] : nil } ?? []
+    }
+
     /// What is under a session that is dragged to `point`.
     func paneTarget(at point: CGPoint) -> PaneTarget? {
         guard start == .up, let chat, !isCovered else { return nil }

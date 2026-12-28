@@ -84,6 +84,9 @@ struct Shell: View {
                     ServerTerminalView(form: terminal, window: window.size)
                         .id(ObjectIdentifier(terminal))
                 }
+                WaitingNotice(app: model)
+                    // The keyboard stays in what is over it.
+                    .disabled(model.isUnderForm)
                 if let menu = model.menu {
                     OpenMenu(model: model, menu: menu, window: window.size)
                 }

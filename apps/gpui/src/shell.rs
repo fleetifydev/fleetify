@@ -41,6 +41,7 @@ use crate::ui::motion::over;
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip;
+use crate::waiting::WaitingNotice;
 use crate::workspace::{self, WorkspacePanel};
 
 actions!(
@@ -135,6 +136,7 @@ pub struct Shell {
     fleet_underway: Entity<FleetUnderway>,
     overlays: Entity<Overlays>,
     _prompts: Entity<Prompts>,
+    waiting: Entity<WaitingNotice>,
     _keys: Subscription,
     /// Waits for the moment to show the tour of the first launch.
     _tour: Task<()>,
@@ -205,6 +207,7 @@ impl Shell {
             _tour: Self::wait_for_tour(&state, window, cx),
             _prompts: cx.new(|cx| Prompts::new(remote, overlays.clone(), window, cx)),
             title_bar: cx.new(|cx| TitleBar::new(state.clone(), cx)),
+            waiting: cx.new(|cx| WaitingNotice::new(state.clone(), window, cx)),
             fleet_underway: cx.new(|_| FleetUnderway::new(fleet_place.clone())),
             sidebar: cx.new(|cx| Sidebar::new(state.clone(), fleet_place, window, cx)),
             overlays,
@@ -956,6 +959,7 @@ impl Render for Shell {
                     .children(warning.flatten())
                     .child(below),
             )
+            .child(self.waiting.clone())
             .child(self.overlays.clone())
             .children(edges(window))
     }

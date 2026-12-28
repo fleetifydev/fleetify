@@ -856,6 +856,17 @@ picture server-chip
 hand key escape
 curl -fsS -X DELETE "$sessions/$moved" > /dev/null
 
+# An agent that waits while another chat shows, and the card beside a row. The list
+# reads anew only once in a while.
+waits() { sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "UPDATE sessions SET status = '$1' WHERE title = 'Write the upgrade guide';"; }
+waits waiting
+hand click 120 328
+sleep 12
+picture waiting
+hand over 120 328
+picture session-card 2
+waits idle
+
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
 messages "Staff Agent"

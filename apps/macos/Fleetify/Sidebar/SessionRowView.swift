@@ -166,10 +166,14 @@ private struct UnderPointer: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        // It has the shortcut's place.
+        let amount = model.core.sessionUsed(sessionId: row.id, isWhole: false)?.amount
         HStack(spacing: 6) {
             Group {
                 Logo(tool: row.tool, size: 12).foregroundStyle(look.high)
-                if let key = row.shortcut {
+                if let amount {
+                    Text(verbatim: amount).font(.code(10.5)).foregroundStyle(look.dim)
+                } else if let key = row.shortcut {
                     Words("⌘\(key)", 10).foregroundStyle(look.ghost)
                 }
             }

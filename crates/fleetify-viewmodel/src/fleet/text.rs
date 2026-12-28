@@ -96,6 +96,12 @@ pub fn gist(markdown: &str) -> Gist {
     }
 }
 
+/// A model's name where the picker offers it, else its ID.
+pub fn offered_name(id: &str) -> String {
+    let known = MODEL_LABELS.iter().find(|(known, _)| *known == id);
+    known.map_or(id, |(_, label)| label).to_owned()
+}
+
 /// A model's ID as people say it: `claude-sonnet-5-5` is Sonnet 5.5, and
 /// `gpt-5.3-codex` GPT-5.3 Codex.
 pub fn model_name(id: &str) -> String {
