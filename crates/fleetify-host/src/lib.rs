@@ -33,6 +33,7 @@ pub mod remote_servers;
 pub mod router_services;
 pub mod routines;
 pub mod routing_setup;
+pub mod server_folders;
 pub mod servers;
 pub mod session_removal;
 pub mod telemetry;

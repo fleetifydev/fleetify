@@ -13,6 +13,8 @@ pub struct DraftState {
     pub tab: Source,
     /// What it works in, once that is picked.
     pub place: Option<String>,
+    /// Its agent runs on a server, so nothing of git shows.
+    pub is_on_server: bool,
     /// The folder the user worked in last.
     pub last_folder: Option<DraftFolder>,
     pub branch: DraftChip,

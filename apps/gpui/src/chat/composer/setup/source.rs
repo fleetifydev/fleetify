@@ -1,5 +1,5 @@
-//! The menu that says where the session works: in a folder, or in a clone of
-//! a repository (`chat/git-source-tab.tsx`).
+//! The menu that says where the session works: in a folder, in a clone of a
+//! repository, or on a server (`chat/git-source-tab.tsx`).
 
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ const TABS: [(Source, &str); 4] = [
     (Source::Container, "Container"),
 ];
 /// How wide the menu is within its border.
-const WIDTH: f32 = 338.0;
+pub(super) const WIDTH: f32 = 338.0;
 
 /// The part of the menu for repositories.
 pub(super) struct GitPart {
@@ -176,10 +176,10 @@ impl Setup {
                     .bg(line(palette)),
             )
             .children(tabs);
-        let content = if self.tab == Source::Git {
-            self.git_tab(palette, window, cx).into_any_element()
-        } else {
-            self.local_tab(palette, window, cx)
+        let content = match self.tab {
+            Source::Git => self.git_tab(palette, window, cx).into_any_element(),
+            Source::Remote => self.remote_tab(palette, window, cx).into_any_element(),
+            Source::Local | Source::Container => self.local_tab(palette, window, cx),
         };
         div().child(strip).child(content)
     }
@@ -224,12 +224,10 @@ impl Setup {
                 .child(words(name, TEXT, weight, color))
                 .children(under)
                 .on_click(cx.listener(move |this, _, window, cx| match to {
-                    Source::Local | Source::Git => {
+                    Source::Local | Source::Git | Source::Remote => {
                         this.tab = to;
-                        this.read_repositories(cx);
-                        cx.notify();
+                        this.open_sources(cx);
                     }
-                    Source::Remote => this.not_here_yet("Starting on a server", window, cx),
                     Source::Container => this.not_here_yet("Starting in a container", window, cx),
                 }))
         })

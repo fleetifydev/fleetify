@@ -10,7 +10,7 @@ mod general;
 pub mod parts;
 mod plugins;
 pub mod providers;
-mod remote;
+pub(crate) mod remote;
 mod routers;
 mod rules;
 pub mod tools;

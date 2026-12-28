@@ -154,6 +154,22 @@ pub struct NewSession {
     /// The ready-made agent it starts as.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_template: Option<String>,
+    /// Where its agent runs, unless that is here.
+    #[serde(flatten)]
+    pub runs_at: Option<RunsAt>,
+}
+
+/// Where the agent of a session runs, if not on this computer itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "exec_mode")]
+pub enum RunsAt {
+    /// On a server.
+    #[serde(rename = "ssh")]
+    Server {
+        remote_connection_id: String,
+        /// The folder there.
+        remote_workdir: String,
+    },
 }
 
 /// A repository that was cloned to this computer.

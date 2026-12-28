@@ -17,9 +17,9 @@ use crate::protocol::{
     NewAccount, NewSession, OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange,
     PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall, PluginOrder,
     PluginSecret, PluginSecrets, PluginShown, PluginSource, RemoteBranches, RoutingModels,
-    RoutingSummary, Rules, ScannedAgent, Server, ServerInUse, ServerRemoved, ServerSetup,
-    ServerTest, Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, TokenCheck,
-    UserMemory,
+    RoutingSummary, Rules, ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace,
+    ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest, Session, SessionChange,
+    SessionDetail, Stopped, Switched, TestAnswer, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, Method, Request, Transport, TransportError};
 
@@ -385,6 +385,18 @@ impl Client {
     pub async fn attached_servers(&self, session_id: &str) -> Result<Vec<Attachment>, ClientError> {
         let path = format!("{}/remote-attachments", session_path(session_id));
         self.call(Method::Get, path, vec![], None).await
+    }
+
+    /// Has `session_id`'s agent use the tools of `servers`, and of no others,
+    /// from its next message on.
+    pub async fn attach_servers(
+        &self,
+        session_id: &str,
+        servers: &[ToAttach],
+    ) -> Result<Vec<Attachment>, ClientError> {
+        let path = format!("{}/remote-attachments", session_path(session_id));
+        let body = serde_json::to_value(servers)?;
+        self.call(Method::Put, path, vec![], Some(body)).await
     }
 
     /// Keeps a note in the memory of `session_id`'s project.
@@ -782,11 +794,27 @@ impl Client {
         Ok(answer.into())
     }
 
-    /// Connects to a server and stays connected. How that went is in its state
-    /// ([`servers`](crate::servers)).
-    pub async fn connect_server(&self, id: &str) -> Result<(), ClientError> {
+    /// Connects to a server and stays connected. How it stands now, which its
+    /// state says too ([`servers`](crate::servers)).
+    pub async fn connect_server(&self, id: &str) -> Result<ServerState, ClientError> {
         let path = format!("{}/connect", server_path(id));
-        self.call_slowly(path, None).await.map(done)
+        let answer: ServerStands = self.call_slowly(path, None).await?;
+        Ok(answer.state)
+    }
+
+    /// What is in a folder of a server that is connected.
+    pub async fn server_folder(
+        &self,
+        id: &str,
+        at: &ServerPlace,
+    ) -> Result<ServerFolder, ClientError> {
+        let path = format!("{}/list-dir", server_path(id));
+        let body = match at {
+            ServerPlace::Usual => json!({ "path": null }),
+            ServerPlace::Folder(path) => json!({ "path": path }),
+            ServerPlace::Drives => json!({ "path": null, "drives": true }),
+        };
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// Leaves a server, or stops connecting to it.
