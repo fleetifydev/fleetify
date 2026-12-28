@@ -13,6 +13,7 @@ mod memory;
 mod menu;
 mod message;
 mod notices;
+mod outline;
 mod refusal;
 mod server_chip;
 mod share;

@@ -225,6 +225,12 @@ final class PageScroll {
         frames.start()
     }
 
+    /// The same for the user, who may leave the end that way.
+    func leave(to offset: CGFloat) {
+        isAway = most - offset > Self.away
+        go(to: offset)
+    }
+
     /// Moves as the user has it.
     func move(by way: CGFloat) {
         let before = place.offset
