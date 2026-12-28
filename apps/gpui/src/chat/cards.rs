@@ -293,7 +293,7 @@ fn artifact(made: &Artifact, ink: &Ink, window: &mut Window, cx: &mut App) -> Fl
                     .into_any_element(),
             )
         }
-        "data" => Some(first_rows(made, end, ink)),
+        "data" => Some(first_rows(made, end, ink, window, cx)),
         "image" => ink.kept.picture(&made.content).map(|picture| {
             div()
                 .px(px(16.0))
@@ -426,15 +426,14 @@ fn long_code(
     let text = ink
         .text(vec![(made.content.clone().into(), look)], true)
         .wrap(crate::ui::rich::Wrap::Never);
+    let room = |code: Stateful<Div>| code.px(px(16.0)).py(px(14.0));
     let code = div()
-        .px(px(16.0))
-        .py(px(14.0))
         .when(!is_long, |code| code.rounded_b(px(end)))
         .bg(hsla(palette.theme.color.surface.code))
         .text_size(px(sizes::S12))
         .line_height(relative(1.7))
         .font_family(ink.mono.clone())
-        .child(super::markdown::wide(ink, text));
+        .child(super::markdown::wide(ink, text, room, window, cx));
     let turned = transition(
         "artifact turn",
         if is_open { 270.0 } else { 90.0 },
@@ -482,7 +481,13 @@ fn long_code(
 }
 
 /// The first ten rows of a table's file.
-fn first_rows(made: &Artifact, end: f32, ink: &Ink) -> AnyElement {
+fn first_rows(
+    made: &Artifact,
+    end: f32,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     const SHOWN: usize = 10;
     let palette = ink.palette;
     let rows: Vec<_> = made.content.split('\n').collect();
@@ -491,23 +496,21 @@ fn first_rows(made: &Artifact, end: f32, ink: &Ink) -> AnyElement {
     let text = ink
         .plain(shown, palette.med())
         .wrap(crate::ui::rich::Wrap::Never);
+    let more = (more > 0).then(|| {
+        div()
+            .mt(px(4.0))
+            .text_color(palette.ghost())
+            .child(label(format!("… {more} more rows")))
+    });
+    let room = |rows: Stateful<Div>| rows.px(px(16.0)).py(px(12.0));
+    let rows = div().child(text).children(more);
     div()
-        .px(px(16.0))
-        .py(px(12.0))
         .rounded_b(px(end))
         .bg(hsla(palette.theme.color.surface.code))
         .text_size(px(sizes::S11_5))
         .line_height(relative(1.65))
         .font_family(ink.mono.clone())
-        .child(super::markdown::wide(ink, text))
-        .when(more > 0, |rows| {
-            rows.child(
-                div()
-                    .mt(px(4.0))
-                    .text_color(palette.ghost())
-                    .child(label(format!("… {more} more rows"))),
-            )
-        })
+        .child(super::markdown::wide(ink, rows, room, window, cx))
         .into_any_element()
 }
 

@@ -79,8 +79,6 @@ it away, which is kept.
   no such backends, so today's app doesn't show any either.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
-- **The bars under what scrolls sideways** only show where that is. Those beside a page or a
-  list can be taken with the pointer, as today.
 
 ### What differs on purpose
 

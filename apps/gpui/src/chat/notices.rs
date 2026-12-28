@@ -9,7 +9,7 @@ use fleetify_viewmodel::chat::notices::{
 };
 use gpui::{
     div, prelude::*, px, relative, rgb, AnyElement, App, Div, FontWeight, Hsla, SharedString,
-    Window,
+    Stateful, Window,
 };
 use gpui_base::motion::transition;
 use serde_json::Value;
@@ -437,7 +437,8 @@ fn diff(files: String, text: String, ink: &Ink, window: &mut Window, cx: &mut Ap
     let text = ink
         .text(vec![(text.into(), Look::default())], true)
         .wrap(Wrap::Never);
-    let text = wide(ink, div().px(px(14.0)).py(px(10.0)).child(text));
+    let room = |text: Stateful<Div>| text.px(px(14.0)).py(px(10.0));
+    let text = wide(ink, text, room, window, cx);
     let text = ink.scrolled(360.0, text, window, cx);
     Flow::new(0.0, 12.0, with_text(head, text, ink))
 }
