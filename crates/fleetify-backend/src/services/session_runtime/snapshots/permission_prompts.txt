@@ -52,7 +52,7 @@ fields: {
   "can_always_allow": false,
   "command": "Edit src/main.rs",
   "input": null,
-  "tool_description": null,
+  "tool_description": "change files",
   "tool_name": "Edit src/main.rs"
 }
 subject: {
