@@ -453,7 +453,7 @@ impl Drop for Window {
 }
 
 /// The time as the chats count it: Unix milliseconds.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     i64::try_from(now_ms()).unwrap_or(i64::MAX)
 }
 
@@ -671,7 +671,12 @@ impl Core {
     }
 }
 
-async fn fetch(client: &Client, session_id: &str, what: Rows) -> Result<Messages, ClientError> {
+/// Asks for messages of `session_id`, oldest first.
+pub(super) async fn fetch(
+    client: &Client,
+    session_id: &str,
+    what: Rows,
+) -> Result<Messages, ClientError> {
     let stored = match what {
         Rows::Newest => client.messages(session_id, PAGE, None).await?,
         Rows::Before(at) => client.messages(session_id, PAGE, Some(&at)).await?,

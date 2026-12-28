@@ -345,8 +345,8 @@ private struct SessionMenu: View {
     @ViewBuilder private var export: some View {
         MenuRow.back("Export") { model.menuPage = .main }
         MenuLine()
-        row("Markdown", .export)
-        row("JSON", .export)
+        row("Markdown", .export(.markdown))
+        row("JSON", .export(.json))
     }
 }
 

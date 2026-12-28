@@ -7,6 +7,7 @@
 //! everything it missed.
 
 mod chat;
+mod chat_export;
 mod composer;
 mod core;
 mod draft;
@@ -40,6 +41,7 @@ pub use chat::{
     },
     Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
+pub use chat_export::ExportFormat;
 pub use composer::{
     hub::{ComposerOnMap, FleetAccess, FleetLast, FleetModeRow, FleetSays},
     state::{
@@ -168,7 +170,7 @@ pub use settings::{
         AccountDetails, AccountDevices, DeviceAction, DeviceBrowser, DeviceDeed, DeviceDesktop,
         DeviceSession,
     },
-    diagnostics::{LogsPlace, Outcome},
+    diagnostics::{Outcome, SavePlace},
     general::{AppSettings, AppSwitch, Elsewhere, ElsewhereAgent, ElsewhereSwitch, Sending},
     mcp::{
         McpBundle, McpBundleAnswer, McpBundleReading, McpBundleSetting, McpForm, McpKind,

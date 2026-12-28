@@ -43,7 +43,7 @@ on its own.
 | Command palette, feedback | [written](#command-palette-and-feedback) | [written](#command-palette-and-feedback-on-macos) |
 | The first launch's tour | [written](#the-first-launchs-tour) | [written](#the-first-launchs-tour-on-macos) |
 | Splash and signing in | [written](#splash-and-signing-in) | [written](#splash-and-signing-in-on-macos) |
-| The first set-up | [written](#the-first-set-up) | to do |
+| The first set-up | [written](#the-first-set-up) | [written](#the-first-set-up-on-macos) |
 
 ## Window layout and sidebar
 
@@ -57,6 +57,7 @@ on its own.
 | `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
+| `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
@@ -66,8 +67,8 @@ and to pin, change its width, and pick the theme.
 ### What it leaves out
 
 - **In the sidebar:** the usage line and bars with their cost, the read-only
-  sections (sessions of other backends, "On other devices"), Export, and the
-  models' display names: the card shows the model's ID.
+  sections (sessions of other backends, "On other devices"), and the models' display
+  names: the card shows the model's ID.
 - **At the window's bottom right:** the notice that an agent waits.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
@@ -84,6 +85,9 @@ and to pin, change its width, and pick the theme.
   while they are animated.
 - **"Open in" names the system's own app** for folders: File Explorer on Windows
   and Files on Linux. Today it says Finder everywhere.
+- **"Export" has the whole conversation,** and asks where to save it. Today it has what
+  the app has loaded: the newest messages at first, and none of a chat that wasn't
+  opened. In Markdown, code that has a fence of its own stays in one piece.
 - **Shortcuts wait** while a menu or a dialog is open, and Tab stays in it. Today
   Tab goes on to the window behind.
 - **On Windows, the Maximize button** doesn't make a window smaller again from the
@@ -166,6 +170,7 @@ What isn't here yet says so.
 
 - **Renaming and resetting** ask in the app's own dialog, as in the GPUI app.
 - **The session menu and the delete dialog show whole,** as there.
+- **"Export" has the whole conversation,** as there.
 - **Shortcuts wait** while a dialog is open.
 - **A shortcut takes ⌘ only.** Today Ctrl does the same.
 

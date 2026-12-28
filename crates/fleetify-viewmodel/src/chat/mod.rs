@@ -8,6 +8,7 @@ pub mod composer;
 mod connection;
 mod context;
 pub mod dictation;
+pub mod export;
 mod fleet;
 mod glance;
 mod history;

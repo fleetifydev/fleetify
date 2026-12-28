@@ -715,7 +715,7 @@ final class AppModel {
         case .openChat: openChat(id)
         case .fork: fork(id)
         case .foldNest: sessions.foldNest(sessionId: id, folded: !session.nestFolded)
-        case .export: notHereYet("Export")
+        case .export(let format): export(id, as: format)
         case .stop: sessions.stop(sessionId: id)
         case .restart: sessions.restart(sessionId: id)
         case .reset: reset(id)
@@ -777,6 +777,25 @@ final class AppModel {
                 sessions.reset(sessionId: id)
             }
         )
+    }
+
+    /// Asks where to, and saves all that was said there.
+    private func export(_ id: String, as format: ExportFormat) {
+        guard let place = core.exportPlace(sessionId: id, format: format) else { return }
+        let panel = NSSavePanel()
+        panel.directoryURL = URL(fileURLWithPath: place.folder, isDirectory: true)
+        panel.nameFieldStringValue = place.name
+        panel.begin { [self] answer in
+            guard answer == .OK, let file = panel.url else { return }
+            save(id, as: format, to: file.path(percentEncoded: false))
+        }
+    }
+
+    func save(_ id: String, as format: ExportFormat, to path: String) {
+        Task {
+            let failed = await core.exportSession(sessionId: id, format: format, path: path)
+            if let failed { tell("Couldn't export the session", failed) }
+        }
     }
 
     /// Deletes the session once the user agrees.
@@ -949,7 +968,8 @@ enum MenuPage {
 
 /// What a session's menu does.
 enum SessionAction: Equatable {
-    case pin, rename, fork, foldNest, export, stop, restart, reset, archive, delete
+    case pin, rename, fork, foldNest, stop, restart, reset, archive, delete
+    case export(ExportFormat)
     /// Only from Fleet's panel.
     case openChat
     /// Only from the session's own chat.

@@ -4,11 +4,13 @@
 use std::future::Future;
 
 use fleetify_client::protocol::Session;
+use fleetify_host::chat_export::{self, Format};
 use fleetify_host::session_removal::{self, is_terminal_linked, worktree_to_stash, Removal};
 use fleetify_viewmodel::fleet::panel::{asks_to_archive, asks_to_stop};
 use fleetify_viewmodel::sessions::CommandError;
 use gpui::{App, Context, Entity, SharedString, Window};
 
+use crate::overlays;
 use crate::state::AppState;
 use crate::ui::dialog::Question;
 
@@ -175,6 +177,42 @@ pub fn archive_idle(state: &Entity<AppState>, ids: Vec<String>, window: &mut Win
         });
     };
     ask(state, question, answer, window, cx);
+}
+
+/// Asks where to, and saves all that was said there.
+pub fn export(
+    state: &Entity<AppState>,
+    session: &Session,
+    format: Format,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (client, runtime, overlays) = {
+        let state = state.read(cx);
+        let (client, runtime) = (state.client.clone(), state.runtime.clone());
+        (client, runtime, state.overlays.clone())
+    };
+    let (folder, name) = chat_export::suggested(session, format);
+    let picked = cx.prompt_for_new_path(&folder, Some(&name));
+    let session = session.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let why = match picked.await {
+                Ok(Ok(Some(path))) => {
+                    let saved =
+                        async move { chat_export::save(&client, &session, format, &path).await };
+                    let saved = runtime.spawn(saved).await;
+                    saved.unwrap_or_else(|why| Err(why.to_string())).err()
+                }
+                // Closed without a pick.
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(why)) => Some(why.to_string()),
+            };
+            if let Some(why) = why {
+                overlays::tell(&overlays, "Couldn't export the session", why, cx);
+            }
+        })
+        .detach();
 }
 
 /// Deletes the session once the user agrees.
