@@ -135,19 +135,54 @@ pub fn len() -> usize {
 static CLOUDFLARE_ACCOUNT_ID: LazyLock<RwLock<Option<String>>> =
     LazyLock::new(|| RwLock::new(None));
 
-/// Replace the cached Cloudflare account id. Empty / whitespace-only input
-/// normalizes to `None` (treated as "not connected") so a cleared config
-/// disables dispatch on the next reload.
-pub fn set_cloudflare_account_id(id: Option<String>) {
-    let normalized = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if let Ok(mut g) = CLOUDFLARE_ACCOUNT_ID.write() {
+/// The saved Ollama address (`providers.ollama_base_url`), pushed and held
+/// the way the Cloudflare account id is. `None` ⇒ none saved.
+static OLLAMA_BASE_URL: RwLock<Option<String>> = RwLock::new(None);
+
+/// The saved Ollama Cloud address (`providers.ollama_cloud_base_url`), pushed
+/// and held the same way. `None` ⇒ none saved.
+static OLLAMA_CLOUD_BASE_URL: RwLock<Option<String>> = RwLock::new(None);
+
+/// Replace a cached setting. Empty / whitespace-only input normalizes to
+/// `None`, so a cleared config takes effect on the next reload.
+fn store(cell: &RwLock<Option<String>>, value: Option<String>) {
+    let normalized = value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Ok(mut g) = cell.write() {
         *g = normalized;
     }
+}
+
+/// Replace the cached Cloudflare account id. `None` or a blank one is "not
+/// connected", which disables dispatch.
+pub fn set_cloudflare_account_id(id: Option<String>) {
+    store(&CLOUDFLARE_ACCOUNT_ID, id);
 }
 
 /// The current Cloudflare account id, or `None` when not connected.
 pub fn get_cloudflare_account_id() -> Option<String> {
     CLOUDFLARE_ACCOUNT_ID.read().ok().and_then(|g| g.clone())
+}
+
+/// Replace the cached Ollama address.
+pub fn set_ollama_base_url(url: Option<String>) {
+    store(&OLLAMA_BASE_URL, url);
+}
+
+/// The saved Ollama address, or `None` when none is saved.
+pub fn get_ollama_base_url() -> Option<String> {
+    OLLAMA_BASE_URL.read().ok().and_then(|g| g.clone())
+}
+
+/// Replace the cached Ollama Cloud address.
+pub fn set_ollama_cloud_base_url(url: Option<String>) {
+    store(&OLLAMA_CLOUD_BASE_URL, url);
+}
+
+/// The saved Ollama Cloud address, or `None` when none is saved.
+pub fn get_ollama_cloud_base_url() -> Option<String> {
+    OLLAMA_CLOUD_BASE_URL.read().ok().and_then(|g| g.clone())
 }
 
 #[cfg(test)]
@@ -161,9 +196,9 @@ pub fn _reset_for_tests() {
     if let Ok(mut g) = DEFAULT_ACCOUNT.write() {
         g.clear();
     }
-    if let Ok(mut g) = CLOUDFLARE_ACCOUNT_ID.write() {
-        *g = None;
-    }
+    store(&CLOUDFLARE_ACCOUNT_ID, None);
+    store(&OLLAMA_BASE_URL, None);
+    store(&OLLAMA_CLOUD_BASE_URL, None);
 }
 
 #[cfg(test)]

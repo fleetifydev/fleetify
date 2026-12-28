@@ -80,7 +80,8 @@ pub struct ProvidersConfig {
     /// The Settings UI writes it; the composer's model picker reads it.
     #[serde(default)]
     pub enabled_models: HashMap<String, Vec<String>>,
-    /// Ollama base URL. `None` ⇒ falls back to `http://localhost:11434`.
+    /// Ollama base URL. `None` ⇒ falls back to `$OLLAMA_HOST`, then
+    /// `http://127.0.0.1:11434`.
     /// User can point this at a LAN box (`http://192.168.1.50:11434`) so
     /// the desktop client uses a beefier remote rig for inference.
     #[serde(default)]
