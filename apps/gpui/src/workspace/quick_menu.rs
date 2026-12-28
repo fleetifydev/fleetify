@@ -1,32 +1,40 @@
-//! A menu under a button of a view, whose rows do one thing each
-//! (`MenuButton` in `workspace/panes/diff-view.tsx`).
+//! A menu under a button of a view, or where the pointer is, whose rows do one
+//! thing each or lead to a page of more (`MenuButton` in
+//! `workspace/panes/diff-view.tsx`, `FloatMenu` in `files-view.tsx`).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, prelude::*, px, App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseDownEvent, Pixels, Role, SharedString, Window,
+    canvas, prelude::*, px, AnyElement, App, Bounds, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, MouseDownEvent, Pixels, Point, Role, SharedString, Window,
 };
 
 use crate::shell::Cancel;
 use crate::state::AppState;
-use crate::theme::palette;
+use crate::theme::{palette, Palette};
 use crate::ui::menu::{coming_in, float, row, separator, Kind};
 
-const WIDTH: f32 = 240.0;
-
-type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A row, or a line between two.
 pub enum Entry {
     Row {
         name: SharedString,
         note: Option<SharedString>,
+        key: Option<SharedString>,
         is_ticked: bool,
-        act: Act,
+        is_disabled: bool,
+        act: Does,
     },
     Line,
+}
+
+/// What a row does.
+pub enum Does {
+    Act(Act),
+    /// Shows these instead.
+    Page(Vec<Entry>),
 }
 
 impl Entry {
@@ -37,9 +45,34 @@ impl Entry {
         Self::Row {
             name: name.into(),
             note: None,
+            key: None,
             is_ticked: false,
-            act: Rc::new(act),
+            is_disabled: false,
+            act: Does::Act(Rc::new(act)),
         }
+    }
+
+    pub fn page(name: impl Into<SharedString>, page: Vec<Self>) -> Self {
+        let mut entry = Self::new(name, |_, _| {});
+        if let Self::Row { act, .. } = &mut entry {
+            *act = Does::Page(page);
+        }
+        entry
+    }
+
+    /// The keys that do the same.
+    pub fn keyed(mut self, keys: impl Into<SharedString>) -> Self {
+        if let Self::Row { key, .. } = &mut self {
+            *key = Some(keys.into());
+        }
+        self
+    }
+
+    pub fn disabled(mut self, is: bool) -> Self {
+        if let Self::Row { is_disabled, .. } = &mut self {
+            *is_disabled = is;
+        }
+        self
     }
 
     pub fn noted(mut self, says: impl Into<SharedString>) -> Self {
@@ -68,10 +101,22 @@ pub fn placed(at: &At) -> impl IntoElement {
         .inset_0()
 }
 
+/// Where a menu is, and how wide.
+#[derive(Clone)]
+pub enum Spot {
+    /// So far under a button, with its right edge.
+    Under(At, f32),
+    /// With its corner where the pointer is.
+    At(Point<Pixels>),
+}
+
 pub struct QuickMenu {
     of: gpui::WeakEntity<Self>,
     entries: Vec<Entry>,
-    at: At,
+    /// Which row led to the page that shows.
+    page: Option<usize>,
+    spot: Spot,
+    width: f32,
     focus: FocusHandle,
 }
 
@@ -83,10 +128,10 @@ impl Focusable for QuickMenu {
     }
 }
 
-/// Opens it under the button that is `at` there.
 pub fn open(
     state: &Entity<AppState>,
-    at: At,
+    spot: Spot,
+    width: f32,
     entries: Vec<Entry>,
     window: &mut Window,
     cx: &mut App,
@@ -94,7 +139,9 @@ pub fn open(
     let menu = cx.new(|cx| QuickMenu {
         of: cx.weak_entity(),
         entries,
-        at,
+        page: None,
+        spot,
+        width,
         focus: cx.focus_handle(),
     });
     let overlays = state.read(cx).overlays.clone();
@@ -102,48 +149,123 @@ pub fn open(
     menu
 }
 
-impl Render for QuickMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = palette(window, cx);
-        let rows = self.entries.iter().map(|entry| match entry {
-            Entry::Line => separator(Kind::Words, palette).into_any_element(),
-            Entry::Row {
-                name,
-                note,
-                is_ticked,
-                act,
-            } => {
-                let shown = row(Kind::Words, name.clone());
-                let shown = match note {
-                    Some(note) => shown.note(note.clone()),
-                    None => shown,
-                };
-                let (menu, act) = (self.of.clone(), act.clone());
-                let shown = shown.ticked(*is_ticked).on_press(move |_, window, cx| {
+impl QuickMenu {
+    fn row(&self, nth: usize, entry: &Entry, palette: Palette) -> AnyElement {
+        let Entry::Row {
+            name,
+            note,
+            key,
+            is_ticked,
+            is_disabled,
+            act,
+        } = entry
+        else {
+            return separator(Kind::Words, palette).into_any_element();
+        };
+        let mut shown = row(Kind::Words, name.clone())
+            .ticked(*is_ticked)
+            .disabled(*is_disabled);
+        if let Some(note) = note {
+            shown = shown.note(note.clone());
+        }
+        if let Some(key) = key {
+            shown = shown.key(key.clone());
+        }
+        let menu = self.of.clone();
+        let shown = match act {
+            Does::Act(act) => {
+                let act = act.clone();
+                shown.on_press(move |_, window, cx| {
                     let _ = menu.update(cx, |_, cx| cx.emit(DismissEvent));
                     // After the menu gave the keyboard back.
                     let act = act.clone();
                     window.defer(cx, move |window, cx| act(window, cx));
-                });
-                shown.into_any_element()
+                })
             }
+            Does::Page(_) => shown.more().on_press(move |_, _, cx| {
+                let _ = menu.update(cx, |this, cx| {
+                    this.page = Some(nth);
+                    cx.notify();
+                });
+            }),
+        };
+        shown.into_any_element()
+    }
+
+    /// The page that shows, with its name, or the first one.
+    fn shown(&self) -> (Option<SharedString>, &[Entry]) {
+        let row = self.page.and_then(|nth| self.entries.get(nth));
+        match row {
+            Some(Entry::Row {
+                name,
+                act: Does::Page(page),
+                ..
+            }) => (Some(name.clone()), page),
+            _ => (None, &self.entries),
+        }
+    }
+}
+
+impl Render for QuickMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = palette(window, cx);
+        let (title, entries) = self.shown();
+        let back = title.map(|title| {
+            let menu = self.of.clone();
+            row(Kind::Words, title).back().on_press(move |_, _, cx| {
+                let _ = menu.update(cx, |this, cx| {
+                    this.page = None;
+                    cx.notify();
+                });
+            })
         });
-        let button = self.at.get();
-        let own = self.at.clone();
+        let line = back.is_some().then(|| separator(Kind::Words, palette));
+        let entries = entries.iter().enumerate();
+        let rows: Vec<_> = entries
+            .map(|(nth, entry)| self.row(nth, entry, palette))
+            .collect();
+        let view = window.viewport_size();
+        let edge = px(8.0);
+        let (top, left) = match &self.spot {
+            Spot::Under(at, below) => {
+                let button = at.get();
+                (
+                    button.bottom() + px(*below),
+                    button.right() - px(self.width),
+                )
+            }
+            Spot::At(point) => (point.y, point.x),
+        };
+        let left = left.min(view.width - px(self.width) - edge).max(edge);
+        let button = match &self.spot {
+            Spot::Under(at, _) => Some(at.clone()),
+            Spot::At(_) => None,
+        };
         let menu = float("quick menu", palette)
             .role(Role::Menu)
             .track_focus(&self.focus)
-            .top(button.bottom() + px(4.0))
-            .left((button.right() - px(WIDTH)).max(px(8.0)))
-            .w(px(WIDTH))
+            .top(top.min(view.height - px(40.0)))
+            .left(left)
+            .w(px(self.width))
             .p(px(5.0))
             .on_mouse_down_out(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
                 // Its button closes it itself.
-                if !own.get().contains(&event.position) {
+                let is_on_button = button
+                    .as_ref()
+                    .is_some_and(|button| button.get().contains(&event.position));
+                if !is_on_button {
                     cx.emit(DismissEvent);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| {
+                if this.page.take().is_some() {
+                    cx.notify();
+                } else {
+                    cx.emit(DismissEvent);
+                }
+            }))
+            .children(back)
+            .children(line)
             .children(rows);
         coming_in("quick menu coming", menu)
     }

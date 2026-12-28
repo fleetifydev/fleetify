@@ -350,7 +350,7 @@ private struct FileHead: View {
                     color: isViewed ? look.added : nil
                 ) { changes.mark(file, isViewed: !isViewed) }
                 if isThere {
-                    ChangesButton(app: app, name: "Open file", icon: .arrowUpRight) { app.notHereYet("The editor") }
+                    ChangesButton(app: app, name: "Open file", icon: .arrowUpRight) { app.openFile(changes.wholePath(file)) }
                 }
                 ChangesButton(app: app, name: "File", icon: .ellipsis, opens: .file(file.path))
             }
@@ -674,7 +674,7 @@ struct ChangesMenu: View {
     private func one(_ file: ChangeFile, _ changes: ChangesModel, _ shown: ChangesLook) -> some View {
         let isThere = file.status != .deleted
         let isViewed = changes.viewed.contains(file.path)
-        if isThere { row("Open file") { app.notHereYet("The editor") } }
+        if isThere { row("Open file") { app.openFile(changes.wholePath(file)) } }
         row("Copy path") { copyToPasteboard(changes.wholePath(file)) }
         row("Copy relative path") { copyToPasteboard(file.path) }
         if isThere, !shown.isRemote {

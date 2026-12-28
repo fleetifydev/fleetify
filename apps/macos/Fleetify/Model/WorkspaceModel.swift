@@ -22,6 +22,8 @@ final class WorkspaceModel {
     private(set) var memories: MemoriesModel?
     /// What the folder of a session has changed.
     private(set) var changes: ChangesModel?
+    /// The files of a session's folder.
+    private(set) var files: FilesModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -78,6 +80,11 @@ final class WorkspaceModel {
     /// Has what the folder of `session` has changed.
     func needChanges(of session: String) {
         if changes?.session != session { changes = ChangesModel(core: core, session: session) }
+    }
+
+    /// Has the files of `session`.
+    func needFiles(of session: String) {
+        if files?.session != session { files = FilesModel(core: core, session: session) }
     }
 
     /// Has what goes on beside the chat of `session`.

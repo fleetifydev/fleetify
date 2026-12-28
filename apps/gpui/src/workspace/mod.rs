@@ -2,6 +2,7 @@
 
 mod agent;
 mod changes;
+mod files;
 mod launch;
 mod memories;
 mod menu;
@@ -29,6 +30,7 @@ pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
 use self::changes::ChangesView;
+use self::files::FilesView;
 use self::memories::MemoriesView;
 use self::side_chat::SideChatView;
 use self::tasks::TasksView;
@@ -192,6 +194,7 @@ pub struct WorkspacePanel {
     tasks: Option<Entity<TasksView>>,
     memories: Option<Entity<MemoriesView>>,
     changes: Option<Entity<ChangesView>>,
+    files: Option<Entity<FilesView>>,
     /// The view that showed in the last frame.
     shown: Option<View>,
     /// How far the tabs are scrolled, and the last that was brought in sight.
@@ -218,6 +221,7 @@ impl WorkspacePanel {
             tasks: None,
             memories: None,
             changes: None,
+            files: None,
             shown: None,
             tabs: ScrollHandle::new(),
             tab_in_sight: None,
@@ -241,6 +245,7 @@ impl WorkspacePanel {
             self.tasks = None;
             self.memories = None;
             self.changes = None;
+            self.files = None;
         }
     }
 
@@ -272,6 +277,18 @@ impl WorkspacePanel {
         self.memories.get_or_insert_with(make).clone()
     }
 
+    fn files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<FilesView> {
+        let (state, session) = (&self.state, &self.session);
+        if let Some(files) = &self.files {
+            return files.clone();
+        }
+        let files = cx.new(|cx| FilesView::new(state.clone(), session, window, cx));
+        // Its tab has the name of the file that shows.
+        cx.observe(&files, |_, _, cx| cx.notify()).detach();
+        self.files = Some(files.clone());
+        files
+    }
+
     fn changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChangesView> {
         let (state, session) = (&self.state, &self.session);
         let make = || cx.new(|cx| ChangesView::new(state.clone(), session, window, cx));
@@ -285,7 +302,7 @@ impl WorkspacePanel {
     }
 
     /// Ends the terminals that nobody can get to any more.
-    fn let_go(&mut self, cx: &App) {
+    fn let_go(&mut self, cx: &mut App) {
         let state = self.state.read(cx);
         if !state.workspace.views().contains(&View::Terminal) {
             self.terminals.clear();
@@ -298,8 +315,12 @@ impl WorkspacePanel {
         if !is_there || state.workspace.front() != Some(View::Tasks) {
             self.tasks = None;
         }
+        let follows_files = is_there && state.workspace.front() == Some(View::Files);
         self.terminals
             .retain(|session, _| state.session(session).is_some());
+        if let Some(files) = self.files.as_ref().filter(|_| !follows_files) {
+            files.update(cx, |files, _| files.rest());
+        }
     }
 
     fn turn_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,7 +346,11 @@ impl WorkspacePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let file = self.files.as_ref().filter(|_| view == View::Files);
+        let file = file.and_then(|files| files.read(cx).file_name());
         let name = view.name();
+        let which = file.as_ref().map_or(icon_of(view), |_| Icon::File);
+        let says = file.unwrap_or_else(|| name.into());
         window.with_id(name, |window| {
             let hover = Hover::of("hover", window, cx);
             let is_over = hover.is_on(cx);
@@ -387,8 +412,8 @@ impl WorkspacePanel {
                 .text_size(px(13.5))
                 .text_color(text)
                 .on_hover(hover.listen())
-                .child(icon(icon_of(view), 14.0).stroke(1.75))
-                .child(div().max_w(px(180.0)).child(label(name).cut()))
+                .child(icon(which, 14.0).stroke(1.75))
+                .child(div().max_w(px(180.0)).child(label(says).cut()))
                 .children(ring)
                 .children(close)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -543,9 +568,15 @@ impl WorkspacePanel {
             if let Some(changes) = self.changes.as_ref().filter(|_| view == View::Changes) {
                 changes.read(cx).come_back();
             }
+            if let Some(files) = &self.files {
+                let shows = view == View::Files;
+                files.update(cx, |files, cx| files.turn(shows, window, cx));
+            }
         }
         let shown = if view == View::Terminal {
             self.terminals(cx).into_any_element()
+        } else if view == View::Files {
+            self.files(window, cx).into_any_element()
         } else if view == View::Changes {
             self.changes(window, cx).into_any_element()
         } else if view == View::Memories {

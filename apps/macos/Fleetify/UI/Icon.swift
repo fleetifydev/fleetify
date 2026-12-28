@@ -36,6 +36,7 @@ enum Glyph: String {
     case circleX = "circle-x"
     case clock
     case cloud
+    case code
     case codeXml = "code-xml"
     case copy
     case cornerDownLeft = "corner-down-left"
@@ -49,7 +50,9 @@ enum Glyph: String {
     case file
     case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
+    case fileImage = "file-image"
     case fileText = "file-text"
+    case foldVertical = "arrows-to-axis-dashed-horizontal"
     case folder
     case folderGit = "folder-git-2"
     case fileDiff = "file-diff"

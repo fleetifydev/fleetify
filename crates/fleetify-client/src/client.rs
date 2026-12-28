@@ -14,15 +14,16 @@ use crate::protocol::{
     Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
     Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
     ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
-    FleetPlan, FleetSnapshot, FoundFile, FoundOllama, FoundProviders, GitDiff, KeptAgentMode,
-    KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpBundle,
-    McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
-    Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone,
-    PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe,
-    ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server,
-    ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
-    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched,
-    TaskOutput, TestAnswer, ToAttach, TokenCheck, UserMemory,
+    FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama, FoundProviders, GitDiff,
+    GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem,
+    ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics, NewAccount, NewSession,
+    OllamaModel, OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict,
+    PluginDetail, PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown,
+    PluginSource, Probe, ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules,
+    ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup,
+    ServerStands, ServerState, ServerTest, Session, SessionChange, SessionDetail, SideAnswered,
+    SideEvent, Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck,
+    UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -434,10 +435,97 @@ impl Client {
         folder: &str,
         session: Option<&str>,
     ) -> Result<Option<String>, ClientError> {
+        Ok(self.git_state(folder, session).await?.branch)
+    }
+
+    /// What git says of `folder`. With a `session` the folder is on its server.
+    pub async fn git_state(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<GitState, ClientError> {
+        let state = self.look("/api/fs/git", in_folder(folder, session));
+        Ok(serde_json::from_value(Value::Object(state.await?))?)
+    }
+
+    /// What is in `folder`, in no order. One that can't be read has nothing in
+    /// it.
+    pub async fn list_folder(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<Vec<FolderEntry>, ClientError> {
         let query = in_folder(folder, session);
-        let mut state = self.look("/api/fs/git", query).await?;
-        let branch = state.remove("branch");
-        Ok(branch.and_then(|branch| branch.as_str().map(str::to_owned)))
+        self.call(Method::Get, "/api/fs/dir".into(), query, None)
+            .await
+    }
+
+    /// The lines of the files under `root` that have `text`, at most `limit`.
+    /// Only a git repository is searched.
+    pub async fn find_text(
+        &self,
+        root: &str,
+        text: &str,
+        limit: u32,
+        session: Option<&str>,
+    ) -> Result<Vec<TextHit>, ClientError> {
+        let mut query = vec![
+            ("root", root.to_owned()),
+            ("q", text.to_owned()),
+            ("limit", limit.to_string()),
+        ];
+        query.extend(session.map(|session| ("session", session.to_owned())));
+        self.call(Method::Get, "/api/fs/grep".into(), query, None)
+            .await
+    }
+
+    /// Makes an empty file, or a folder, in a folder of the `session`. What is
+    /// there already stays.
+    pub async fn create_entry(
+        &self,
+        path: &str,
+        is_folder: bool,
+        session: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "path": path, "is_dir": is_folder, "session": session });
+        self.act_on_files(Method::Post, "/api/fs/create", body)
+            .await
+    }
+
+    pub async fn rename_entry(
+        &self,
+        from: &str,
+        to: &str,
+        session: &str,
+    ) -> Result<(), ClientError> {
+        let body = json!({ "from": from, "to": to, "session": session });
+        self.act_on_files(Method::Post, "/api/fs/rename", body)
+            .await
+    }
+
+    /// Deletes a file, or a folder with all that is in it, for good.
+    pub async fn delete_entry(&self, path: &str, session: &str) -> Result<(), ClientError> {
+        let body = json!({ "path": path, "session": session });
+        self.act_on_files(Method::Delete, "/api/fs/delete", body)
+            .await
+    }
+
+    /// The answer says itself whether it worked.
+    async fn act_on_files(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<(), ClientError> {
+        let answer: Value = self
+            .call(method, path.to_owned(), vec![], Some(body))
+            .await?;
+        if answer["ok"] == true {
+            return Ok(());
+        }
+        let why = answer["error"].as_str().filter(|why| !why.is_empty());
+        let why = why.unwrap_or("That didn't work.");
+        Err(ClientError::Failed(why.to_owned()))
     }
 
     /// What `folder` has changed: against what is committed for the scope

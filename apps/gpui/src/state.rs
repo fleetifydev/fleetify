@@ -15,6 +15,7 @@ use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
 use fleetify_host::session_changes::Viewed;
+use fleetify_host::session_files::AllFiles;
 use fleetify_host::session_tasks::SessionTasks;
 use fleetify_host::side_chat::SideChats;
 use fleetify_host::ui_state::{FleetView, ThemeMode, UiStateStore};
@@ -68,6 +69,7 @@ pub struct Core {
     pub side_chats: SideChats,
     pub tasks: SessionTasks,
     pub viewed: Viewed,
+    pub files: AllFiles,
     /// The agents' models are asked for while somebody has this.
     pub prepared: watch::Receiver<bool>,
     pub client: Client,
@@ -103,6 +105,7 @@ pub struct AppState {
     pub tasks: SessionTasks,
     /// The changed files that the user has looked at.
     pub viewed: Viewed,
+    pub files: AllFiles,
     pub setup: AgentSetup,
     /// Reads the services that route, and changes them.
     pub routing: RouterServices,
@@ -200,6 +203,7 @@ impl AppState {
             side_chats,
             tasks,
             viewed,
+            files,
             prepared,
             client,
             services,
@@ -279,6 +283,7 @@ impl AppState {
             side_chats,
             tasks,
             viewed,
+            files,
             setup,
             routing,
             github,
@@ -759,11 +764,36 @@ pub fn pick_theme(remembered: &UiStateStore, mode: ThemeMode, window: &mut Windo
     window.refresh();
 }
 
-/// Goes where a link in a text leads.
-pub fn follow_link(state: &Entity<AppState>, link: &LinkTarget, window: &mut Window, cx: &mut App) {
+/// Shows a file that belongs to a session beside its chat.
+pub fn open_file(
+    state: &Entity<AppState>,
+    session: &str,
+    path: &str,
+    line: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Fleet's map and a routine's run have nothing beside them.
+    if state.read(cx).open().is_none() {
+        return not_here_yet(state, "Opening files from here", window, cx);
+    }
+    state.update(cx, |state, cx| {
+        state.files.of(session).open(path, line);
+        state.change_workspace(|open| open.open(View::Files), cx);
+    });
+}
+
+/// Goes where a link in a text of a session leads.
+pub fn follow_link(
+    state: &Entity<AppState>,
+    session: &str,
+    link: &LinkTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match link {
         LinkTarget::External(url) => cx.open_url(url),
-        LinkTarget::File(_) => not_here_yet(state, "The editor", window, cx),
+        LinkTarget::File(file) => open_file(state, session, &file.path, file.line, window, cx),
         LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
     }
 }

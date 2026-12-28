@@ -36,6 +36,10 @@ pub struct Question {
     pub is_notice: bool,
     /// A field to fill in, and what is in it at first.
     pub field: Option<SharedString>,
+    /// How much of that is selected, in bytes, or all of it.
+    pub selected: Option<usize>,
+    /// Why what is in the field won't do.
+    pub check: Option<fn(&str) -> Option<&'static str>>,
 }
 
 /// Called when the user agrees, with what is in the field.
@@ -45,6 +49,7 @@ pub struct Dialog {
     question: Question,
     answer: Option<Answer>,
     field: Option<Entity<InputState>>,
+    problem: Option<&'static str>,
     agree: FocusHandle,
     cancel: FocusHandle,
 }
@@ -72,11 +77,17 @@ impl Dialog {
             state.update(cx, |state, cx| {
                 state.set_value(filled, window, cx);
                 state.select_all(window, cx);
-            });
-            cx.subscribe_in(&state, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.agree(window, cx);
+                if let Some(selected) = question.selected {
+                    state.set_selected_range(0..selected, cx);
                 }
+            });
+            cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.agree(window, cx),
+                InputEvent::Change => {
+                    this.problem = None;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
             })
             .detach();
             state
@@ -85,6 +96,7 @@ impl Dialog {
             question,
             answer: Some(answer),
             field,
+            problem: None,
             agree: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
         }
@@ -92,6 +104,11 @@ impl Dialog {
 
     fn agree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.field.as_ref().map(|field| field.read(cx).value());
+        let check = self.question.check.zip(typed.as_ref());
+        self.problem = check.and_then(|(check, typed)| check(typed.trim()));
+        if self.problem.is_some() {
+            return cx.notify();
+        }
         cx.emit(DismissEvent);
         if let Some(answer) = self.answer.take() {
             // After this dialog is gone: the answer may open another.
@@ -268,21 +285,36 @@ pub fn boxed([y, x, radius]: [f32; 3], palette: Palette) -> Div {
 impl Render for Dialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
+        let is_checked = self.question.check.is_some();
         let field = self.field.clone().map(|field| {
             boxed([5.0, 10.0, 8.0], palette)
+                .when(is_checked, |field| field.mt(px(12.0)))
                 .text_size(px(12.5))
                 .text_color(palette.high())
                 .child(field::show(&field, palette, cx))
                 .into_any_element()
         });
         let buttons = self.buttons(palette, window, cx).into_any_element();
-        let content = field.into_iter().chain([buttons]).collect();
+        let problem = self.problem.map(|problem| {
+            div()
+                .mt(px(6.0))
+                .text_size(px(11.5))
+                .text_color(gpui::rgb(0xfc_a5_a5))
+                .child(label(problem))
+                .into_any_element()
+        });
+        let content = field.into_iter().chain(problem).chain([buttons]).collect();
         let (title, message) = (self.question.title.clone(), self.question.message.clone());
         coming_in(
             scrim(panel(title, message, content, window, cx))
                 .on_key_down(cx.listener(Self::on_key))
                 .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    // What is typed isn't lost by a press beside it.
+                    if !is_checked {
+                        cx.emit(DismissEvent);
+                    }
+                })),
         )
     }
 }

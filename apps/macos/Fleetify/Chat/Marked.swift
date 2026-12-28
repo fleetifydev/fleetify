@@ -126,14 +126,27 @@ private struct Writer {
             // The React UI gives these no look of their own.
             default: (Typography.Size.s13, .regular, 0, 0, 0)
             }
+        if type.isPage {
+            switch level {
+            case 1: (weight, spacing, top, bottom) = (.semibold, 0, 0, 12)
+            case 2: (weight, spacing, top, bottom) = (.semibold, 0, 24, 8)
+            case 3: (weight, spacing, top, bottom) = (.semibold, 0, 18, 6)
+            case 4: (weight, spacing, top, bottom) = (.semibold, 0, 14, 4)
+            default: break
+            }
+        }
+        let leading: CGFloat = type.isPage ? (level == 1 ? 1.3 : 1.65) : 1.5
+        let hasLine = type.isPage && level == 2
         if type.isSerif, level <= 3 { (weight, spacing) = (.semibold, Typography.Tracking.minus10) }
         let runs = runs(node.inside, TextLook(color: look.high, weight: weight))
         return Flow(top: top, bottom: bottom) {
             RichText(
                 content: RichContent(
-                    runs: runs, size: size, leading: 1.5, spacing: spacing, isSerif: type.isSerif
+                    runs: runs, size: size, leading: leading, spacing: spacing, isSerif: type.isSerif
                 )
             )
+            .padding(.bottom, hasLine ? 6 : 0)
+            .overlay(alignment: .bottom) { if hasLine { look.line.frame(height: 1) } }
         }
     }
 

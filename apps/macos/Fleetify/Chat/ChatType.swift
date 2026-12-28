@@ -19,6 +19,8 @@ struct ChatType: Equatable {
     var hasPaleMarks = true
     var tone = Tone.high
     var isSerif = false
+    /// It is a file's own page, whose headings are set in another way.
+    var isPage = false
 
     enum Tone { case high, soft, aside, med }
 
@@ -57,6 +59,12 @@ struct ChatType: Equatable {
     static let kept = ChatType(
         size: 14, leading: 1.65, gap: 14, headings: [18, 15.5, 14], ownSize: clean.ownSize, bulletTop: 9,
         hasPaleMarks: false
+    )
+
+    /// A Markdown file's own page.
+    static let page = ChatType(
+        size: 13.5, leading: 1.65, gap: 10, headings: [19, 15, 13.5], ownSize: clean.ownSize, bulletTop: 9,
+        hasPaleMarks: false, tone: .med, isPage: true
     )
 
     /// The colour of the text.

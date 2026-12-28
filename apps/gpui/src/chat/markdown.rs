@@ -186,6 +186,15 @@ impl Writer<'_> {
             // The React UI gives these no look of their own.
             _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
         };
+        let is_page = self.ink.measure.is_page;
+        let (size, weight, spacing, top, bottom) = match level {
+            _ if !is_page => (size, weight, spacing, top, bottom),
+            1 => (first, 600.0, 0.0, 0.0, 12.0),
+            2 => (second, 600.0, 0.0, 24.0, 8.0),
+            3 => (third, 600.0, 0.0, 18.0, 6.0),
+            4 => (sizes::S13, 600.0, 0.0, 14.0, 4.0),
+            _ => (size, weight, spacing, top, bottom),
+        };
         let (weight, spacing) = if self.ink.measure.is_serif && level <= 3 {
             (600.0, tracking::MINUS_10)
         } else {
@@ -203,7 +212,14 @@ impl Writer<'_> {
         let text = self.text(inline, false).spacing(spacing).within(px(width));
         let body = div()
             .text_size(px(self.ink.sized(size)))
-            .line_height(relative(1.5))
+            .line_height(relative(match (is_page, level) {
+                (true, 1) => 1.3,
+                (true, _) => 1.65,
+                (false, _) => 1.5,
+            }))
+            .when(is_page && level == 2, |body| {
+                body.pb(px(5.0)).border_b_1().border_color(self.ink.line())
+            })
             .child(text);
         Flow::new(self.ink.sized(top), self.ink.sized(bottom), body)
     }
@@ -497,10 +513,10 @@ impl Writer<'_> {
             return text;
         }
         let links = Rc::new(inline.links);
-        let state = self.ink.state.clone();
+        let (state, session) = (self.ink.state.clone(), self.ink.session.clone());
         text.on_link(move |nth, window, cx| {
             if let Some(target) = links.get(nth) {
-                follow_link(&state, target, window, cx);
+                follow_link(&state, &session, target, window, cx);
             }
         })
     }

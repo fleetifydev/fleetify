@@ -3,6 +3,7 @@
 //! What today's app does with Shiki, with the same grammars and themes: they are
 //! in `assets/code.json.gz`, which `scripts/native/code-grammars.mjs` makes.
 
+mod editor;
 mod grammar;
 mod lines;
 mod selector;
@@ -72,6 +73,8 @@ static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
     serde_json::from_slice(&text).expect("the file has grammars and themes")
 });
 
+static EDITOR: LazyLock<[Theme; 2]> = LazyLock::new(|| [false, true].map(editor::theme));
+
 type Grammars = Mutex<HashMap<&'static str, Arc<Mutex<Grammar>>>>;
 
 /// The grammars that were used, which are slow to make ready.
@@ -81,6 +84,20 @@ static GRAMMARS: LazyLock<Grammars> = LazyLock::new(Mutex::default);
 /// isn't known, or a text that is too long. It takes a while: not for the
 /// window's thread.
 pub fn colors(text: &str, language: &str, is_dark: bool) -> Option<Vec<Vec<Stretch>>> {
+    let theme = if is_dark {
+        &LIBRARY.dark
+    } else {
+        &LIBRARY.light
+    };
+    paint(text, language, theme)
+}
+
+/// The same in the colours of the editor.
+pub fn editor_colors(text: &str, language: &str, is_dark: bool) -> Option<Vec<Vec<Stretch>>> {
+    paint(text, language, &EDITOR[usize::from(is_dark)])
+}
+
+fn paint(text: &str, language: &str, theme: &Theme) -> Option<Vec<Vec<Stretch>>> {
     if text.len() > LONGEST {
         return None;
     }
@@ -92,11 +109,6 @@ pub fn colors(text: &str, language: &str, is_dark: bool) -> Option<Vec<Vec<Stret
         grammars.entry(name).or_insert_with(made).clone()
     };
     let mut grammar = grammar.lock().unwrap_or_else(PoisonError::into_inner);
-    let theme = if is_dark {
-        &LIBRARY.dark
-    } else {
-        &LIBRARY.light
-    };
     let mut painter = Painter::new(theme);
     let until = Instant::now() + PATIENCE;
     let mut lines = Lines::new(&mut grammar, &mut painter, until);

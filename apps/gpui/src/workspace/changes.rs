@@ -23,7 +23,7 @@ use gpui::{
 use gpui_base::input::{Escape, InputEvent, InputState};
 use gpui_base::motion::transition;
 
-use super::quick_menu::{self, placed, At, Entry, QuickMenu};
+use super::quick_menu::{self, placed, At, Entry, QuickMenu, Spot};
 use super::selecting::Selecting;
 use super::tasks::measured;
 use super::{empty, small_button};
@@ -31,7 +31,7 @@ use crate::assets::{mono, Icon};
 use crate::chat::ink::{Ink, Kept};
 use crate::chat::transcript::CopySelection;
 use crate::sidebar::menus::FILES;
-use crate::state::{not_here_yet, AppState};
+use crate::state::{open_file, AppState};
 use crate::theme::{curve, hsla, mixed, palette, Palette};
 use crate::ui::button::{pressable, ringed};
 use crate::ui::collapse::collapse;
@@ -56,6 +56,8 @@ const AFTER: f32 = 16.0;
 const OVER: f32 = 4.0;
 const UNDER: f32 = 6.0;
 const LIST: f32 = 240.0;
+/// How wide its menus are.
+const MENU: f32 = 240.0;
 /// What is drawn over and under what shows.
 const BEYOND: f32 = 200.0;
 const LIST_COMES: Duration = Duration::from_millis(260);
@@ -415,7 +417,7 @@ impl ChangesView {
                 return;
             }
         }
-        let menu = quick_menu::open(&self.state, at, entries, window, cx);
+        let menu = quick_menu::open(&self.state, Spot::Under(at, 4.0), MENU, entries, window, cx);
         cx.subscribe(&menu, |this, closed, _: &DismissEvent, cx| {
             this.menu.take_if(|(_, menu)| *menu == closed);
             cx.notify();
@@ -513,9 +515,10 @@ impl ChangesView {
         let is_folded = self.reading.is_folded(&path);
         let mut entries = Vec::new();
         if is_there {
+            let opens = path.clone();
             entries.push(Entry::new(
                 "Open file",
-                Self::act(cx, |this, window, cx| this.open(window, cx)),
+                Self::act(cx, move |this, window, cx| this.open(&opens, window, cx)),
             ));
         }
         let copies = |text: String| {
@@ -551,8 +554,9 @@ impl ChangesView {
         entries
     }
 
-    fn open(&self, window: &mut Window, cx: &mut Context<Self>) {
-        not_here_yet(&self.state, "The editor", window, cx);
+    fn open(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.whole_path(path);
+        open_file(&self.state, &self.session, &path, None, window, cx);
     }
 
     fn base(&self) -> &str {
@@ -807,7 +811,7 @@ impl ChangesView {
             .font_family(ink.mono.clone())
             .text_size(px(12.5))
             .mr(px(4.0));
-        let (views, menus) = (path.clone(), path.clone());
+        let (views, opens, menus) = (path.clone(), path.clone(), path.clone());
         let mark = if is_viewed {
             button("Viewed", Icon::CircleCheck, 15.0, false, palette).text_color(added(palette))
         } else {
@@ -821,7 +825,7 @@ impl ChangesView {
             let open = button("Open file", Icon::ArrowUpRight, 15.0, false, palette);
             let open = open.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open(window, cx);
+                this.open(&opens, window, cx);
             }));
             titled(open, "Open file")
         });

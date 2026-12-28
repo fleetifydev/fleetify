@@ -152,7 +152,7 @@ private struct FileLabel: View {
     var body: some View {
         let name = "Open \(file.path) in the editor"
         Press(name, radius: 4, hint: name) {
-            app.notHereYet("The editor")
+            app.openFile(file.path)
         } content: { isHovered in
             HStack(spacing: 0) {
                 Line(file.folder, Typography.Size.s12, isCode: true).foregroundStyle(look.dim).fixedSize()
@@ -318,7 +318,7 @@ private struct Change: View {
         HStack(spacing: 8) {
             let name = "Open \(file.path) in the editor"
             Press(name, radius: 4, hint: name) {
-                app.notHereYet("The editor")
+                app.openFile(file.path)
             } content: { isHovered in
                 HStack(spacing: 10) {
                     Line(file.name, Typography.Size.s11, .medium, isCode: true, leading: 1.6)

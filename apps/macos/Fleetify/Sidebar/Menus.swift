@@ -61,6 +61,14 @@ struct OpenMenu: View {
             context(at: CGPoint(x: left, y: button.maxY + 4), width: ChangesMenu.width) {
                 ChangesMenu(app: model, which: which)
             }
+        case .files(let button):
+            let left = max(button.maxX - FilesMenu.width, 8)
+            context(at: CGPoint(x: left, y: button.maxY + 6), width: FilesMenu.width) { FilesMenu(app: model) }
+        case .treeRow(let row, let point):
+            let left = min(point.x, window.width - TreeMenu.width - 8)
+            context(at: CGPoint(x: left, y: min(point.y, window.height - 40)), width: TreeMenu.width) {
+                TreeMenu(app: model, row: row)
+            }
         case .views(let button, let below):
             let left = button.maxX - ViewsMenu.width
             context(at: CGPoint(x: left, y: button.maxY + below), width: ViewsMenu.width) { ViewsMenu(app: model) }

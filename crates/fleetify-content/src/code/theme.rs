@@ -27,11 +27,30 @@ pub(super) struct Theme {
 }
 
 #[derive(Deserialize)]
-struct Rule {
+pub(super) struct Rule {
     scope: Vec<String>,
     foreground: Option<String>,
     #[serde(rename = "fontStyle")]
     font: Option<String>,
+}
+
+impl Theme {
+    pub fn new(foreground: &str, rules: Vec<Rule>) -> Self {
+        Self {
+            foreground: foreground.to_owned(),
+            rules,
+        }
+    }
+}
+
+impl Rule {
+    pub fn new(scopes: &[&str], color: Option<&str>, font: Option<&str>) -> Self {
+        Self {
+            scope: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            foreground: color.map(str::to_owned),
+            font: font.map(str::to_owned),
+        }
+    }
 }
 
 /// What a rule says for one of its scopes.

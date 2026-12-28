@@ -15,6 +15,7 @@ mod core;
 mod draft;
 mod facts;
 mod feedback;
+mod files;
 mod first_setup;
 mod fleet;
 mod github;
@@ -254,6 +255,10 @@ macro_rules! export_to_swift {
     };
 }
 
+pub use files::{
+    color_file, file_name_problem, file_stem, tree_glyph, tree_width, tree_width_limits, FileBook,
+    FileLooks, FilesFound, FilesLook, TreeWidth,
+};
 pub use side_chat::{side_chat_hint, side_chat_intro, side_chat_suggestions, SideChat};
 pub use tasks::{
     task_can_stop, task_folder, task_output_pause, task_said, task_said_nothing, task_time,
