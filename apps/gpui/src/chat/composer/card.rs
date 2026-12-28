@@ -84,7 +84,7 @@ impl Composer {
             lately,
             work,
             messages: self.seen.messages.clone(),
-            context: self.context().percent(),
+            context: self.context(cx).percent(),
             mark,
             place,
             scroll: SmoothScroll::default(),
@@ -98,7 +98,7 @@ impl Composer {
             return;
         };
         // While an answer is written, only that changes.
-        let context = self.context().percent();
+        let context = self.context(cx).percent();
         if card.context == context && Arc::ptr_eq(&card.messages, &self.seen.messages) {
             return;
         }
@@ -123,7 +123,7 @@ impl Composer {
         let agent = |id: &str| state.session(id).map(|session| session.title.clone());
         let session = state.session(&self.session);
         let about = About {
-            context: self.context().percent(),
+            context: self.context(cx).percent(),
             created_at: session.map(|session| &*session.created_at),
             now,
             names: Names {

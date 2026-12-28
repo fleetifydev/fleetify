@@ -13,7 +13,7 @@ use fleetify_viewmodel::chat::orders::{self, Order};
 use fleetify_viewmodel::chat::saved_prompts;
 use fleetify_viewmodel::chat::{Block, Draft, EnhanceError, Outgoing, Role};
 use fleetify_viewmodel::help::Help;
-use gpui::{Context, Focusable as _, Task, Window};
+use gpui::{App, Context, Focusable as _, Task, Window};
 
 use super::files::Added;
 use super::{help, prompts, Composer, Enhanced, Open, Unsent};
@@ -428,7 +428,7 @@ impl Composer {
             }
             Order::Prompts(name) => self.send_named(name.clone(), window, cx),
             _ => {
-                let context = self.context();
+                let context = self.context(cx);
                 if let Some(session) = self.choices.session() {
                     let lineup = self.state.read(cx).lineup();
                     self.chat
@@ -505,11 +505,20 @@ impl Composer {
     }
 
     /// How full the chat's context is.
-    pub fn context(&self) -> orders::Context {
-        self.seen.context.unwrap_or_else(|| orders::Context {
-            used: context_used(&self.seen.messages),
-            most: self.choices.context_window,
-        })
+    pub fn context(&self, cx: &App) -> orders::Context {
+        if let Some(told) = self.seen.context {
+            return told;
+        }
+        let most = self.choices.context_window;
+        if let Some(used) = context_used(&self.seen.messages) {
+            return orders::Context { used, most };
+        }
+        // As it was when the app was open last.
+        let held = self.state.read(cx).usage().held(self.chat.session_id());
+        orders::Context {
+            used: held.tokens,
+            most: held.most.unwrap_or(most),
+        }
     }
 
     /// Shows the message sent before, if the caret is in the first line.

@@ -50,7 +50,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_here = self.hub.is_none();
-        let percent = if is_here { self.context().percent() } else { 0 };
+        let percent = if is_here {
+            self.context(cx).percent()
+        } else {
+            0
+        };
         let is_open = self.is_run_panel_open();
         window.with_id("runs-with", |window| {
             let quick = Duration::from_millis(150);

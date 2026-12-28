@@ -155,6 +155,7 @@ struct ComposerView: View {
                 Tool(composer: composer, which: .more, title: "More actions", icon: .ellipsis) {
                     MoreMenu(app: app, composer: composer)
                 }
+                .marked(app.troubles)
                 .padding(.bottom, 2)
             }
             EndButton(composer: composer, page: page, free: (page.width - width) / 2 + 9)

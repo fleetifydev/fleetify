@@ -234,6 +234,10 @@ impl Composer {
         .detach();
         let remote = state.read(cx).remote.clone();
         cx.observe(&remote, |_, _, cx| cx.notify()).detach();
+        // The servers that need the user are in the "…".
+        let mcp = state.read(cx).mcp.clone();
+        cx.observe(&mcp, |_, _, cx| cx.notify()).detach();
+        mcp.update(cx, |mcp, cx| mcp.read_quietly(cx));
         let models = state.read(cx).voice.clone();
         cx.observe(&models, |this, _, cx| this.look_at_voice(false, cx))
             .detach();

@@ -416,19 +416,21 @@ private struct DetailCounts: View {
     }
 }
 
-private struct DetailSign: View {
+/// The icon of a row, or what stands for whom it is of.
+struct DetailSign: View {
     let icon: DetailIcon
+    var size: CGFloat = 15
 
     @Environment(\.look) private var look
 
     var body: some View {
         switch icon {
-        case .named(let name): Icon(named: name, 15)
-        case .agent(let tool): Logo(tool: tool, size: 15)
+        case .named(let name): Icon(named: name, size)
+        case .agent(let tool): Logo(tool: tool, size: size)
         case .brand(let name, let color):
-            Logo(tool: "brand/\(name)", size: 15).foregroundStyle(color.map { rgb($0) } ?? look.med)
+            Logo(tool: "brand/\(name)", size: size).foregroundStyle(color.map { rgb($0) } ?? look.med)
         case .letter(let letter, let color):
-            Line(letter, 14, .semibold).foregroundStyle(color.map { rgb($0) } ?? look.med).fixedSize()
+            Line(letter, size - 1, .semibold).foregroundStyle(color.map { rgb($0) } ?? look.med).fixedSize()
         case .spinner: Spinner(size: 13, stroke: 1.7, color: look.med).fixedSize()
         }
     }

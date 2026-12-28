@@ -292,10 +292,9 @@ These say that they aren't here yet where the user can reach them.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
 - **In the composer:** sandbox and tools, the limits a server
-  sets on modes, the model that routing picked, the account's limits, the MCP
-  issues of the presence mark (the amber dot), and the dashed line that
-  runs around the field while a draft is written better. This build has nothing
-  that writes it better.
+  sets on modes, the model that routing picked, the account's limits, and the
+  dashed line that runs around the field while a draft is written better. This
+  build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
@@ -305,8 +304,6 @@ These say that they aren't here yet where the user can reach them.
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
 - **A footnote's number** doesn't scroll to its note.
-- **How full the context is** isn't kept over a restart. It shows again with the
-  next turn.
 - **Motion:** the light that runs over a line's words while an agent is at it, and
   how a row for an agent comes in.
 
@@ -752,9 +749,6 @@ and four ways to start.
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
   head of the overview, and the commands for the look, the island and the demo.
 - **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
-- **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
-  says so.
-- **In a project's head:** what its sessions cost.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
@@ -945,7 +939,7 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there.
-- **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
+- **On the composer:** what the GPUI app leaves out on its bar.
 - **How the empty map comes in.** All of it is there at once.
 - **The blur** behind what lies over the map. It is solid instead.
 

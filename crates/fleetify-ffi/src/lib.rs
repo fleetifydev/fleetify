@@ -35,6 +35,7 @@ mod side_chat;
 mod tasks;
 mod terminal;
 mod tour;
+mod troubles;
 mod updates;
 mod waiting;
 mod workspace;
