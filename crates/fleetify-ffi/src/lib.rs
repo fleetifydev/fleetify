@@ -67,6 +67,7 @@ pub use chat::{
     },
     reads::{ChatReads, ChatStyle, ChatView},
     server::{RefusalFix, RefusalLook, ServerChip, ServerChipRow, TurnRefusal},
+    spawn::{SpawnCard, SpawnCardUpdates},
     AgentLook, Chat, ChatChange, ChatProgress, ChatState, ChatStatus, ChatUpdate, ChatUpdates,
 };
 pub use chat_export::{ExportFormat, SessionCopy};

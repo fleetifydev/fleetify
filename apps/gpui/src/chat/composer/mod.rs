@@ -22,7 +22,7 @@ mod review_dialog;
 mod run_panel;
 mod sending;
 pub(in crate::chat) mod servers;
-mod setup;
+pub(super) mod setup;
 mod starting;
 mod tray;
 

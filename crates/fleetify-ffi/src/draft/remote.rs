@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use fleetify_client::protocol::{self, EntryKind, Server, ServerPlace, ServerState, ToAttach};
+use fleetify_host::remote_servers::RemoteServers;
+use fleetify_host::server_folders::ServerFolders;
 use fleetify_viewmodel::draft::Source;
 use fleetify_viewmodel::remote::attached::Change;
 use fleetify_viewmodel::remote::folders::{above, inside, trail, Browsing, Doing};
@@ -135,6 +137,94 @@ fn home(server: &Server) -> Option<&str> {
     Some(&*probe.home).filter(|home| !home.is_empty())
 }
 
+/// What somebody looks at of the user's servers.
+pub(crate) struct Looks<'a> {
+    pub servers: &'a RemoteServers,
+    pub folders: &'a ServerFolders,
+}
+
+impl Looks<'_> {
+    /// What is looked at, and the server that it is on.
+    fn browsed(&self) -> Option<(Browsing, Server)> {
+        let now = self.folders.watch().borrow().clone()?;
+        let known = self.servers.watch();
+        let server = known.borrow().servers.get(&now.server).cloned()?;
+        Some((now, server))
+    }
+
+    fn look_into(&self, find: impl FnOnce(&Browsing, &Server) -> Option<ServerPlace>) {
+        if let Some((now, server)) = self.browsed() {
+            if let Some(at) = find(&now, &server) {
+                self.folders.open(&server.id, at);
+            }
+        }
+    }
+
+    /// Opens a part of the way to the folder that shows.
+    pub fn open_crumb(&self, nth: usize) {
+        self.look_into(|now, server| {
+            let trail = trail(now.folder.as_ref()?, home(server));
+            trail.into_iter().nth(nth).map(|crumb| crumb.at)
+        });
+    }
+
+    /// Opens the folder above the one that shows.
+    pub fn open_above(&self) {
+        self.look_into(|now, _| above(now.folder.as_ref()?));
+    }
+
+    /// Opens a folder in the one that shows.
+    pub fn open_inside(&self, name: &str) {
+        self.look_into(|now, _| Some(inside(now.folder.as_ref()?, name)));
+    }
+
+    /// Tries again what failed.
+    pub fn open_again(&self) {
+        self.look_into(|now, _| match &now.doing {
+            Doing::Failed { at, .. } => Some(at.clone()),
+            _ => None,
+        });
+    }
+
+    /// What shows. `picked_for` says what a folder on a server is picked for, and
+    /// why it can't be.
+    pub fn places(
+        &self,
+        picked_for: impl FnOnce(&Server) -> (protocol::ServerMode, Option<String>),
+    ) -> RemotePlaces {
+        if let Some((now, server)) = self.browsed() {
+            let (mode, refusal) = picked_for(&server);
+            return RemotePlaces::On {
+                folder: Box::new(RemoteFolder {
+                    listing: listing(&now, &server),
+                    mode: mode.into(),
+                    can_pick: refusal.is_none() && now.picks().is_some(),
+                    refusal,
+                    doing: match now.doing {
+                        Doing::Nothing => RemoteDoing::Nothing,
+                        Doing::Connecting => RemoteDoing::Connecting,
+                        Doing::Reading => RemoteDoing::Reading,
+                        Doing::Failed { why, .. } => RemoteDoing::Failed { why },
+                    },
+                }),
+                server: (&server).into(),
+            };
+        }
+        let known = self.servers.watch();
+        let known = known.borrow();
+        let all = known.servers.all();
+        if !all.is_empty() || known.servers.is_listed() {
+            return RemotePlaces::Servers {
+                servers: all.iter().map(Into::into).collect(),
+            };
+        }
+        match &known.error {
+            Some(why) => RemotePlaces::Failed { why: why.clone() },
+            None => RemotePlaces::Loading,
+        }
+    }
+}
+
 impl Drafting {
     /// Tells whenever something of the servers changes, or of their folders.
     pub(super) fn follow_servers(self: &Arc<Self>) {
@@ -178,19 +268,10 @@ impl Drafting {
         self.set(|draft| draft.change_attached(change));
     }
 
-    /// What is looked at, and the server that it is on.
-    fn browsed(&self) -> Option<(Browsing, Server)> {
-        let now = self.links.folders.watch().borrow().clone()?;
-        let known = self.links.servers.watch();
-        let server = known.borrow().servers.get(&now.server).cloned()?;
-        Some((now, server))
-    }
-
-    fn look_into(&self, find: impl FnOnce(&Browsing, &Server) -> Option<ServerPlace>) {
-        if let Some((now, server)) = self.browsed() {
-            if let Some(at) = find(&now, &server) {
-                self.links.folders.open(&server.id, at);
-            }
+    fn looks(&self) -> Looks<'_> {
+        Looks {
+            servers: &self.links.servers,
+            folders: &self.links.folders,
         }
     }
 
@@ -215,36 +296,7 @@ impl Drafting {
 impl SessionDraft {
     /// What the menu shows of the servers now.
     pub fn remote_places(&self) -> RemotePlaces {
-        if let Some((now, server)) = self.own.browsed() {
-            let (mode, refusal) = self.own.mode_on(&server);
-            return RemotePlaces::On {
-                folder: Box::new(RemoteFolder {
-                    listing: listing(&now, &server),
-                    mode: mode.into(),
-                    can_pick: refusal.is_none() && now.picks().is_some(),
-                    refusal,
-                    doing: match now.doing {
-                        Doing::Nothing => RemoteDoing::Nothing,
-                        Doing::Connecting => RemoteDoing::Connecting,
-                        Doing::Reading => RemoteDoing::Reading,
-                        Doing::Failed { why, .. } => RemoteDoing::Failed { why },
-                    },
-                }),
-                server: (&server).into(),
-            };
-        }
-        let known = self.own.links.servers.watch();
-        let known = known.borrow();
-        let all = known.servers.all();
-        if !all.is_empty() || known.servers.is_listed() {
-            return RemotePlaces::Servers {
-                servers: all.iter().map(Into::into).collect(),
-            };
-        }
-        match &known.error {
-            Some(why) => RemotePlaces::Failed { why: why.clone() },
-            None => RemotePlaces::Loading,
-        }
+        self.own.looks().places(|server| self.own.mode_on(server))
     }
 
     /// Shows the folders of a server, which it connects to if need be.
@@ -259,41 +311,34 @@ impl SessionDraft {
 
     /// Opens a part of the way to the folder that shows.
     pub fn open_crumb(&self, nth: usize) {
-        self.own.look_into(|now, server| {
-            let trail = trail(now.folder.as_ref()?, home(server));
-            trail.into_iter().nth(nth).map(|crumb| crumb.at)
-        });
+        self.own.looks().open_crumb(nth);
     }
 
     /// Opens the folder above the one that shows.
     pub fn open_above(&self) {
-        self.own.look_into(|now, _| above(now.folder.as_ref()?));
+        self.own.looks().open_above();
     }
 
     /// Opens a folder in the one that shows.
     pub fn open_inside(&self, name: &str) {
-        self.own
-            .look_into(|now, _| Some(inside(now.folder.as_ref()?, name)));
+        self.own.looks().open_inside(name);
     }
 
     /// Tries again what failed.
     pub fn open_again(&self) {
-        self.own.look_into(|now, _| match &now.doing {
-            Doing::Failed { at, .. } => Some(at.clone()),
-            _ => None,
-        });
+        self.own.looks().open_again();
     }
 
     /// The folder is picked for this.
     pub fn pick_server_mode(&self, mode: ServerMode) {
-        if let Some((_, server)) = self.own.browsed() {
+        if let Some((_, server)) = self.own.looks().browsed() {
             self.own.now().server_mode = Some((server.id, mode.into()));
         }
     }
 
     /// Takes the folder that shows. False when that can't be now.
     pub fn pick_server_folder(&self) -> bool {
-        let Some((now, server)) = self.own.browsed() else {
+        let Some((now, server)) = self.own.looks().browsed() else {
             return false;
         };
         let (mode, refusal) = self.own.mode_on(&server);

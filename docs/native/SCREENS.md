@@ -253,6 +253,13 @@ it, with the end of what it writes, uses or thinks right now, then what came of 
 session reports by itself. The mark of the session's agent stands beside each, and its name opens
 its own chat. `chat/given.rs` in the view models says what they show.
 
+**When Fleet can't tell where a new agent is to work, a card asks:** for one of the user's
+servers, for a folder on it, or for one on this computer. An agent that would have more
+permissions than the one that asked for it is made only once the user approves it, with all of
+its task to read. What was picked stays while the app runs, also when the chat is closed
+meanwhile. `chat/spawn.rs` in the view models knows the card, `spawn_cards.rs` in
+`fleetify-host` keeps it and makes the agent.
+
 **An image on the web loads once the user presses its button,** as today: its host learns
 then that somebody looks at it. `fleetify-desktop` fetches it, never from the user's own
 machine or network, and without saying where it is shown.
@@ -325,7 +332,7 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** the card with which Fleet asks where a new agent is to work, and math.
+- **In the transcript:** math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
@@ -345,6 +352,8 @@ These say that they aren't here yet where the user can reach them.
 - **The answers to the app's own commands** stay in the chat until the app is closed. Today
   they go with every return to the chat. The titles have the agent's name, where today's
   have its ID.
+- **The card for a new agent** has the light theme's colours in it. Today it is dark there too,
+  and hard to read. The agent is in the list at once.
 - **The result of work given to a session** has no "Reply" and no "Retry". Today's ask the backend
   for something that it doesn't have, and nothing happens. Neither is there the card on which Fleet
   says what it would do next: no session can be put in the mode for it.

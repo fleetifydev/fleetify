@@ -3,7 +3,7 @@ import SwiftUI
 
 /// `content`, beside the mark of the agent that it is about
 /// (`message/agent-avatar.tsx`).
-private struct Told<Content: View>: View {
+struct Told<Content: View>: View {
     let tool: String?
     /// The agent is at it: its mark breathes.
     var works = false

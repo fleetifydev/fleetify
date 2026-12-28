@@ -23,6 +23,8 @@ func cardFlow(_ card: ChatCard) -> Flow {
         Flow(top: 4, bottom: 14) {
             ReportCard(who: who, folder: folder, level: level, mark: mark, message: message).fadesIn()
         }
+    // The room around it goes away with it.
+    case .spawn(let message): Flow { SpawnCardView(message: message) }
     case .refusal(let refusal): Flow(top: 6, bottom: 6) { RefusalCardView(refusal: refusal) }
     case .info(let tone, let title, let message):
         tone == .error

@@ -812,7 +812,9 @@ fn systems(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let mut given = message.content.iter();
-    if let Some(card) = given.find_map(|block| given::card(block, transcript, ink, window, cx)) {
+    if let Some(card) =
+        given.find_map(|block| given::card(&message.id, block, transcript, ink, window, cx))
+    {
         return Some(fading_in(&message.id, card, ink, window, cx).into_any_element());
     }
     let mut cards = message.content.iter();
@@ -821,10 +823,14 @@ fn systems(
     {
         return Some(whole(vec![card], 0.0, ink.palette.scale));
     }
-    // The first went away once the user was signed in. What another session asks
-    // shows beside the map.
-    let is_silent =
-        |block: &Block| matches!(block, Block::CliLogin(_) | Block::DispatchPermission { .. });
+    // A sign-in goes away once it worked, and the card for a new agent once the user
+    // called it off. What another session asks shows beside the map.
+    let is_silent = |block: &Block| {
+        matches!(
+            block,
+            Block::CliLogin(_) | Block::DispatchPermission { .. } | Block::SpawnForm(_)
+        )
+    };
     if message.content.iter().any(is_silent) {
         return None;
     }

@@ -33,6 +33,7 @@ pub mod pulls;
 pub mod reading;
 pub mod saved_prompts;
 mod send;
+pub mod spawn;
 mod state;
 mod transcript;
 mod turn;
