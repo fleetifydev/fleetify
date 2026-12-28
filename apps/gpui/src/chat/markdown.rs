@@ -1,14 +1,16 @@
 //! Markdown as the chat shows it (`message/markdown-body.tsx`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use fleetify_content::diagram;
 use fleetify_content::links::{ImageSource, LinkTarget};
 use fleetify_content::markdown::{Content, Kind};
-use fleetify_tokens::typography::{size as sizes, tracking, weight};
+use fleetify_content::math::{self, Formula};
+use fleetify_tokens::typography::{body, size as sizes, tracking, weight};
 use gpui::{
-    div, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, SharedString,
-    Stateful, Window,
+    div, prelude::*, px, relative, rgb, rgba, AnyElement, App, Div, FontWeight, Hsla, Pixels,
+    SharedString, Stateful, Window,
 };
 
 use crate::assets::{serif, Icon};
@@ -18,8 +20,9 @@ use crate::state::follow_link;
 use crate::theme::hsla;
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
+use crate::ui::math::formula;
 use crate::ui::picture::{fitted, Fetched};
-use crate::ui::rich::{Frame, Look, Wrap};
+use crate::ui::rich::{lowered, rich, Frame, Look, Wrap};
 use crate::ui::scroll::Sideways;
 use crate::ui::text::label;
 
@@ -34,6 +37,7 @@ pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut Ap
         notes: content.notes(),
         source: text,
         ink,
+        beside: Cell::default(),
     };
     let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
     let flows = writer.blocks(&top, ink.width, Around::Page, window, cx);
@@ -60,6 +64,8 @@ struct Writer<'a> {
     /// The text itself, which tells its footnotes from another's.
     source: &'a SharedString,
     ink: &'a Ink,
+    /// What the marker of an item waits for: how low its first line is.
+    beside: Cell<Option<Rc<Cell<Pixels>>>>,
 }
 
 /// The text of a paragraph, with where its links go.
@@ -140,7 +146,9 @@ impl Writer<'_> {
                 rest = &rest[inline..];
                 continue;
             }
-            let block = self.block(first, width, window, cx);
+            let block = self.block(first, width, around, window, cx);
+            // Only what an item starts with is beside its marker.
+            self.beside.take();
             flows.extend(block.map(|flow| self.noted(first, flow)));
             rest = others;
         }
@@ -151,14 +159,21 @@ impl Writer<'_> {
         self.content.children(at).map(|(at, _)| at).collect()
     }
 
-    fn block(&self, at: usize, width: f32, window: &mut Window, cx: &mut App) -> Option<Flow> {
+    fn block(
+        &self,
+        at: usize,
+        width: f32,
+        around: Around,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Flow> {
         let ink = self.ink;
         let flow = match &self.content.nodes[at].kind {
             Kind::Paragraph => {
                 let body = self.paragraph(&self.inside(at), width, ink.color(), window, cx);
                 Flow::new(0.0, ink.sized(ink.measure.gap), body)
             }
-            Kind::Heading { level } => self.heading(at, *level, width),
+            Kind::Heading { level } => self.heading(at, *level, width, window, cx),
             Kind::Quote => {
                 const LINE: f32 = 2.0;
                 const IN: f32 = 16.0;
@@ -188,10 +203,7 @@ impl Writer<'_> {
                 };
                 Flow::new(ink.sized(12.0), ink.sized(12.0), body)
             }
-            Kind::Math { tex, .. } => {
-                let body = code_block("tex", tex.into(), ink, window, cx);
-                Flow::new(ink.sized(12.0), ink.sized(12.0), body)
-            }
+            Kind::Math { tex, .. } => self.math(tex, width, around, window, cx),
             Kind::Table => {
                 let body = self.table(at, width, window, cx);
                 Flow::new(ink.sized(12.0), ink.sized(12.0), body)
@@ -205,7 +217,7 @@ impl Writer<'_> {
         Some(flow)
     }
 
-    fn heading(&self, at: usize, level: u8, width: f32) -> Flow {
+    fn heading(&self, at: usize, level: u8, width: f32, window: &Window, cx: &App) -> Flow {
         let [first, second, third] = self.ink.measure.headings;
         let (size, weight, spacing, top, bottom) = match level {
             1 => (first, 700.0, tracking::MINUS_25, 8.0, 12.0),
@@ -235,7 +247,7 @@ impl Writer<'_> {
         };
         let mut inline = Inline::default();
         for at in self.inside(at) {
-            self.inline(at, &look, &mut inline);
+            self.inline(at, &look, &mut inline, window, cx);
         }
         let text = self.text(inline, false).spacing(spacing).within(px(width));
         let body = div()
@@ -272,6 +284,8 @@ impl Writer<'_> {
             let boxed = checked.map(|on| (on, self.leading_text(&mut nodes)));
             let room = width - indent;
             let mut inside = Vec::new();
+            let lower = Rc::default();
+            self.beside.set(Some(Rc::clone(&lower)));
             if let Some((on, text)) = boxed {
                 inside.push(Flow::new(0.0, 0.0, self.task(on, &text, room, window, cx)));
             }
@@ -282,8 +296,8 @@ impl Writer<'_> {
                 .relative()
                 .w_full()
                 .pl(px(indent))
-                .child(marker)
-                .child(inside.body);
+                .child(inside.body)
+                .child(div().absolute().inset_0().child(lowered(lower, marker)));
             let flow = Flow::new(inside.top, inside.bottom.max(self.ink.sized(5.0)), body);
             flows.push(self.noted(item, flow));
         }
@@ -358,14 +372,16 @@ impl Writer<'_> {
     ) -> AnyElement {
         const BESIDE: f32 = 4.0;
         let ticked = task_box(on).absolute().top(px(6.0)).left_0();
+        let lower = self.beside.take().unwrap_or_default();
+        self.beside.set(Some(Rc::clone(&lower)));
         let color = self.ink.palette.high();
         let room = width - BOX - BESIDE;
         div()
             .relative()
             .w_full()
             .pl(px(BOX + BESIDE))
-            .child(ticked)
             .child(self.paragraph(text, room, color, window, cx))
+            .child(div().absolute().inset_0().child(lowered(lower, ticked)))
             .into_any_element()
     }
 
@@ -400,9 +416,10 @@ impl Writer<'_> {
                     continue;
                 }
             }
-            self.inline(*at, &look, &mut inline);
+            self.inline(*at, &look, &mut inline, window, cx);
         }
         pieces.push(Piece::Text(inline));
+        let mut beside = self.beside.take();
         let mut body = div()
             .flex()
             .flex_col()
@@ -411,9 +428,13 @@ impl Writer<'_> {
             .text_size(px(self.ink.sized(self.ink.measure.size)))
             .line_height(relative(self.ink.measure.leading));
         for piece in pieces {
+            let beside = beside.take();
             body = match piece {
                 Piece::Text(inline) if inline.parts.is_empty() => body,
-                Piece::Text(inline) => body.child(self.text(inline, false).within(px(width))),
+                Piece::Text(inline) => {
+                    let text = self.text(inline, false).within(px(width));
+                    body.child(text.lowering(beside))
+                }
                 Piece::Image {
                     source,
                     description,
@@ -477,7 +498,7 @@ impl Writer<'_> {
         }
     }
 
-    fn inline(&self, at: usize, look: &Look, into: &mut Inline) {
+    fn inline(&self, at: usize, look: &Look, into: &mut Inline, window: &Window, cx: &App) {
         let ink = self.ink;
         let mut put = |text: &str, look: Look| into.parts.push((text.to_owned().into(), look));
         let look = match &self.content.nodes[at].kind {
@@ -485,10 +506,12 @@ impl Writer<'_> {
             Kind::Break => return put("\n", look.clone()),
             Kind::Code(text) => return put(text, self.code(look)),
             Kind::Math { tex, .. } => {
-                let look = Look {
-                    family: Some(ink.mono.clone()),
-                    scale: Some(0.86),
-                    ..look.clone()
+                let look = match formula(tex, false, window, cx) {
+                    Some(formula) => Look {
+                        math: Some(formula),
+                        ..look.clone()
+                    },
+                    None => unread(look),
                 };
                 return put(tex, look);
             }
@@ -526,8 +549,76 @@ impl Writer<'_> {
             _ => return,
         };
         for (at, _) in self.content.children(at) {
-            self.inline(at, &look, into);
+            self.inline(at, &look, into, window, cx);
         }
+    }
+
+    /// A formula in a block of its own, with the numbers of its rows at the
+    /// edge. One that is wider than the text scrolls sideways.
+    fn math(
+        &self,
+        tex: &str,
+        width: f32,
+        around: Around,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Flow {
+        let ink = self.ink;
+        // Only a list gives it the size and colour of the text.
+        let (size, leading, color) = match around {
+            Around::Item => (ink.measure.size, ink.measure.leading, ink.color()),
+            Around::Quote => (body::SIZE, body::LEADING, ink.palette.low()),
+            Around::Page => (body::SIZE, body::LEADING, ink.palette.high()),
+        };
+        let size = ink.sized(size);
+        let look = Look {
+            color: Some(color),
+            ..Look::default()
+        };
+        let Some(formula) = formula(tex, true, window, cx) else {
+            let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = ink.text(vec![(tex.into(), unread(&look))], false);
+            let text = div()
+                .text_size(px(size))
+                .line_height(relative(leading))
+                .child(text.within(px(width)));
+            return Flow::new(0.0, 0.0, text);
+        };
+        // Its lines are as high as the formula, whatever the text's are.
+        let place = || div().text_size(px(size)).line_height(px(0.0));
+        let em = size * math::SCALE;
+        let own: f32 = formula.pieces.iter().map(|piece| piece.width * em).sum();
+        let tags = formula.tags.as_ref().map(|tags| tags.width * em);
+        // As much on both sides, so that the formula stays in the middle.
+        let whole = own + 2.0 * tags.map_or(0.0, |tags| tags + em);
+        let numbers = formula.tags.clone().map(|tags| {
+            let math = Some(Rc::new(Formula {
+                pieces: vec![tags],
+                tags: None,
+                foreign: Vec::new(),
+            }));
+            let look = Look {
+                math,
+                ..look.clone()
+            };
+            let numbers = rich(vec![(SharedString::default(), look)]).wrap(Wrap::Never);
+            place().absolute().top_0().right_0().child(numbers)
+        });
+        let math = Some(formula);
+        let parts = vec![(tex.to_owned().into(), Look { math, ..look })];
+        let body = place()
+            .relative()
+            .w(px(whole.max(width)))
+            .flex()
+            .justify_center()
+            .child(ink.text(parts, false).wrap(Wrap::Never))
+            .children(numbers);
+        let body = if whole > width {
+            wide(ink, body, |area| area, window, cx).into_any_element()
+        } else {
+            body.into_any_element()
+        };
+        Flow::new(size, size, body)
     }
 
     /// Code within a line.
@@ -567,10 +658,10 @@ impl Writer<'_> {
         })
     }
 
-    fn table(&self, at: usize, width: f32, window: &mut Window, _: &mut App) -> AnyElement {
+    fn table(&self, at: usize, width: f32, window: &mut Window, cx: &mut App) -> AnyElement {
         const BESIDE: f32 = 14.0;
         let ink = self.ink;
-        let cell = |at: usize, header: bool| {
+        let cell = |at: usize, header: bool, window: &Window, cx: &App| {
             let look = Look {
                 color: Some(if header {
                     ink.palette.dim()
@@ -582,10 +673,14 @@ impl Writer<'_> {
             };
             let mut inline = Inline::default();
             for at in self.inside(at) {
-                self.inline(at, &look, &mut inline);
+                self.inline(at, &look, &mut inline, window, cx);
             }
             if header {
-                for (text, _) in &mut inline.parts {
+                let words = inline
+                    .parts
+                    .iter_mut()
+                    .filter(|(_, look)| look.math.is_none());
+                for (text, _) in words {
                     *text = text.to_uppercase().into();
                 }
             }
@@ -613,7 +708,7 @@ impl Writer<'_> {
                 let cells: Vec<_> = self
                     .content
                     .children(row)
-                    .map(|(at, _)| cell(at, header))
+                    .map(|(at, _)| cell(at, header, window, cx))
                     .collect();
                 (header, cells)
             })
@@ -717,6 +812,14 @@ impl Writer<'_> {
                     .line_height(relative(1.5)),
             )
             .into_any_element()
+    }
+}
+
+/// The look of a formula that can't be read, which shows as it is written.
+fn unread(look: &Look) -> Look {
+    Look {
+        color: Some(rgb(math::UNREAD).into()),
+        ..look.clone()
     }
 }
 

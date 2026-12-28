@@ -50,4 +50,12 @@ which carries these copyright notices:
     Copyright (c) 2017 - Present Tauri Apps Contributors
 See vendor/tauri-runtime-wry/.
 
+The native apps' math fonts (apps/gpui/assets/fonts/Math-*.ttf) are renamed
+copies of KaTeX's (https://github.com/KaTeX/KaTeX), licensed under the SIL
+Open Font License, Version 1.1, which carry these copyright notices:
+    Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)
+    Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>)
+See apps/gpui/assets/fonts/LICENSE-Math. They are drawn with RaTeX
+(https://github.com/erweixin/RaTeX), licensed under the MIT License.
+
 Third-party dependency notices ship with each release in THIRD-PARTY-NOTICES.

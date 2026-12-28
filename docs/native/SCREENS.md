@@ -60,7 +60,8 @@ on its own.
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
 | `crates/fleetify-host/src/other_devices.rs`, `apps/gpui/src/sidebar/devices.rs` | "On other devices": the sessions that are open on the account's other installs |
-| `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
+| `scripts/native/gpui-icons.mjs`, `geist-fonts.py`, `math-fonts.py` | Write `apps/gpui/assets` |
+| `crates/fleetify-content/src/math.rs`, `apps/gpui/src/ui/math.rs`, `apps/macos/Fleetify/UI/Maths.swift` | A formula's letters and lines in their places, and drawing them |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
 restart, reset and fork a session, search, sort, group and fold, drag to reorder
@@ -325,11 +326,14 @@ window's thread, and a block that is still being written keeps those that it has
 sides of an edit are coloured by the theme that is on, where today they have the dark
 theme's colours in the light one too.
 
+**Math is set as KaTeX does it,** in a line and in a block of its own, with KaTeX's fonts
+([ADR-0007](adr/0007-content-processing.md#math), which also says where it differs). What is
+copied is its TeX. A README shows math as it is written, as today.
+
 ### What it leaves out
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request

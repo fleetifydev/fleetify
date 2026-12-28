@@ -17,6 +17,12 @@ fancy-regex = "0.22"
 flate2 = "1"
 markdown = "1"
 percent-encoding = "2"
+# TeX math, set as KaTeX does (docs/native/adr/0007-content-processing.md). Young,
+# and mostly one person's work: each version is looked at before it is taken.
+ratex-font = "=0.1.16"
+ratex-layout = "=0.1.16"
+ratex-parser = "=0.1.16"
+ratex-types = "=0.1.16"
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true

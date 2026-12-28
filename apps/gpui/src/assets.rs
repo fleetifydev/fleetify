@@ -462,7 +462,7 @@ impl AssetSource for Assets {
     }
 }
 
-/// Makes the app's typeface known to GPUI.
+/// Makes the app's typeface known to GPUI, and KaTeX's for math.
 ///
 /// # Errors
 ///
@@ -473,6 +473,27 @@ pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
         include_bytes!("../assets/fonts/Geist-500.ttf").into(),
         include_bytes!("../assets/fonts/Geist-600.ttf").into(),
         include_bytes!("../assets/fonts/Geist-700.ttf").into(),
+        // What formulas are set in.
+        include_bytes!("../assets/fonts/Math-AMS.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Caligraphic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-CaligraphicBold.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Fraktur.ttf").into(),
+        include_bytes!("../assets/fonts/Math-FrakturBold.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Main.ttf").into(),
+        include_bytes!("../assets/fonts/Math-MainBold.ttf").into(),
+        include_bytes!("../assets/fonts/Math-MainBoldItalic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-MainItalic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-MathBoldItalic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-MathItalic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-SansSerif.ttf").into(),
+        include_bytes!("../assets/fonts/Math-SansSerifBold.ttf").into(),
+        include_bytes!("../assets/fonts/Math-SansSerifItalic.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Script.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Size1.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Size2.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Size3.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Size4.ttf").into(),
+        include_bytes!("../assets/fonts/Math-Typewriter.ttf").into(),
     ])
 }
 

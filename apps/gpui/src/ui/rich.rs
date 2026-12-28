@@ -1,17 +1,20 @@
 //! Text in several styles over as many lines as it needs, which can be
-//! selected and copied, and may hold links.
+//! selected and copied, and may hold links and formulas.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
 
+use fleetify_content::math::{self, Formula};
 use gpui::{
-    fill, point, px, size, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle,
-    FontWeight, GlobalElementId, GlyphId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StrikethroughStyle, Style, UnderlineStyle, Window,
+    canvas, div, fill, point, prelude::*, px, size, App, AvailableSpace, Bounds, CursorStyle,
+    Element, ElementId, FontStyle, FontWeight, GlobalElementId, GlyphId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, StrikethroughStyle, Style, UnderlineStyle, Window,
 };
 
+use crate::ui::math::paint;
 use crate::ui::selection::{Place, PlacedLine, TextKey, Texts};
 use crate::ui::text::{ends_of, high, Set, Setting, ELLIPSIS, SLACK};
 
@@ -34,6 +37,8 @@ pub struct Look {
     pub framed: Option<Frame>,
     /// Which of the text's links it is.
     pub link: Option<usize>,
+    /// What it shows in place of its text, which is the formula's TeX.
+    pub math: Option<Rc<Formula>>,
 }
 
 /// The box around a part of a line, as a browser draws one around an inline
@@ -75,6 +80,7 @@ pub struct Rich {
     selected: Option<(Texts, TextKey, Hsla)>,
     follow: Option<Follow>,
     is_underlined: bool,
+    lowers: Option<Rc<Cell<Pixels>>>,
 }
 
 thread_local! {
@@ -94,10 +100,33 @@ pub fn rich(parts: Vec<(SharedString, Look)>) -> Rich {
         selected: None,
         follow: None,
         is_underlined: true,
+        lowers: None,
     }
 }
 
+/// What stands beside the first line of a text ([`Rich::lowering`]), as far
+/// down as a formula pushes that line. It goes after the text in the page.
+pub fn lowered(by: Rc<Cell<Pixels>>, child: impl IntoElement) -> impl IntoElement {
+    let child = div().relative().size_full().child(child);
+    let mut child = child.into_any_element();
+    canvas(
+        move |bounds, window, cx| {
+            let room = bounds.size.map(AvailableSpace::Definite);
+            child.prepaint_as_root(bounds.origin + point(px(0.0), by.get()), room, window, cx);
+            child
+        },
+        |_, mut child, window, cx| child.paint(window, cx),
+    )
+    .size_full()
+}
+
 impl Rich {
+    /// Tells `by` how much lower a formula makes its first line.
+    pub fn lowering(mut self, by: Option<Rc<Cell<Pixels>>>) -> Self {
+        self.lowers = by;
+        self
+    }
+
     /// Sets the letters `ems` further apart.
     pub fn spacing(mut self, ems: f32) -> Self {
         self.spacing = ems;
@@ -155,6 +184,7 @@ impl Rich {
             all: Vec::new(),
             fonts: Vec::new(),
             text: self.parts.iter().map(|(text, _)| &**text).collect(),
+            flow: String::new(),
             width: px(0.0),
             line_height: base.line_height,
             baseline: base.baseline(&base.set("x", window)),
@@ -173,24 +203,45 @@ impl Rich {
             });
             let first = letters.all.len();
             letters.width += side;
+            if let Some(formula) = &look.math {
+                let em = setting.size * math::SCALE;
+                for (nth_piece, piece) in formula.pieces.iter().enumerate() {
+                    letters.all.push(Letter {
+                        mark: Sign::Math(nth_piece),
+                        part: nth,
+                        start: letters.width,
+                        index: offset + (piece.from as usize).min(text.len()),
+                        flow: letters.flow.len(),
+                        drop: px(0.0),
+                    });
+                    letters.width += em * piece.width;
+                    letters.flow.push(OBJECT);
+                }
+                offset += text.len();
+                continue;
+            }
             for (nth_line, line) in text.split('\n').enumerate() {
                 if nth_line > 0 {
                     letters.all.push(Letter {
-                        glyph: None,
+                        mark: Sign::End,
                         part: nth,
                         start: letters.width,
                         index: offset - 1,
+                        flow: letters.flow.len(),
                         drop: px(0.0),
                     });
+                    letters.flow.push('\n');
                 }
                 let set = setting.set(line, window);
                 letters.all.extend(set.glyphs.iter().map(|glyph| Letter {
-                    glyph: Some((glyph.font, glyph.id, glyph.emoji)),
+                    mark: Sign::Glyph(glyph.font, glyph.id, glyph.emoji),
                     part: nth,
                     start: letters.width + glyph.at.x,
                     index: offset + glyph.index,
+                    flow: letters.flow.len() + glyph.index,
                     drop: glyph.at.y - base.size * look.raised,
                 }));
+                letters.flow.push_str(line);
                 letters.width += set.width;
                 offset += line.len() + 1;
             }
@@ -238,6 +289,9 @@ pub struct Letters {
     /// What each part is drawn with.
     fonts: Vec<Font>,
     text: String,
+    /// The text as lines are broken in it: with a sign for each piece of a
+    /// formula.
+    flow: String,
     width: Pixels,
     line_height: Pixels,
     /// From the top of a line.
@@ -252,14 +306,29 @@ struct Font {
     below: Pixels,
 }
 
+/// What a browser breaks lines around as it does around a box in a line.
+const OBJECT: char = '\u{fffc}';
+
+/// What there is at a place of a text.
+#[derive(Clone, Copy)]
+enum Sign {
+    /// A letter: its font, and whether it is an emoji.
+    Glyph(gpui::FontId, GlyphId, bool),
+    /// A piece of its part's formula.
+    Math(usize),
+    /// A line's end.
+    End,
+}
+
 struct Letter {
-    /// `None` for a line's end.
-    glyph: Option<(gpui::FontId, GlyphId, bool)>,
+    mark: Sign,
     part: usize,
     /// Where it starts, on one line with all the others.
     start: Pixels,
     /// Its first byte in the text.
     index: usize,
+    /// The same in what lines are broken in.
+    flow: usize,
     /// How far it is below the baseline.
     drop: Pixels,
 }
@@ -272,14 +341,14 @@ impl Letters {
     }
 
     fn is_space(&self, nth: usize) -> bool {
-        self.text[self.all[nth].index..].starts_with([' ', '\t'])
+        self.flow[self.all[nth].flow..].starts_with([' ', '\t'])
     }
 
     /// The letters of each line when they have `width`. A line of no width
     /// holds a word.
-    fn lines(&self, wrap: Wrap, width: Pixels) -> Vec<std::ops::Range<usize>> {
+    fn lines(&self, wrap: Wrap, width: Pixels) -> Vec<Range<usize>> {
         let ends = match wrap {
-            Wrap::Words => ends_of(&self.text),
+            Wrap::Words => ends_of(&self.flow),
             _ => Vec::new(),
         };
         let mut ends = ends.into_iter().peekable();
@@ -287,14 +356,14 @@ impl Letters {
         let mut start = 0;
         let mut after_word = 0;
         for (nth, letter) in self.all.iter().enumerate() {
-            if letter.glyph.is_none() {
+            if matches!(letter.mark, Sign::End) {
                 lines.push(start..nth);
                 start = nth + 1;
                 after_word = start;
                 continue;
             }
-            while let Some(end) = ends.next_if(|end| *end <= letter.index) {
-                if end == letter.index {
+            while let Some(end) = ends.next_if(|end| *end <= letter.flow) {
+                if end == letter.flow {
                     after_word = nth;
                 }
             }
@@ -317,7 +386,7 @@ impl Letters {
     }
 
     /// Shortens a line to what fits in `room`, without the spaces it ends in.
-    fn make_room(&self, line: &mut std::ops::Range<usize>, room: Pixels) {
+    fn make_room(&self, line: &mut Range<usize>, room: Pixels) {
         let start = self.all.get(line.start).map_or(px(0.0), |l| l.start);
         while let Some(last) = line.clone().next_back() {
             if self.end_of(last) - start <= room && !self.is_space(last) {
@@ -327,9 +396,49 @@ impl Letters {
         }
     }
 
+    /// Where each of `lines` is. Every one is as high as the text says, but for
+    /// one with a formula that reaches further.
+    fn rows(&self, parts: &[(SharedString, Look)], lines: &[Range<usize>]) -> Vec<Row> {
+        let mut top = px(0.0);
+        let row = |line: &Range<usize>| {
+            let (mut above, mut below) = (self.baseline, self.line_height - self.baseline);
+            for letter in &self.all[line.clone()] {
+                let Sign::Math(nth) = letter.mark else {
+                    continue;
+                };
+                let Some(formula) = parts
+                    .get(letter.part)
+                    .and_then(|(_, look)| look.math.as_ref())
+                else {
+                    continue;
+                };
+                let (piece, em) = (
+                    &formula.pieces[nth],
+                    self.fonts[letter.part].size * math::SCALE,
+                );
+                above = above.max(em * piece.above.max(math::LINE_ABOVE));
+                below = below.max(em * piece.below.max(math::LINE_BELOW));
+            }
+            let row = Row {
+                top,
+                height: above + below,
+                baseline: above,
+            };
+            top += row.height;
+            row
+        };
+        lines.iter().map(row).collect()
+    }
+
+    /// How high `lines` are together.
+    fn height(&self, parts: &[(SharedString, Look)], lines: &[Range<usize>]) -> Pixels {
+        let last = self.rows(parts, lines).pop();
+        last.map_or(px(0.0), |row| row.top + row.height)
+    }
+
     /// How wide the widest of `lines` is, without the space it ends in.
-    fn widest(&self, lines: &[std::ops::Range<usize>]) -> Pixels {
-        let width = |line: &std::ops::Range<usize>| {
+    fn widest(&self, lines: &[Range<usize>]) -> Pixels {
+        let width = |line: &Range<usize>| {
             let start = self.all.get(line.start).map_or(px(0.0), |l| l.start);
             let last = line.clone().rev().find(|nth| !self.is_space(*nth));
             last.map_or(px(0.0), |last| self.end_of(last) - start)
@@ -342,10 +451,10 @@ impl Letters {
 /// one link.
 fn stretches<T: PartialEq + Copy>(
     letters: &Letters,
-    line: &std::ops::Range<usize>,
+    line: &Range<usize>,
     of: impl Fn(usize) -> Option<T>,
-) -> Vec<(T, std::ops::Range<usize>)> {
-    let mut found: Vec<(T, std::ops::Range<usize>)> = Vec::new();
+) -> Vec<(T, Range<usize>)> {
+    let mut found: Vec<(T, Range<usize>)> = Vec::new();
     for nth in line.clone() {
         let Some(what) = of(letters.all[nth].part) else {
             continue;
@@ -358,8 +467,18 @@ fn stretches<T: PartialEq + Copy>(
     found
 }
 
+/// Where a line is, from the top of its text.
+#[derive(Clone, Copy)]
+struct Row {
+    top: Pixels,
+    height: Pixels,
+    /// From its own top.
+    baseline: Pixels,
+}
+
 pub struct Prepared {
-    lines: Vec<std::ops::Range<usize>>,
+    lines: Vec<Range<usize>>,
+    rows: Vec<Row>,
     /// What the last line ends in when there are more.
     dots: Option<(Setting, Set)>,
     whole: Hitbox,
@@ -390,8 +509,9 @@ impl Element for Rich {
         let natural =
             (wrap == Wrap::Never).then(|| letters.widest(&letters.lines(wrap, px(0.0))).ceil());
         if let Some(width) = self.within.or(natural) {
-            let lines = letters.lines(wrap, width).len().min(self.most);
-            let lines = high(letters.line_height * lines as f32, window, cx);
+            let mut lines = letters.lines(wrap, width);
+            lines.truncate(self.most);
+            let lines = high(letters.height(&self.parts, &lines), window, cx);
             let mut style = Style {
                 flex_shrink: 0.0,
                 ..Style::default()
@@ -400,16 +520,23 @@ impl Element for Rich {
             return (window.request_layout(style, [lines], cx), letters);
         }
         let (measured, most) = (letters.clone(), self.most);
+        let rises = self.parts.iter().any(|(_, look)| look.math.is_some());
+        let parts = if rises {
+            self.parts.clone()
+        } else {
+            Vec::new()
+        };
         let layout = window.request_measured_layout(Style::default(), move |known, room, _, _| {
             let width = known.width.or(match room.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let lines = measured.lines(wrap, width.unwrap_or(measured.width));
+            let mut lines = measured.lines(wrap, width.unwrap_or(measured.width));
             let widest = measured.widest(&lines);
+            lines.truncate(most);
             size(
                 width.map_or(widest, |width| widest.min(width)),
-                measured.line_height * lines.len().min(most) as f32,
+                measured.height(&parts, &lines),
             )
         });
         (layout, letters)
@@ -435,7 +562,12 @@ impl Element for Rich {
             }
             (setting, dots)
         });
+        let rows = letters.rows(&self.parts, &lines);
+        if let (Some(by), Some(first)) = (&self.lowers, rows.first()) {
+            by.set(first.baseline - letters.baseline);
+        }
         Prepared {
+            rows,
             lines,
             dots,
             whole: window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -453,36 +585,36 @@ impl Element for Rich {
         cx: &mut App,
     ) {
         let shown = window.content_mask().bounds;
-        let line_bounds = |nth: usize| {
-            let top = bounds.origin.y + letters.line_height * nth as f32;
+        let line_bounds = |row: Row| {
             Bounds::new(
-                point(bounds.origin.x, top),
-                size(bounds.size.width, letters.line_height),
+                point(bounds.origin.x, bounds.origin.y + row.top),
+                size(bounds.size.width, row.height),
             )
         };
         if let Some((texts, key, wash)) = &self.selected {
-            texts.place(self.placed(*key, bounds, letters, &prepared.lines));
+            texts.place(self.placed(*key, bounds, letters, prepared));
             for (start, end) in texts.washed(*key) {
                 window.paint_quad(fill(Bounds::from_corners(start, end), *wash));
             }
             window.set_cursor_style(CursorStyle::IBeam, &prepared.whole);
         }
         let mut links = Vec::new();
-        for (nth, line) in prepared.lines.iter().enumerate() {
-            let place = line_bounds(nth);
+        for (line, row) in prepared.lines.iter().zip(&prepared.rows) {
+            let place = line_bounds(*row);
             if place.bottom() < shown.top() || place.top() > shown.bottom() || line.is_empty() {
                 continue;
             }
-            self.paint_line(place, letters, line, &mut links, window);
+            self.paint_line((place, row.baseline), letters, line, &mut links, window, cx);
         }
-        if let (Some((setting, dots)), Some(line)) = (&prepared.dots, prepared.lines.last()) {
-            let place = line_bounds(prepared.lines.len() - 1);
+        let last = prepared.lines.last().zip(prepared.rows.last());
+        if let (Some((setting, dots)), Some((line, row))) = (&prepared.dots, last) {
+            let place = line_bounds(*row);
             let start = letters.all.get(line.start).map_or(px(0.0), |l| l.start);
             let end = line.clone().next_back().map(|last| letters.end_of(last));
             let after = end.map_or(px(0.0), |end| end - start);
             setting.paint(
                 &dots.glyphs,
-                place.origin + point(after, letters.baseline),
+                place.origin + point(after, row.baseline),
                 window,
             );
         }
@@ -496,9 +628,9 @@ impl Rich {
         key: TextKey,
         bounds: Bounds<Pixels>,
         letters: &Letters,
-        lines: &[std::ops::Range<usize>],
+        prepared: &Prepared,
     ) -> Place {
-        let line = |(nth, line): (usize, &std::ops::Range<usize>)| {
+        let line = |(line, row): (&Range<usize>, &Row)| {
             let start = letters.all.get(line.start).map_or(px(0.0), |l| l.start);
             let left = |at: Pixels| bounds.origin.x + at - start;
             let mut stops: Vec<_> = letters.all[line.clone()]
@@ -523,8 +655,8 @@ impl Rich {
             };
             stops.push((index, end));
             PlacedLine {
-                top: bounds.origin.y + letters.line_height * nth as f32,
-                bottom: bounds.origin.y + letters.line_height * (nth + 1) as f32,
+                top: bounds.origin.y + row.top,
+                bottom: bounds.origin.y + row.top + row.height,
                 stops,
             }
         };
@@ -532,20 +664,26 @@ impl Rich {
             key,
             bounds,
             text: letters.text.clone(),
-            lines: lines.iter().enumerate().map(line).collect(),
+            lines: prepared
+                .lines
+                .iter()
+                .zip(&prepared.rows)
+                .map(line)
+                .collect(),
         }
     }
 
     fn paint_line(
         &self,
-        place: Bounds<Pixels>,
+        (place, baseline): (Bounds<Pixels>, Pixels),
         letters: &Letters,
-        line: &std::ops::Range<usize>,
+        line: &Range<usize>,
         links: &mut Vec<(usize, Bounds<Pixels>)>,
         window: &mut Window,
+        cx: &App,
     ) {
         let start = letters.all[line.start].start;
-        let baseline = place.origin.y + letters.baseline;
+        let baseline = place.origin.y + baseline;
         let left = |at: Pixels| place.origin.x + at - start;
         let look = |part: usize| &self.parts[part].1;
 
@@ -574,10 +712,19 @@ impl Rich {
 
         for nth in line.clone() {
             let letter = &letters.all[nth];
-            let Some((font, id, is_emoji)) = letter.glyph else {
-                continue;
-            };
             let font_of = &letters.fonts[letter.part];
+            let (font, id, is_emoji) = match letter.mark {
+                Sign::Glyph(font, id, is_emoji) => (font, id, is_emoji),
+                Sign::Math(nth) => {
+                    if let Some(formula) = &look(letter.part).math {
+                        let (at, em) = (left(letter.start), font_of.size * math::SCALE);
+                        let at = point(at, baseline);
+                        paint(&formula.pieces[nth], at, em, font_of.color, window, cx);
+                    }
+                    continue;
+                }
+                Sign::End => continue,
+            };
             let is_first = nth == 0 || letters.all[nth - 1].part != letter.part;
             let beside = match look(letter.part).framed {
                 Some(frame) if is_first => frame.side(),

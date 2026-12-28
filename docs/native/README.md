@@ -951,7 +951,6 @@ on Windows and everything on a Mac.
 ## Open questions
 
 - How many users are on macOS ([ADR-0001](adr/0001-ui-per-platform.md)).
-- What replaces KaTeX ([ADR-0007](adr/0007-content-processing.md)).
 - How the Linux Browser panel embeds ([ADR-0008](adr/0008-webview-strategy.md)).
 - Whether client/backend contract tests may be added later (risk 7).
 - When the legacy app takes the home's lock, which it must before a native app

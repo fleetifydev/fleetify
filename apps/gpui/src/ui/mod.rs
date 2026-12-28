@@ -19,6 +19,7 @@ pub mod icon;
 pub mod light;
 pub mod logo;
 pub mod mark;
+pub mod math;
 pub mod menu;
 pub mod motion;
 pub mod page;

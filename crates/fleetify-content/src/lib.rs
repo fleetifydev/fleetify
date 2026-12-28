@@ -1,5 +1,6 @@
 //! Agent output made ready to draw: the same tree for every native UI, with
-//! its links and images checked, and a terminal's screen. No I/O, and no UI
+//! its links and images checked, math with every letter in its place, and a
+//! terminal's screen. No I/O, and no UI
 //! framework.
 
 pub mod code;
@@ -8,6 +9,7 @@ pub mod diagram;
 pub mod directives;
 pub mod links;
 pub mod markdown;
+pub mod math;
 mod tables;
 pub mod terminal;
 
