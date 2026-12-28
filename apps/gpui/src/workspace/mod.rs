@@ -3,8 +3,10 @@
 mod agent;
 mod launch;
 mod menu;
+mod terminals;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,6 +22,7 @@ use gpui::{
 pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
+use self::terminals::Terminals;
 use crate::assets::Icon;
 use crate::state::AppState;
 use crate::theme::{cast, curve, hsla, mixed, palette, Palette};
@@ -140,9 +143,13 @@ pub fn empty(which: Icon, title: &str, text: &str, palette: Palette) -> Div {
 
 /// The workspace beside the chat of one session.
 pub struct WorkspacePanel {
+    /// Around all of it, to know whether it has the keyboard.
+    focus: FocusHandle,
     state: Entity<AppState>,
     session: String,
     agent: Option<Entity<AgentView>>,
+    /// The terminals of each session, for as long as their view is open.
+    terminals: HashMap<String, Entity<Terminals>>,
     /// Where the "+" is.
     more_at: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Entity<ViewMenu>>,
@@ -150,18 +157,53 @@ pub struct WorkspacePanel {
 
 impl WorkspacePanel {
     pub fn new(state: Entity<AppState>, session: &str, cx: &mut Context<Self>) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, _, cx| {
+            this.let_go(cx);
+            cx.notify();
+        })
+        .detach();
         Self {
+            focus: cx.focus_handle(),
             state,
             session: session.to_owned(),
             agent: None,
+            terminals: HashMap::new(),
             more_at: Rc::default(),
             menu: None,
         }
     }
 
-    pub fn is_of(&self, session: &str) -> bool {
-        self.session == session
+    /// Whether the keyboard is in it.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// Shows what is beside the chat of this session.
+    pub fn turn_to(&mut self, session: &str) {
+        if self.session != session {
+            session.clone_into(&mut self.session);
+            self.agent = None;
+        }
+    }
+
+    fn terminals(&mut self, cx: &mut Context<Self>) -> Entity<Terminals> {
+        let shown = self.terminals.get(&self.session).cloned();
+        shown.unwrap_or_else(|| {
+            let (state, session) = (self.state.clone(), self.session.clone());
+            let terminals = cx.new(|cx| Terminals::new(state, &session, cx));
+            self.terminals.insert(session, terminals.clone());
+            terminals
+        })
+    }
+
+    /// Ends the terminals that nobody can get to any more.
+    fn let_go(&mut self, cx: &App) {
+        let state = self.state.read(cx);
+        if !state.workspace.views().contains(&View::Terminal) {
+            self.terminals.clear();
+        }
+        self.terminals
+            .retain(|session, _| state.session(session).is_some());
     }
 
     fn turn_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,7 +317,7 @@ impl WorkspacePanel {
             .update(cx, |state, cx| state.change_workspace(change, cx));
     }
 
-    fn bar(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn bar(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let workspace = self.state.read(cx).workspace.clone();
         let front = workspace.front();
         let mut tabs = Vec::new();
@@ -309,6 +351,12 @@ impl WorkspacePanel {
                 .child(icon(Icon::Plus, 14.0))
                 .on_click(cx.listener(|this, _, window, cx| this.turn_menu(window, cx)));
             titled(button, "Open another view")
+        });
+        let options = (front == Some(View::Terminal)).then(|| {
+            let terminals = self.terminals(cx);
+            terminals.update(cx, |terminals, cx| {
+                terminals.options(palette, cx).into_any_element()
+            })
         });
         let is_wide = workspace.is_wide();
         let (name, which) = if is_wide {
@@ -345,6 +393,7 @@ impl WorkspacePanel {
             )
             .children(more)
             .child(div().flex_1())
+            .children(options)
             .child(wide)
             .child(hide)
     }
@@ -358,7 +407,9 @@ impl WorkspacePanel {
         let Some(view) = self.state.read(cx).workspace.front() else {
             return launch::list(&self.state, palette, window, cx).into_any_element();
         };
-        let shown = if view == View::Agent {
+        let shown = if view == View::Terminal {
+            self.terminals(cx).into_any_element()
+        } else if view == View::Agent {
             let (state, session) = (self.state.clone(), self.session.clone());
             self.agent
                 .get_or_insert_with(|| cx.new(|cx| AgentView::new(state, &session, cx)))
@@ -391,6 +442,7 @@ impl Render for WorkspacePanel {
         let body = self.body(palette, window, cx);
         div()
             .id("workspace")
+            .track_focus(&self.focus)
             .occlude()
             .flex()
             .flex_col()

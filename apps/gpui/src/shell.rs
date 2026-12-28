@@ -415,15 +415,16 @@ impl Shell {
         let takes = comes.slid * width;
         self.state
             .update(cx, |state, _| state.workspace_takes = takes);
-        let is_of = |shown: &Entity<WorkspacePanel>| shown.read(cx).is_of(&session);
-        if !self.workspace.as_ref().is_some_and(is_of) {
-            self.workspace = None;
-            if is_open {
-                let state = self.state.clone();
-                self.workspace = Some(cx.new(|cx| WorkspacePanel::new(state, &session, cx)));
-            }
+        if self.workspace.is_none() && is_open {
+            let state = self.state.clone();
+            self.workspace = Some(cx.new(|cx| WorkspacePanel::new(state, &session, cx)));
         }
         let shown = self.workspace.clone()?;
+        shown.update(cx, |shown, _| shown.turn_to(&session));
+        if !is_open && shown.read(cx).has_keyboard(window, cx) {
+            // What isn't seen doesn't take it.
+            self.focus.focus(window, cx);
+        }
         let has_edge = is_open && !is_wide;
         (takes > 0.0).then(|| Self::beside(shown.into(), comes, width, has_edge, palette, cx))
     }

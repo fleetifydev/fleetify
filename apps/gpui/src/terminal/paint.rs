@@ -12,7 +12,6 @@ use super::{Cell, TerminalView};
 use crate::assets::mono;
 use crate::theme::{hsla, palette};
 
-const SIZE: f32 = 13.0;
 /// How high a line is, of its letters.
 const LINE: f32 = 1.32;
 
@@ -24,12 +23,12 @@ fn face(cx: &App) -> Font {
 }
 
 /// How big a letter is, in whole pixels of the screen from line to line.
-fn cell(window: &Window, cx: &App) -> Cell {
+fn cell(letters: f32, window: &Window, cx: &App) -> Cell {
     let text = window.text_system();
     let face = text.resolve_font(&face(cx));
-    let (size, scale) = (px(SIZE), window.scale_factor());
+    let (size, scale) = (px(letters), window.scale_factor());
     let width = text.advance(face, size, 'W');
-    let width = width.map_or(px(SIZE * 0.6), |advance| advance.width);
+    let width = width.map_or(px(letters * 0.6), |advance| advance.width);
     // The web rounds what is above the letters' line, and what is below it.
     let high = text.ascent(face, size).round() + text.descent(face, size).abs().round();
     let high = (f32::from(high) * scale).ceil() * LINE;
@@ -61,7 +60,7 @@ pub fn letters(view: Entity<TerminalView>) -> impl IntoElement {
     let own = view.clone();
     canvas(
         move |whole, window, cx| {
-            let cell = cell(window, cx);
+            let cell = cell(view.read(cx).letters, window, cx);
             view.update(cx, |view, cx| view.fit(whole, cell, window, cx));
             window.insert_hitbox(whole, HitboxBehavior::Normal)
         },
@@ -198,7 +197,7 @@ impl TerminalView {
         };
         let line = window
             .text_system()
-            .shape_line(text, px(SIZE), &[shown], Some(width));
+            .shape_line(text, px(self.letters), &[shown], Some(width));
         let at = self.bounds(row, run.column, run.width);
         let painted = line.paint(
             at.origin,

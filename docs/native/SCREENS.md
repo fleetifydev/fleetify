@@ -2298,20 +2298,31 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
 
 - **Its place** is that of Fleet's panel, and it is as wide. "Full size" hides the sidebar
   and gives it half of the window, as today.
+- **The terminals** (`workspace/panes/terminal-view.tsx`) work where the session's agent
+  does: in its folder, or on its server. There can be several, each with a name; the menu in
+  the tabs' row opens, renames, clears, restarts and closes them and has the letters' size,
+  which is kept. A shell that ended can be started again. Each session has its own, and
+  they go on while another session or none of the workspace shows, where today they end as
+  soon as another session opens. They end with their view, with the session, and with the
+  app. In code they are `workspace/shells.rs` and `Terminal` as in
+  [a terminal](#a-terminal).
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
   where today it closes them, which ends what runs in them. A view that is open already
   comes to the front.
 
-**Left out:** all views but the agent's, which say so in their place; how many lines the
-branch changed, how many agents work and the dev server's address beside a view's name;
+**Left out:** changes, the browser, files, tasks, memories and the side chat, which say so
+in their place; how many lines the branch changed, how many agents work and the dev
+server's address beside a view's name, and finding that address in a terminal's output;
 the workspace inside an agent on Fleet's map; and in the chat's head sharing a session and
 its details.
 
 **Checked on Linux:** the GPUI app beside today's, dark: the empty list, the tabs and the
 menu. Without today's: an agent's run while it works, failed, with sample text in it, and
-"Full size". The macOS app's model without a window.
+"Full size"; and terminals: two of them, one that ends and starts again, one renamed,
+larger letters, another session and back, and one on a server that a stand-in for `ssh` is.
+The macOS app's models without a window.
 
 **Not checked:** an agent's run with a real agent, one that is a session of its own, and
 the macOS app beyond CI's pictures.

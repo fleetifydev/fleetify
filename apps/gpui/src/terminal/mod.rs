@@ -27,6 +27,8 @@ use crate::ui::motion::Hover;
 const AROUND: [f32; 4] = [12.0, 16.0, 6.0, 18.0];
 /// What is kept free beside them for the scrollbar.
 const BESIDE: f32 = 14.0;
+/// How large its letters are, unless the user has them otherwise.
+const SIZE: f32 = 13.0;
 /// The smallest that a program starts with.
 const LEAST: Size = Size {
     columns: 20,
@@ -58,6 +60,10 @@ enum Drag {
 
 pub struct TerminalView {
     purpose: Purpose,
+    /// Whoever shows it can restart it.
+    restarts: bool,
+    /// How large its letters are.
+    letters: f32,
     runtime: Handle,
     focus: FocusHandle,
     /// Once it is known how much fits.
@@ -133,6 +139,8 @@ impl TerminalView {
         ];
         Self {
             purpose,
+            restarts: false,
+            letters: SIZE,
             runtime,
             focus,
             terminal: None,
@@ -157,6 +165,53 @@ impl TerminalView {
             _blinks: None,
             _follows: None,
             _heard: heard,
+        }
+    }
+
+    /// One that can be restarted, with letters of this size.
+    pub fn restarting(mut self, letters: f32) -> Self {
+        (self.restarts, self.letters) = (true, letters);
+        self
+    }
+
+    pub fn set_letters(&mut self, letters: f32, cx: &mut Context<Self>) {
+        if self.letters != letters {
+            self.letters = letters;
+            cx.notify();
+        }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.has_ended
+    }
+
+    /// Ends the program and starts it anew, on an empty screen.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        self.terminal = None;
+        self.frame = None;
+        self.has_ended = false;
+        self.link = None;
+        self.drag = None;
+        cx.notify();
+    }
+
+    pub fn clear(&mut self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.change(|screen| screen.clear());
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.change(|screen| screen.select_all());
+        }
+    }
+
+    /// Puts all that it shows into the clipboard.
+    pub fn copy_all(&self, cx: &mut App) {
+        if let Some(terminal) = &self.terminal {
+            let text = terminal.look(|screen| screen.text());
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -194,7 +249,13 @@ impl TerminalView {
             rows: size.rows.max(LEAST.rows),
         };
         let runtime = self.runtime.clone();
-        let terminal = Terminal::open(self.purpose.clone(), size, theme.colors(ground), runtime);
+        let terminal = Terminal::open(
+            self.purpose.clone(),
+            size,
+            theme.colors(ground),
+            self.restarts,
+            runtime,
+        );
         let mut changed = terminal.watch();
         self._follows = Some(cx.spawn(async move |this, cx| {
             while changed.changed().await.is_ok() {

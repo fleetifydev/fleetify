@@ -1,11 +1,13 @@
 //! A terminal: a program's screen, and what the user does with it.
 
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use fleetify_content::terminal::{
     caret, Button, Frame, Held, Key, Place, Press, Reach, Size, Theme,
 };
 use fleetify_host::terminal::{Agent, Job, Purpose, Standing, Terminal};
+use fleetify_viewmodel::workspace::shells::{works, Shell, Shells, Works, SIZES, USUAL_SIZE};
 use tokio::sync::{watch, Mutex, Notify};
 
 use crate::Core;
@@ -183,8 +185,133 @@ impl Core {
         };
         let colors = Theme::of(is_dark).colors(ground);
         let runtime = self.link.handle().clone();
-        let terminal = Terminal::open(purpose, size.into(), colors, runtime);
-        TerminalScreen {
+        let terminal = Terminal::open(purpose, size.into(), colors, false, runtime);
+        TerminalScreen::of(terminal)
+    }
+}
+
+/// The terminals of a session, of which one shows.
+#[derive(Default, uniffi::Object)]
+pub struct SessionShells {
+    own: std::sync::Mutex<Shells>,
+}
+
+impl SessionShells {
+    fn own(&self) -> std::sync::MutexGuard<'_, Shells> {
+        // Whole between any two calls, whoever panicked with it.
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[uniffi::export]
+impl SessionShells {
+    /// With one terminal.
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn all(&self) -> Vec<Shell> {
+        self.own().all().to_vec()
+    }
+
+    /// The ID of the one that shows.
+    pub fn front(&self) -> u32 {
+        self.own().front()
+    }
+
+    /// Opens one more, in front of the others.
+    pub fn add(&self) {
+        self.own().add();
+    }
+
+    pub fn show(&self, id: u32) {
+        self.own().show(id);
+    }
+
+    /// Gives one another name, unless that is empty.
+    pub fn rename(&self, id: u32, name: &str) {
+        self.own().rename(id, name);
+    }
+
+    /// Closes one. Whether none is left.
+    pub fn close(&self, id: u32) -> bool {
+        self.own().close(id)
+    }
+}
+
+/// How large a terminal's letters can be, in points.
+#[uniffi::export]
+pub fn terminal_sizes() -> Vec<u8> {
+    SIZES.to_vec()
+}
+
+#[uniffi::export]
+impl Core {
+    /// Opens a terminal where the agent of a session works, which whoever shows
+    /// it can restart. One that isn't started yet works in `folder`, or in the
+    /// user's home without one. Nothing once the server is gone.
+    pub fn session_terminal(
+        &self,
+        session_id: &str,
+        folder: Option<String>,
+        size: TerminalSize,
+        is_dark: bool,
+        ground: u32,
+    ) -> Option<Arc<TerminalScreen>> {
+        let works = self.terminal_works(session_id);
+        let purpose = match works.unwrap_or(Works::Here(folder)) {
+            Works::Here(folder) => Purpose::Shell {
+                folder,
+                shell: None,
+            },
+            Works::On(id) => {
+                let known = self.servers.watch();
+                let known = known.borrow();
+                let server = known.servers.get(&id)?;
+                Purpose::Server {
+                    name: server.setup.name.clone(),
+                    id,
+                    job: Job::Shell,
+                }
+            }
+        };
+        let colors = Theme::of(is_dark).colors(ground);
+        let runtime = self.link.handle().clone();
+        let terminal = Terminal::open(purpose, size.into(), colors, true, runtime);
+        Some(Arc::new(TerminalScreen::of(terminal)))
+    }
+
+    /// The folder of this computer's that the terminals of a session work in.
+    pub fn terminal_folder(&self, session_id: &str) -> Option<String> {
+        match self.terminal_works(session_id)? {
+            Works::Here(folder) => folder,
+            Works::On(_) => None,
+        }
+    }
+
+    /// How large a terminal's letters are.
+    pub fn terminal_letters(&self) -> u8 {
+        self.remembered.get().terminal_size()
+    }
+
+    pub fn set_terminal_letters(&self, size: u8) {
+        let kept = (size != USUAL_SIZE).then_some(size);
+        self.remembered.update(|state| state.terminal_size = kept);
+    }
+}
+
+impl Core {
+    fn terminal_works(&self, session_id: &str) -> Option<Works> {
+        let sessions = self.view_models.sessions.sessions().snapshot().0;
+        let session = sessions.iter().find(|session| session.id == session_id)?;
+        Some(works(session))
+    }
+}
+
+impl TerminalScreen {
+    fn of(terminal: Terminal) -> Self {
+        Self {
             changes: Mutex::new(terminal.watch()),
             terminal,
             closed: Notify::new(),
@@ -278,6 +405,11 @@ impl TerminalScreen {
     /// What is selected, if anything is.
     pub fn selected(&self) -> Option<String> {
         self.terminal.look(|screen| screen.selected())
+    }
+
+    /// All its lines, without the empty ones at its end.
+    pub fn text(&self) -> String {
+        self.terminal.look(|screen| screen.text())
     }
 
     /// Clears all but the line that the cursor is on.

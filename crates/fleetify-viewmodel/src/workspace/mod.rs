@@ -3,6 +3,8 @@
 //! `workspace/panel-views.tsx`). One for all sessions, for as long as the app
 //! runs.
 
+pub mod shells;
+
 use std::sync::Arc;
 
 use crate::chat::{Subagent, SubagentStatus};
