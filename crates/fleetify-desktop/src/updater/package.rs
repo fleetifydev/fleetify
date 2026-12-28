@@ -2,7 +2,8 @@
 //! its place.
 //!
 //! The package says so itself, in the file [`MARK`] beside the program. A build
-//! that no package put there has none, and so never updates.
+//! that no package put there has none. So it never updates, and never opens the
+//! folders of the installed app by itself.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -10,8 +11,26 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context as _};
 use fleetify_core::process::command;
 
-/// Holds the kind of the package: `deb`, `rpm`, `appimage` or `nsis`.
+/// Holds the kind of the package: `deb`, `rpm`, `appimage` or `nsis`, and `app`
+/// on macOS (`scripts/native/package.mjs`).
 const MARK: &str = "package-format";
+
+/// What the package says it is, if this app came from one.
+fn mark() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    // Nothing but programs belongs beside one in a Mac app.
+    let mark = if cfg!(target_os = "macos") {
+        program.parent()?.with_file_name("Resources").join(MARK)
+    } else {
+        program.with_file_name(MARK)
+    };
+    std::fs::read_to_string(mark).ok()
+}
+
+/// Whether this app was installed, and isn't a build of one's own.
+pub fn is_installed() -> bool {
+    mark().is_some()
+}
 
 /// What the app starts as it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +94,7 @@ impl Package {
     /// `None` for one that wasn't installed.
     pub(super) fn of_this_app() -> Option<Self> {
         let program = std::env::current_exe().ok()?;
-        let kind = std::fs::read_to_string(program.with_file_name(MARK)).ok()?;
-        let kind = match kind.trim() {
+        let kind = match mark()?.trim() {
             "deb" if cfg!(target_os = "linux") => Kind::Deb,
             "rpm" if cfg!(target_os = "linux") => Kind::Rpm,
             "appimage" if cfg!(target_os = "linux") => Kind::AppImage,
@@ -121,8 +139,8 @@ impl Package {
     pub(super) fn install(&self, version: &str, file: &[u8]) -> anyhow::Result<Next> {
         ensure!(self.kind.is_of(file), "the update is no {}", self.name());
         match self.kind {
-            Kind::Deb => with_manager(&["dpkg", "-i"], "update.deb", file)?,
-            Kind::Rpm => with_manager(&["rpm", "-U"], "update.rpm", file)?,
+            Kind::Deb => with_manager(DEB_MANAGERS, "update.deb", file)?,
+            Kind::Rpm => with_manager(RPM_MANAGERS, "update.rpm", file)?,
             Kind::AppImage => replace(&self.program, file)?,
             Kind::Nsis => {
                 let next = installer(version, file)?;
@@ -162,14 +180,33 @@ fn own_folder() -> std::io::Result<tempfile::TempDir> {
     folder.tempdir()
 }
 
+/// What puts a package in, the first that is there. The last of each brings no
+/// other package that the new version needs: `dpkg` would even leave it half
+/// installed then. The others are what `scripts/release/install.sh` takes, and
+/// they change nothing if something is missing.
+const DEB_MANAGERS: &[&[&str]] = &[&["apt-get", "install", "--yes"], &["dpkg", "-i"]];
+const RPM_MANAGERS: &[&[&str]] = &[
+    &["dnf", "install", "--assumeyes"],
+    &[
+        "zypper",
+        "--non-interactive",
+        "install",
+        "--allow-unsigned-rpm",
+    ],
+    &["rpm", "-U"],
+];
+
 /// Has the system's package manager put `file` in. The system asks the user for
 /// that; Fleetify itself never takes a password.
-fn with_manager(manager: &[&str], name: &str, file: &[u8]) -> anyhow::Result<()> {
+fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result<()> {
+    let is_there = |manager: &&&[&str]| which::which(manager[0]).is_ok();
+    let manager = managers.iter().find(is_there);
+    let manager = manager.context("the system has no package manager for it")?;
     let folder = own_folder()?;
     let package = folder.path().join(name);
     std::fs::write(&package, file)?;
     let mut asks = command("pkexec");
-    let ended = asks.args(manager).arg(&package).status();
+    let ended = asks.args(*manager).arg(&package).status();
     let ended = ended.context("pkexec couldn't be started")?;
     ensure!(ended.success(), "{} ended with {ended}", manager[0]);
     Ok(())

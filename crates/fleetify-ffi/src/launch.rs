@@ -11,7 +11,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::account::{SignInEvent as Told, Standing};
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
-use fleetify_host::{environment, BootError, Host, HostOptions, Link};
+use fleetify_host::{environment, paths, BootError, Host, HostOptions, Link};
 use fleetify_viewmodel::account::{
     self, Account, ACCEPTS, PROMISE, SIGNING_IN, SIGN_IN, WHAT_IT_DOES, WORKS_WITH,
 };
@@ -45,7 +45,7 @@ pub fn prepare_process() -> Option<i32> {
 /// (docs/native/adr/0003-process-model.md). What is set stays as it is.
 #[cfg(debug_assertions)]
 fn use_development_home() {
-    if home_is_set() {
+    if std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty()) {
         return;
     }
     let home = fleetify_core::user_home().join(".fleetify-native-0");
@@ -55,10 +55,6 @@ fn use_development_home() {
             std::env::set_var(name, value);
         }
     }
-}
-
-fn home_is_set() -> bool {
-    std::env::var_os("FLEETIFY_HOME").is_some_and(|home| !home.is_empty())
 }
 
 /// What the process has of the core, whoever is signed in.
@@ -82,18 +78,13 @@ pub(crate) struct Boot {
 ///
 /// # Errors
 ///
-/// When `FLEETIFY_HOME` isn't set, or the core can't boot: another app runs on
-/// that home, or the home can't be used. [`CoreError::HandedOver`] is none: the
-/// app that runs shows itself, and this process is to end.
+/// When the app isn't installed and `FLEETIFY_HOME` isn't set, or the core can't
+/// boot: another app runs on that home, or the home can't be used.
+/// [`CoreError::HandedOver`] is none: the app that runs shows itself, and this
+/// process is to end.
 pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
     let not_booted = |reason| CoreError::NotBooted { reason };
-    // Until this app takes over from the Tauri one, it must not open the
-    // installed app's database.
-    if !home_is_set() {
-        return Err(not_booted(
-            "set FLEETIFY_HOME to a folder of its own".into(),
-        ));
-    }
+    let folders = paths::folders().map_err(|why| not_booted(why.to_owned()))?;
     let pulls = broadcast::Sender::new(PULL_EVENTS);
     let (tell, told) = mpsc::unbounded_channel();
     let events = AppEvents {
@@ -101,25 +92,22 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
         sign_ins: tell,
     };
     let mut options = HostOptions::new(parts, Arc::new(events));
-    // The settings and the log too: by default they are the installed app's.
-    let home = fleetify_core::fleetify_home();
-    let data_dir = home.join("app-data");
-    options.data_dir = Some(data_dir.clone());
-    options.log_dir = Some(home.join("logs"));
+    options.data_dir = Some(folders.data.clone());
+    options.log_dir = folders.log;
     let mut host = Host::boot(options).map_err(|error| match error {
         BootError::HandedOver => CoreError::HandedOver,
         error => not_booted(error.to_string()),
     })?;
     let starts = host.starts();
     let link = host.link().clone();
-    let remembered = UiStateStore::open(&data_dir, link.handle().clone());
+    let remembered = UiStateStore::open(&folders.data, link.handle().clone());
     Ok(Arc::new(Launch {
         host: Mutex::new(Some(host)),
         boot: Boot {
             link,
             remembered,
             pulls,
-            data_dir,
+            data_dir: folders.data,
             locale: locale.to_owned(),
         },
         told: tokio::sync::Mutex::new(told),

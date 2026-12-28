@@ -459,7 +459,9 @@ impl Launch {
             // The app draws its own.
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("com.fleetify.app".to_owned()),
+            // By this the desktop finds the menu entry, and so the icon. It is what
+            // the Tauri app has, whose entries and pins are still there.
+            app_id: Some("fleetify-app".to_owned()),
             ..WindowOptions::default()
         };
         let launch = cx.entity();

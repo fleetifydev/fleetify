@@ -111,8 +111,10 @@ background; and nothing put in before the user picks Restart to update.
 - **How the app knows its package:** each package puts a file `package-format` beside the
   program, with `deb`, `rpm`, `appimage` or `nsis` in it. Without that file there are no
   updates, so nothing that was built on one's own computer replaces itself.
-- **How an update gets in:** `pkexec` with `dpkg -i` or `rpm -U`; a new AppImage in the place
-  of the old one, in one step; or the NSIS installer, which starts after the app has ended.
+- **How an update gets in:** `pkexec` with the package manager that `install.sh` takes
+  (`apt-get`, `dnf` or `zypper`); a new AppImage in the place of the old one, in one step; or
+  the NSIS installer, which starts after the app has ended. Today's app runs `dpkg -i` or
+  `rpm -U`, which bring no package that the new version needs besides.
   Where `pkexec` doesn't work, today's app asks for the password in a window of its own and
   hands it to `sudo`. This one doesn't: Fleetify is not to see that password. The update stays
   ready then, and the install scripts still work.
@@ -124,4 +126,48 @@ release has under them is what users get. Pointing them at the native packages i
 of the release workflows, which is a later step.
 
 On macOS nothing of this runs. Sparkle does its part there, once there is a key for it.
+
+## The packages
+
+`node scripts/native/package.mjs <deb|rpm|appimage|nsis|dmg>` makes one from a release build,
+on the system it is for. The definitions are in `apps/gpui/packaging`. It signs nothing with a
+key, installs nothing and downloads nothing, and says which tool is missing.
+
+| Package | Made with |
+|---|---|
+| `.deb` | `dpkg-deb`, and `readelf` from binutils |
+| `.rpm` | `rpmbuild` |
+| AppImage | `appimagetool`, and the runtime that goes in front ([type2-runtime](https://github.com/AppImage/type2-runtime)) |
+| NSIS installer | `makensis`, NSIS 3 |
+| `.dmg` | Xcode and XcodeGen; `codesign` and `hdiutil` come with macOS |
+
+- **They take the place of the Tauri app's packages**, with the same names, the same package
+  name on Linux, and the same folder and registry keys on Windows. The menu entry keeps its
+  name, and the window its class, so what a user pinned stays.
+- **On Linux** all is in `/usr/lib/fleetify`, with a link in `/usr/bin`. The Tauri app has its
+  MCP servers in `/usr/bin`. They have to be beside the program and are nobody else's to
+  start.
+- **What a `.deb` depends on** is read from its programs: the libraries and the oldest glibc.
+  What is loaded only as the app runs, as EGL and Wayland are, is named in the script.
+- **The AppImage takes its libraries from the system** and sets no `LD_LIBRARY_PATH`, which
+  the agents would inherit. So it needs what the `.deb` depends on, where the Tauri app's
+  brings WebKitGTK along. It is smaller by about that.
+- **The Windows installer waits** until the app and its MCP servers have ended. If they don't,
+  an update gives up after half a minute and starts the version that is there.
+- **An installed app uses the system's folders**: the home, the settings and the log of the
+  Tauri app, which it takes over from. As there, `FLEETIFY_HOME` moves only the home. Any
+  other build still has to be given one, and has its settings and log in it, as before. The
+  file `package-format` tells them apart.
+- **CI** packs its debug build on each pull request that can change the app, and installs,
+  starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
+  an update in between. It also builds the `.rpm`. Nothing of it is kept.
+
+**The step from the Tauri app** is made by that app's updater, with `dpkg -i` or `rpm -U`.
+Where a library is missing that only the native app needs (`libxkbcommon-x11-0` is the likely
+one, though GNOME and KDE have it), `dpkg` would leave the app half installed, and `rpm` would
+refuse. So a Tauri release before the switch has to depend on what the native packages need.
+
+What a release still needs, which is the switch of the release workflows: building on Ubuntu
+22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures
+of the updates, and on macOS the Developer ID, notarization and Sparkle.
 
