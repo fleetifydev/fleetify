@@ -178,8 +178,9 @@ pub fn items(messages: &[Arc<Message>], reads: Reads) -> Vec<(usize, Item)> {
     items
 }
 
+/// The answer to a command can come while the agent works, and isn't its work.
 fn is_agents(message: &Message) -> bool {
-    message.role == Role::Assistant && compact_summary(message).is_none()
+    message.role == Role::Assistant && !message.is_note() && compact_summary(message).is_none()
 }
 
 /// A conversation from a terminal keeps each result in a row of the user's. It

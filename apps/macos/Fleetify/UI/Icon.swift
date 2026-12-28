@@ -38,6 +38,7 @@ enum Glyph: String {
     case cloud
     case code
     case codeXml = "code-xml"
+    case command
     case copy
     case cornerDownLeft = "corner-down-left"
     case cpu
@@ -51,6 +52,7 @@ enum Glyph: String {
     case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
     case fileImage = "file-image"
+    case filePen = "file-pen"
     case fileText = "file-text"
     case foldVertical = "arrows-to-axis-dashed-horizontal"
     case folder
@@ -75,6 +77,7 @@ enum Glyph: String {
     case layoutTemplate = "layout-template"
     case library
     case link
+    case lightbulb
     case list
     case listChecks = "list-checks"
     case loaderCircle = "loader-circle"

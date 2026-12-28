@@ -22,8 +22,8 @@ mod settings;
 mod usage;
 
 pub use agents::{
-    AgentTemplate, CatalogCheck, Effort, Features, FolderEntry, FoundFile, GitState, ListedModel,
-    ListedModels, Persona, PluginCommand, TextHit,
+    AgentItem, AgentTemplate, CatalogCheck, ClaudeFile, Effort, Features, FolderEntry, FoundFile,
+    GitState, ListedModel, ListedModels, Persona, PluginCommand, TextHit,
 };
 pub(crate) use chat::readable;
 pub use chat::{

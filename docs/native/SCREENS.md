@@ -243,6 +243,12 @@ it finds, compared with the base that the row shows; today it is always `main`.
 rules as today, and `branches/pulls.rs` in `fleetify-host` asks GitHub every ten seconds. `making.rs`
 beside it makes them.
 
+**The app answers its own commands in the chat:** `/skills`, `/hooks` and `/commands`
+list what the agent finds in its folders, `/mcp` the servers as they were found when they
+were looked at last, `/diff` shows what isn't committed and `/memory` the CLAUDE.md files.
+No agent hears of them. The view models ask the backend (`chat/orders.rs`) and say what is
+in each card (`chat/notices.rs`).
+
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
 the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
@@ -264,8 +270,7 @@ These say that they aren't here yet where the user can reach them.
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **Commands:** `/help`, the saved prompts, and the cards that list skills,
-  hooks, commands and MCP servers, a diff or memory files.
+- **Commands:** `/help` and the saved prompts.
 - **In the composer:** sandbox and tools, the limits a server
   sets on modes, the model that routing picked, the account's limits, the MCP
   issues of the presence mark (the amber dot), and the dashed line that
@@ -290,6 +295,13 @@ These say that they aren't here yet where the user can reach them.
 - **The composer's lines are 22 px high** instead of 21.7, and its text has no
   letter-spacing: GPUI's text area takes neither.
 - **Menus and the run panel** fade and shift as they open, without growing.
+- **The answers to the app's own commands** stay in the chat until the app is closed. Today
+  they go with every return to the chat. The titles have the agent's name, where today's
+  have its ID.
+- **`/diff`** also shows what is staged and the new files, as the workspace's changes do.
+  Today it says that there is nothing to diff while there are some. It works for a session on
+  a server too. `/skills`, `/hooks`, `/commands` and `/memory` say there that they can't
+  look, where today they show what is on this computer.
 - **The presence mark's card** makes room for a suggestion with two lines, where today's
   second line runs into the next one. Its days and prompts also count the chats that
   Fleet's map opened.
@@ -351,6 +363,8 @@ and calls tools on command.
 - **Both themes:** the page at rest, cards and tool rows, the command list, the
   run panel, the plus menu, the permission panel, the answers to `/usage`,
   `/context` and `/plan`.
+- **Dark only:** the lists of skills, hooks, commands and MCP servers, a diff that is wider
+  and higher than its card, two memory files, and all of them after another chat was open.
 - **Dark only:** opened tool rows, the question panel, a queued message, the file
   list, tooltips, an answer as it streams, earlier messages, a pasted image.
 - **Dictation,** in both themes, with silence for a microphone and a stand-in for the
@@ -413,7 +427,8 @@ with Core Text, and one object knows them all, in their order.
 - **A second-level heading is bold.** Today's weight, 650, isn't among the app's fonts.
 - **"Show earlier messages"** counts a folded turn as one.
 - **The page's scrollbar** shows where the page is; the wheel and the trackpad move it.
-- **A tool row's background shows whole,** as in the GPUI app.
+- **A tool row's background shows whole,** and the answers to the app's own commands differ,
+  as in the GPUI app.
 
 ### Checked
 
@@ -423,7 +438,8 @@ sessions with 52 messages were opened one after another: their messages, the mar
 in them, what their tool rows open to, the earlier messages behind the first twelve,
 opening the same session twice, and renaming from the chat's menu. Later a session was read
 in every style and view: what is folded, what its steps open to, and that the choice is
-kept.
+kept. Then the app's own commands were given in a chat: what each card says, and that all
+of them are there after another chat was open.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.

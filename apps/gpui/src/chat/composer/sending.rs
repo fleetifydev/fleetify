@@ -394,13 +394,20 @@ impl Composer {
             Order::Models => return self.open_run_panel(cx),
             Order::Help => "Help",
             Order::Prompts(_) => "The saved prompts",
-            Order::List(_) => "This list",
             _ => {
                 let context = self.context();
                 if let Some(session) = self.choices.session() {
                     let lineup = self.state.read(cx).lineup();
                     self.chat
                         .answer_order(text, order, session, lineup, context);
+                    // The answer is to be seen, like that to a message.
+                    self.transcript
+                        .update(cx, |transcript, cx| transcript.go_to_end(cx));
+                }
+                if matches!(order, Order::List("mcp")) {
+                    // The next answer says how they are by then.
+                    let mcp = self.state.read(cx).mcp.clone();
+                    mcp.update(cx, |mcp, cx| mcp.refresh(cx));
                 }
                 return;
             }

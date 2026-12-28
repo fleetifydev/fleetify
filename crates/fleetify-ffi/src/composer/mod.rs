@@ -17,6 +17,7 @@ use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches::SessionBranches;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::WhisperModels;
@@ -88,6 +89,7 @@ pub(crate) struct Links {
     /// The user's servers.
     pub remote: RemoteServers,
     pub client: Client,
+    pub mcp: McpStore,
     pub github: GitHubSetup,
     /// Where the settings are.
     pub services: Arc<dyn DesktopHost>,

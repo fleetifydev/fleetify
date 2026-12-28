@@ -10,6 +10,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_desktop::host::DesktopHost;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::mcp_servers::McpStore;
 use fleetify_host::remote_servers::RemoteServers;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_host::ui_state::UiStateStore;
@@ -66,6 +67,7 @@ pub struct Chat {
     remembered: UiStateStore,
     whisper: WhisperModels,
     github: GitHubSetup,
+    mcp: McpStore,
     services: Arc<dyn DesktopHost>,
     runtime: Handle,
     /// Keeps up with an agent whose run it is.
@@ -136,6 +138,7 @@ impl Chat {
             remembered: core.remembered.clone(),
             whisper: core.whisper.clone(),
             github: core.github.clone(),
+            mcp: core.mcp.clone(),
             services: core.link.services(),
             runtime: core.link.handle().clone(),
             _run: None,
@@ -220,6 +223,7 @@ impl Chat {
             remembered: self.remembered.clone(),
             whisper: self.whisper.clone(),
             github: self.github.clone(),
+            mcp: self.mcp.clone(),
             services: self.services.clone(),
             runtime: self.runtime.clone(),
         }))

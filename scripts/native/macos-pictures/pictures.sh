@@ -505,7 +505,28 @@ hand key escape
 hand click 922 673
 picture pull-review 4
 hand key escape
-rm -rf "$remote" /tmp/.git /tmp/gh-signed-in
+# What the app answers to its own commands.
+order() {
+  hand click 600 633
+  hand type "$1 "
+  hand key 36
+}
+echo "Rye bread, on Fridays." >> /tmp/SHOP.md
+order /diff
+picture order-diff 3
+mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
+printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
+  > /tmp/.claude/skills/changelog/SKILL.md
+printf -- '---\nname: flaky-tests\ndescription: Finds the tests that fail only now and then.\n---\n' \
+  > /tmp/.claude/skills/flaky-tests/SKILL.md
+printf '# The shop\n\n- Prices are in whole pounds.\n- Ask before a new supplier.\n' > /tmp/CLAUDE.md
+order /skills
+picture order-skills 3
+order /memory
+picture order-memory 3
+order /mcp
+picture order-mcp 3
+rm -rf "$remote" /tmp/.git /tmp/gh-signed-in /tmp/.claude /tmp/CLAUDE.md
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)
 cat > "$site/index.html" <<'HTML'
