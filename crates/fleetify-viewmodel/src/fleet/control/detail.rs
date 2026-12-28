@@ -19,6 +19,7 @@ use crate::chat::orders::Context;
 use crate::chat::LiveTone;
 use crate::clock;
 use crate::fleet::map::CameraMode;
+use crate::fleet::turn::FleetMode;
 use crate::usage::{
     percent, plan_name, provider_name, resets, window_name, Account, Plan, Run, Setup,
 };
@@ -154,7 +155,8 @@ impl<'a> Fleet<'a> {
         let sessions = self.sessions();
         let plans = self.usage.plans(sessions.iter().copied(), self.now);
         let paid = self.usage.paid(sessions);
-        let mut blocks = vec![head(Sign::Fleet, "Fleet", None)];
+        let mode = chip(self.mode.name(), Tone::Plain);
+        let mut blocks = vec![head(Sign::Fleet, "Fleet", mode)];
         blocks.extend(lead.map(Block::text));
         blocks.push(Block::Stats(vec![
             Stat::new(
@@ -536,9 +538,27 @@ impl<'a> Fleet<'a> {
             blocks
         };
         match setting {
+            Setting::Mode => {
+                let modes = FleetMode::ALL.into_iter().map(|mode| Choice {
+                    label: mode.name(),
+                    hint: Some(mode.about()),
+                    is_on: mode == self.mode,
+                });
+                explained(
+                    "Fleet mode",
+                    "How much Fleet does on its own when you send: nothing, rewriting your \
+                     message, a decision card after each reply, or carrying on by itself within \
+                     its cap.",
+                    modes.collect(),
+                )
+            }
             Setting::Camera => {
                 let is_still = self.camera == CameraMode::Still;
-                let choice = |label, is_on| Choice { label, is_on };
+                let choice = |label, is_on| Choice {
+                    label,
+                    hint: None,
+                    is_on,
+                };
                 explained(
                     "Camera",
                     "Following, the map moves to a question or a permission request as it comes \
@@ -565,6 +585,7 @@ impl<'a> Fleet<'a> {
                     .into_iter()
                     .map(|level| Choice {
                         label: effort_label(level),
+                        hint: None,
                         is_on: level == self.effort(),
                     })
                     .collect(),

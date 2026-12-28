@@ -27,6 +27,7 @@ use fleetify_viewmodel::fleet::control::desk::{Back, Desk, Foot, HINT, RULES_HIN
 use fleetify_viewmodel::fleet::control::find::{camera_says, Order, SessionOrder};
 use fleetify_viewmodel::fleet::control::{About, Agent, Deed, Fleet, Pull, Rules, Section};
 use fleetify_viewmodel::fleet::map::CameraMode;
+use fleetify_viewmodel::fleet::turn::FleetMode;
 use fleetify_viewmodel::sessions::CommandError;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -107,6 +108,10 @@ pub enum FleetDeskErrand {
     CarryOut {
         id: String,
         deed: FleetDeed,
+    },
+    /// Fleet does so much on its own from now on, which the composer says too.
+    TellMode {
+        mode: FleetMode,
     },
     /// Copies the name of a branch.
     CopyBranch {
@@ -511,6 +516,7 @@ impl FleetControl {
             servers: known.servers.all(),
             keys: keys.as_ref(),
             camera: stage.map.camera_mode(),
+            mode: self.remembered.get().fleet_mode,
             effort: default.effort.as_deref(),
             model: model.map(|(agent, model)| (agent.as_str(), model.as_str())),
             rules: match rules {
@@ -621,6 +627,10 @@ impl FleetControl {
             Deed::Run(order) => return self.run(state, order),
             Deed::CheckSignIn => self.chats.read_accounts(),
             Deed::SaveRules => self.save_written(state),
+            Deed::Mode(mode) => {
+                self.remembered.update(|kept| kept.fleet_mode = mode);
+                return Some(FleetDeskErrand::TellMode { mode });
+            }
             Deed::Effort(effort) => {
                 state.default.effort = Some(effort.to_owned());
                 // It only fails once the app ends.

@@ -216,6 +216,7 @@ struct DeskBlocks: View {
                         .frame(width: 7, height: 7)
                     Words(choice.label, 12.5)
                     Spacer(minLength: 0)
+                    if let hint = choice.hint { Words(hint, 11).foregroundStyle(look.ghost) }
                 }
                 .foregroundStyle(choice.isOn ? look.high : look.dim)
                 .padding(.horizontal, 8)

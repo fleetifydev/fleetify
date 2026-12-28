@@ -111,10 +111,10 @@ pub fn sign(sign: &Sign, place: Place, palette: Palette, cx: &App) -> AnyElement
             Errand::Fit => Icon::Maximize,
         },
         Sign::Setting(setting) => match setting {
+            Setting::Mode | Setting::Model => Icon::Sparkles,
             Setting::Camera => Icon::Crosshair,
             Setting::Rules => Icon::FileText,
             Setting::Effort => Icon::Gauge,
-            Setting::Model => Icon::Sparkles,
         },
         Sign::Settings => Icon::Settings2,
         Sign::Project => Icon::FolderGit,

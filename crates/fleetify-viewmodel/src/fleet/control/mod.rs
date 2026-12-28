@@ -25,6 +25,7 @@ use super::feed::Trail;
 use super::layout::{NodeState, TreeSession};
 use super::map::CameraMode;
 use super::text::model_name;
+use super::turn::FleetMode;
 use crate::agents::models::effort_label;
 use crate::agents::Agent as Catalogued;
 use crate::chat::orders::Context;
@@ -109,6 +110,8 @@ pub struct Fleet<'a> {
     /// How each provider answers with its key. `None` until they are asked.
     pub keys: Option<&'a BTreeMap<String, KeyCheck>>,
     pub camera: CameraMode,
+    /// How much Fleet does with a message on its own.
+    pub mode: FleetMode,
     /// What a new session starts with: its effort, and its provider and model.
     pub effort: Option<&'a str>,
     pub model: Option<(&'a str, &'a str)>,
@@ -276,6 +279,7 @@ pub enum Errand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Setting {
+    Mode,
     Camera,
     Rules,
     Effort,
@@ -437,6 +441,7 @@ pub enum Deed {
     CheckSignIn,
     OpenAccounts,
     OpenProviders,
+    Mode(FleetMode),
     Follow(bool),
     SaveRules,
     Effort(&'static str),
@@ -481,6 +486,7 @@ impl Deed {
             | Self::Archive(_)
             | Self::Since(_)
             | Self::CheckSignIn
+            | Self::Mode(_)
             | Self::Follow(_)
             | Self::SaveRules
             | Self::Effort(_)
@@ -753,6 +759,8 @@ pub struct Mini {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub label: &'static str,
+    /// What it means, in a few words.
+    pub hint: Option<&'static str>,
     pub is_on: bool,
 }
 
@@ -1394,11 +1402,20 @@ impl<'a> Fleet<'a> {
             let is_on = level == self.effort();
             Act::new(effort_label(level), Deed::Effort(level)).primary_if(is_on)
         });
+        let modes = FleetMode::ALL
+            .into_iter()
+            .map(|mode| Act::new(mode.name(), Deed::Mode(mode)).primary_if(mode == self.mode));
         let open = Act::new("Open Providers settings", Deed::OpenProviders);
         vec![
             group(
                 "Fleet",
                 vec![
+                    row(
+                        Setting::Mode,
+                        "Fleet mode",
+                        format!("{} · {}", self.mode.name(), self.mode.about()),
+                        modes.collect(),
+                    ),
                     row(
                         Setting::Camera,
                         "Camera",
