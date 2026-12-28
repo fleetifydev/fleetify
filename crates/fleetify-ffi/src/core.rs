@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::agent_setup::{resume_chats, AgentSetup};
 use fleetify_host::backend_ready::{BackendStart, StartFailure};
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::library::LibraryStore;
@@ -91,7 +91,10 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         runtime.clone(),
     );
     let runs = routines.start(link.started());
+    let agent_setup = AgentSetup::new(client.clone(), services.clone(), runtime.clone());
     let followers = [
+        // A message that waited for a sign-in goes out again.
+        runtime.spawn(resume_chats(agent_setup.sign_ins(), chats.clone())),
         runtime.spawn(remember_list(sessions.clone(), remembered.clone())),
         runtime.spawn(remember_usage(chats.clone(), remembered.clone())),
         runtime.spawn(follow_github(github.clone(), plugins.clone(), mcp.clone())),
@@ -111,7 +114,7 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         mcp,
         other_devices: OtherDevices::new(link.handle()),
         library: LibraryStore::new(client.clone(), runtime.clone()),
-        agent_setup: AgentSetup::new(client.clone(), services.clone(), runtime.clone()),
+        agent_setup,
         routing: RouterServices::new(client, services, runtime.clone()),
         whisper: WhisperModels::new(runtime),
         pulls: boot.pulls.clone(),

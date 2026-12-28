@@ -139,6 +139,8 @@ struct CommandSignIn: View {
     let isChecking: Bool
     /// It was looked at, and the user isn't signed in yet.
     var isStillOut = false
+    /// The button that has it looked at.
+    var again = "I’ve signed in — check again"
     let check: @MainActor () -> Void
 
     @Environment(\.look) private var look
@@ -152,9 +154,7 @@ struct CommandSignIn: View {
                 CodeChip(text: command, size: 12, above: 3)
                 CopyWords(text: command)
             }
-            CardButton.slim(
-                "I’ve signed in — check again", look, icon: .rotate, isBusy: isChecking, gap: 6, action: check
-            )
+            CardButton.slim(again, look, icon: .rotate, isBusy: isChecking, gap: 6, action: check)
             .disabled(isChecking)
             if isStillOut, !isChecking {
                 Paragraph("\(name) still isn’t signed in. Finish in the terminal, then check again.", 11.5)

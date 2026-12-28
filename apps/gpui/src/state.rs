@@ -9,7 +9,7 @@ use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
 use fleetify_content::links::{link_target, LinkTarget};
 use fleetify_desktop::host::DesktopHost;
-use fleetify_host::agent_setup::AgentSetup;
+use fleetify_host::agent_setup::{resume_chats, AgentSetup};
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::browser::Browser;
 use fleetify_host::github::GitHubSetup;
@@ -200,7 +200,7 @@ pub struct AppState {
     accounts_read: Option<Instant>,
     /// The servers attached to each session whose chat was opened.
     servers: HashMap<String, Arc<[Attachment]>>,
-    _tasks: [Task<()>; 7],
+    _tasks: [Task<()>; 8],
     _prepared: watch::Receiver<bool>,
     /// The sessions that are being deleted, which can take git a while.
     pub deleting: HashSet<String>,
@@ -248,6 +248,8 @@ impl AppState {
                 this.plugins.update(cx, PluginStore::set_up_github);
                 this.mcp.update(cx, McpStore::probe_github);
             }),
+            // A message that waited for a sign-in goes out again.
+            cx.background_spawn(resume_chats(setup.sign_ins(), chats.clone())),
             follow(vm.list().clone(), |this| &mut this.list, cx),
             follow(vm.sessions().clone(), |this| &mut this.sessions, cx),
             follow(agents.lineup().clone(), |this| &mut this.lineup, cx),

@@ -51,6 +51,10 @@ pub use changes::{
     ChangesBook, ChangesFound, ChangesLook, SearchedPart,
 };
 pub use chat::{
+    agent_sign_in::{
+        gemini_keys_page, sign_in_done, sign_in_times, SignInCard, SignInCardUpdates, SignInLook,
+        SignInTimes,
+    },
     cards::{ChatArtifact, ChatCard, UsageRow, UsageSection, WebPage},
     details::{FileName, StepDetail},
     markdown::{

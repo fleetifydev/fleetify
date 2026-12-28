@@ -53,7 +53,7 @@ pub fn message(
             Some(summary) => compacted(message, summary, ink, window, cx),
             None => agents(message, transcript, ink, window, cx),
         }),
-        Role::System => Some(systems(message, ink, window, cx)),
+        Role::System => systems(message, ink, window, cx),
     }
 }
 
@@ -803,17 +803,23 @@ fn compacted(
 }
 
 /// What the app says in a chat.
-fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
+fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let mut cards = message.content.iter();
     if let Some(card) =
         cards.find_map(|block| super::cards::card(&message.id, block, ink, window, cx))
     {
-        return whole(vec![card], 0.0, ink.palette.scale);
+        return Some(whole(vec![card], 0.0, ink.palette.scale));
+    }
+    // It went away once the user was signed in.
+    let is_login = |block: &Block| matches!(block, Block::CliLogin(_));
+    if message.content.iter().any(is_login) {
+        return None;
     }
     let text = message.first_text();
     if let Some(why) = text.strip_prefix("Task failed:") {
         let card = error(why.trim_start(), "ERROR", ink);
-        return fading_in(&message.id, card, ink, window, cx).into_any_element();
+        let card = fading_in(&message.id, card, ink, window, cx);
+        return Some(card.into_any_element());
     }
     let shown = if text.starts_with("Task complete:") {
         Icon::CircleCheck
@@ -842,7 +848,7 @@ fn systems(message: &Message, ink: &Ink, window: &mut Window, cx: &mut App) -> A
                 .line_height(relative(1.5))
                 .child(ink.plain(collapsed(text), dim).within(px(width))),
         );
-    fading_in(&message.id, line, ink, window, cx).into_any_element()
+    Some(fading_in(&message.id, line, ink, window, cx).into_any_element())
 }
 
 /// Text as HTML shows it: spaces and line ends in a row are one space.

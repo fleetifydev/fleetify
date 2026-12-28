@@ -318,6 +318,8 @@ pub struct CommandSignIn {
     check: Option<Check>,
     checking: Option<Task<()>>,
     is_still_out: bool,
+    /// The button that has it look.
+    again: &'static str,
 }
 
 type Check = Box<dyn Fn() -> JoinHandle<bool>>;
@@ -333,6 +335,21 @@ impl CommandSignIn {
             check: None,
             checking: None,
             is_still_out: false,
+            again: "I’ve signed in — check again",
+        }
+    }
+
+    /// Has another button that has it look.
+    pub fn with_button(mut self, says: &'static str) -> Self {
+        self.again = says;
+        self
+    }
+
+    /// Shows `command` from now on: the scan finds where the agent is.
+    pub fn offer(&mut self, command: String, cx: &mut Context<Self>) {
+        if self.command != command {
+            self.command = command;
+            cx.notify();
         }
     }
 
@@ -406,7 +423,7 @@ impl Render for CommandSignIn {
         } else {
             icon(Icon::RotateCw, 11.0).into_any_element()
         };
-        let again = "I’ve signed in — check again";
+        let again = self.again;
         let check = slim(again, palette, !is_checking, window, cx)
             .gap(px(6.0))
             .child(mark)

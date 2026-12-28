@@ -6,6 +6,7 @@ use fleetify_viewmodel::chat::notices::{ListCard, MemoryText, Notice, Tone};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
 use fleetify_viewmodel::chat::{Block, Page, PageKind};
 
+use super::agent_sign_in::SignInCard;
 use super::server::TurnRefusal;
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -31,9 +32,9 @@ pub enum ChatCard {
     SignedIn {
         provider: String,
     },
-    /// An agent that isn't signed in. The settings sign it in.
+    /// An agent that isn't signed in.
     AgentSignIn {
-        provider: String,
+        card: SignInCard,
     },
     /// A turn on a server that didn't start.
     Refusal {
@@ -183,8 +184,8 @@ impl ChatCard {
                     }
                 }
             }
-            Block::CliLogin(login) if !login.signed_in => Self::AgentSignIn {
-                provider: login.provider.clone(),
+            Block::CliLogin(login) => Self::AgentSignIn {
+                card: SignInCard::of(login, message),
             },
             Block::RemoteRefusal(card) => Self::Refusal {
                 refusal: TurnRefusal::of(card, message),

@@ -9,7 +9,7 @@ use fleetify_client::protocol::Artifact;
 use fleetify_tokens::motion::easing;
 use fleetify_tokens::typography::{size as sizes, weight};
 use fleetify_viewmodel::chat::reading::{host_of, size_of};
-use fleetify_viewmodel::chat::{Block, CliLogin, Page, PageKind};
+use fleetify_viewmodel::chat::{Block, Page, PageKind};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, AnyElement, App, ClipboardItem, Div, Entity,
     FontWeight, Hsla, SharedString, Stateful, Subscription, Window,
@@ -18,6 +18,7 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_base::motion::transition;
 
 use crate::assets::Icon;
+use crate::chat::agent_login::AgentLogin;
 use crate::chat::ink::{stacked, whole, Flow, Ink, GLIDE};
 use crate::chat::markdown::markdown;
 use crate::chat::notices::notice;
@@ -68,7 +69,15 @@ pub fn card(
                 sign_in(&asked, ink, window, cx)
             })
         }
-        Block::CliLogin(login) => cli_login(login, ink),
+        Block::CliLogin(login) => {
+            let shown = ink.kept.login(message, || {
+                let state = ink.state.clone();
+                cx.new(|cx| AgentLogin::new(state, login.clone(), message, window, cx))
+            });
+            let part = shown.update(cx, |shown, cx| shown.show(login, window, cx))?;
+            let around = AgentLogin::around(part);
+            Some(Flow::new(around, around, shown))
+        }
         Block::ResourceCard { card_kind, data } => notice(card_kind, data, ink, window, cx),
         Block::RemoteRefusal(card) => {
             let shown =
@@ -750,44 +759,4 @@ fn code_field(url: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyEle
                 }),
         )
         .into_any_element()
-}
-
-/// An agent that isn't signed in. The settings sign it in.
-fn cli_login(login: &CliLogin, ink: &Ink) -> Option<Flow> {
-    if login.signed_in {
-        return None;
-    }
-    let title = format!("Sign in to {}", login.provider);
-    let how = "You can sign in from Settings → Providers.";
-    Some(plain_card(&title, Some(how), ink))
-}
-
-fn plain_card(title: &str, below: Option<&'static str>, ink: &Ink) -> Flow {
-    let palette = ink.palette;
-    let card = div()
-        .flex()
-        .flex_col()
-        .gap(px(9.0))
-        .max_w(px(520.0))
-        .px(px(13.0))
-        .py(px(11.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(ink.line())
-        .bg(palette.srf())
-        .child(
-            div()
-                .text_size(px(sizes::S13))
-                .font_weight(SEMIBOLD)
-                .text_color(palette.high())
-                .child(paragraph(title.to_owned())),
-        )
-        .children(below.map(|below| {
-            div()
-                .text_size(px(sizes::S11_5))
-                .line_height(relative(1.5))
-                .text_color(palette.dim())
-                .child(paragraph(below))
-        }));
-    Flow::new(6.0, 6.0, card)
 }

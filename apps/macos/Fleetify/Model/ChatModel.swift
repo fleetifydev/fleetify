@@ -48,6 +48,9 @@ final class ChatModel {
     /// Counts what the core told, for what can't see by itself that it changed.
     private(set) var changes = 0
     @ObservationIgnored private var pictures: [String: NSImage?] = [:]
+    /// The cards that sign an agent in, by the message of each. What is typed there
+    /// stays while it is scrolled out of sight.
+    @ObservationIgnored private var signIns: [String: AgentSignInModel] = [:]
     /// The pictures of the web that the user had loaded, by their addresses.
     private(set) var fetched: [String: FetchedPicture] = [:]
     @ObservationIgnored private lazy var frames = Frames { [weak self] in self?.type($0) ?? false }
@@ -241,6 +244,14 @@ final class ChatModel {
         let picture = address().flatMap { readPicture(in: $0) }
         pictures[key] = .some(picture)
         return picture
+    }
+
+    /// What the card that signs an agent in works with.
+    func signIn(_ card: SignInCard, core: Core) -> AgentSignInModel {
+        if let known = signIns[card.message] { return known }
+        let model = AgentSignInModel(core: core, card: card)
+        signIns[card.message] = model
+        return model
     }
 
     /// Loads the picture at `address` on the web, once.

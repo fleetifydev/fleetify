@@ -240,6 +240,14 @@ branch, and does what was picked. Git itself refuses what would lose work.
 Shift+Tab. The panel says why the others are off. `remote/run.rs` in the view models knows
 what a server allows; the backend decides it again.
 
+**An agent that isn't signed in gets a card that signs it in,** where its turn stopped. Its
+own login starts by itself, once for each card, and the card shows what that asks of the user: the
+page in the browser, a code to confirm there, or a field for one. Agents that take a key get a
+field for it, and those that sign in only in their own window the command to run. Once the user is
+signed in, here or anywhere else in the app, every message that waited goes out again and the card
+folds away. `chat/agent_sign_in.rs` in the view models says what the card shows, and
+`agent_setup.rs` in `fleetify-host` runs the login. Neither writes an address or a code to the log.
+
 **An image on the web loads once the user presses its button,** as today: its host learns
 then that somebody looks at it. `fleetify-desktop` fetches it, never from the user's own
 machine or network, and without saying where it is shown.
@@ -312,8 +320,7 @@ theme's colours in the light one too.
 
 These say that they aren't here yet where the user can reach them.
 
-- **In the transcript:** the cards of Fleet's own chat, the full cards for a
-  sign-in, and math.
+- **In the transcript:** the cards of Fleet's own chat, and math.
 - **In the composer:** the dashed line that runs around the field while a draft is written better. This
   build has nothing that writes it better.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request

@@ -1,5 +1,6 @@
 //! A session's chat (`chat/chat-view.tsx`).
 
+mod agent_login;
 mod cards;
 mod code;
 mod composer;

@@ -1,6 +1,6 @@
 //! The agents that run as programs: whether they are there, and signed in.
 
-use fleetify_client::protocol::{LoginKind, ScannedAgent};
+use fleetify_client::protocol::{KeyProvider, LoginKind, ScannedAgent};
 use fleetify_desktop::installers;
 use fleetify_host::agent_setup::SignIns;
 use fleetify_host::provider_changes::{self, SDK};
@@ -105,6 +105,15 @@ pub struct FoundPython {
     pub version: String,
 }
 
+impl From<&KeyProvider> for AgentKeyProvider {
+    fn from(provider: &KeyProvider) -> Self {
+        Self {
+            id: provider.id.clone(),
+            label: provider.label.clone(),
+        }
+    }
+}
+
 impl From<LoginKind> for AgentLogin {
     fn from(kind: LoginKind) -> Self {
         match kind {
@@ -153,11 +162,7 @@ impl AgentTile {
         its.sort_by(|a, b| a.account.cmp(&b.account));
         let providers = found.map(|found| {
             let providers = found.key_providers.iter();
-            let provider = providers.map(|provider| AgentKeyProvider {
-                id: provider.id.clone(),
-                label: provider.label.clone(),
-            });
-            provider.collect()
+            providers.map(AgentKeyProvider::from).collect()
         });
         Self {
             name: agent.spec.display_name.clone(),
