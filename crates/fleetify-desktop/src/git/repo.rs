@@ -567,7 +567,8 @@ pub async fn ensure_repo(folder: &Path, name: Option<&str>, email: Option<&str>)
         email.map(str::trim),
         Some(e) if e.eq_ignore_ascii_case(NOAUTH_STUB_EMAIL)
     );
-    if !is_noauth_stub {
+    // Nor where the init failed: git would write it to the repo around the folder.
+    if !is_noauth_stub && fleetify_backend::services::worktree::has_own_git(&path) {
         if !had_name {
             if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
                 let _ = git(&["config", "user.name", n], folder).await;
