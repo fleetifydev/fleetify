@@ -16,7 +16,7 @@ use gpui::{
 
 use super::branches::coming;
 use super::menus::{rising_over, Menu};
-use super::{noted, Composer, Open};
+use super::{noted, pull_dialog, Composer, Open};
 use crate::assets::{mono, Icon};
 use crate::state::open_page;
 use crate::theme::{hsla, Palette};
@@ -55,7 +55,10 @@ impl Composer {
             Some(Open::Menu(menu)) => menu,
             _ => return false,
         };
-        matches!(open, Menu::Pulls | Menu::Checks | Menu::Merging(_))
+        matches!(
+            open,
+            Menu::Pulls | Menu::Checks | Menu::Merging(_) | Menu::Making | Menu::MoreMaking
+        )
     }
 
     /// Closes what is open of one that is gone, or can't be merged any more.
@@ -63,18 +66,28 @@ impl Composer {
         let Some(Open::Menu(open)) = &self.open else {
             return;
         };
-        let look = || Look::of(&self.branches.strip, self.is_running());
+        let look = || self.look();
         let is_there = match open {
             Menu::Pulls => look().chip.is_some(),
             Menu::Checks => look()
                 .cluster
                 .is_some_and(|cluster| cluster.tally.is_some()),
             Menu::Merging(number) => self.can_merge(*number),
+            Menu::Making | Menu::MoreMaking => {
+                look().making.is_some_and(|making| making.button.can_press)
+            }
             _ => return,
         };
         if !is_there {
             self.open = None;
         }
+    }
+
+    fn look(&self) -> Look {
+        let session = self.choices.session();
+        let look =
+            session.map(|session| Look::of(&self.branches.strip, session, self.is_running()));
+        look.unwrap_or_default()
     }
 
     fn is_menu_open(&self, which: Menu) -> bool {
@@ -339,7 +352,7 @@ impl Composer {
     }
 
     fn can_merge(&self, number: u64) -> bool {
-        let look = Look::of(&self.branches.strip, self.is_running());
+        let look = self.look();
         let cluster = look.cluster.filter(|cluster| cluster.number == number);
         cluster.is_some_and(|cluster| cluster.button.can_press)
     }
@@ -372,6 +385,34 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let asking = Asking::of(&self.branches.strip, number)?;
+        let resolves = asking.agrees != "Merge";
+        let question = Question {
+            title: asking.title,
+            name: Some(asking.name),
+            branches: format!("{} → {}", asking.head, asking.base),
+            says: asking.says,
+            agrees: asking.agrees,
+            color: purple(palette, false),
+            ink: gpui::rgb(palette.pick(0x0b_0b_0b, 0xff_ff_ff)).into(),
+        };
+        let act = move |pulls: &SessionBranches| {
+            if resolves {
+                pulls.resolve_pull();
+            } else {
+                pulls.merge_pull(number);
+            }
+        };
+        Some(self.asking_card(question, act, palette, cx))
+    }
+
+    /// A question over the row, and what is done on a yes.
+    fn asking_card(
+        &self,
+        question: Question,
+        act: impl Fn(&SessionBranches) + 'static,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let button = |id: &'static str, says: &'static str| {
             pressable(id, says)
                 .py(px(4.0))
@@ -387,24 +428,26 @@ impl Composer {
             .text_color(palette.low())
             .hover(|cancel| cancel.text_color(palette.high()))
             .on_click(cx.listener(|this, _, _, cx| this.close_menu(cx)));
-        let resolves = asking.agrees != "Merge";
-        let agree = button("agree", asking.agrees)
-            .bg(purple(palette, false))
+        let agree = button("agree", question.agrees)
+            .bg(question.color)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(gpui::rgb(palette.pick(0x0b_0b_0b, 0xff_ff_ff)))
+            .text_color(question.ink)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.close_menu(cx);
-                this.with_pulls(|pulls| {
-                    if resolves {
-                        pulls.resolve_pull();
-                    } else {
-                        pulls.merge_pull(number);
-                    }
-                });
+                this.with_pulls(&act);
             }));
         let within = px(272.0);
+        let name = question.name.map(|name| {
+            div()
+                .text_color(palette.med())
+                .child(paragraph(name).within(within))
+        });
+        let branches = titled(div().id("branches"), question.branches.clone())
+            .flex()
+            .font_family(mono(cx))
+            .child(label(question.branches).cut());
         let card = self
-            .sheet("merge-card", palette, cx)
+            .sheet("asking", palette, cx)
             .right_0()
             .w(px(300.0))
             .py(px(10.0))
@@ -417,7 +460,7 @@ impl Composer {
                     .text_size(px(sizes::S12))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.high())
-                    .child(label(asking.title)),
+                    .child(label(question.title)),
             )
             .child(
                 div()
@@ -426,18 +469,9 @@ impl Composer {
                     .gap(px(2.0))
                     .text_size(px(sizes::S11_5))
                     .text_color(palette.low())
-                    .child(
-                        div()
-                            .text_color(palette.med())
-                            .child(paragraph(asking.name).within(within)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .font_family(mono(cx))
-                            .child(label(format!("{} → {}", asking.head, asking.base)).cut()),
-                    )
-                    .child(paragraph(asking.says).within(within)),
+                    .children(name)
+                    .child(branches)
+                    .child(paragraph(question.says).within(within)),
             )
             .child(
                 div()
@@ -447,7 +481,143 @@ impl Composer {
                     .child(cancel)
                     .child(agree),
             );
-        Some(rising_over(card, OVER, palette))
+        rising_over(card, OVER, palette)
+    }
+
+    // ── Making one ──
+
+    /// Makes one of the session's branch. Once there are changes to be seen
+    /// beside it, it is the row's one button that has a ground.
+    pub(super) fn making(
+        &self,
+        look: &Look,
+        has_counts: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let making = look.making.as_ref()?;
+        let button = &making.button;
+        let can_press = button.can_press;
+        let is_tight = self.width < TIGHT;
+        let part = |id: &'static str, name: String, hint: String| {
+            let color = if has_counts {
+                palette.high()
+            } else {
+                palette.low()
+            };
+            titled(pressable(id, name), hint)
+                .gap(px(5.0))
+                .h(px(24.0))
+                .rounded(px(7.0))
+                .text_color(color)
+                .map(|part| {
+                    if can_press {
+                        part.hover(|part| part.bg(palette.fg(0.06)).text_color(palette.high()))
+                    } else {
+                        part.cursor_default()
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        };
+        let mark = if button.is_busy {
+            Some(loader(10.0, palette.low()).into_any_element())
+        } else {
+            is_tight.then(|| icon(Icon::GitPullRequest, 12.0).into_any_element())
+        };
+        let makes = part("create", button.says.clone(), button.hint.clone())
+            .px(px(8.0))
+            .text_size(px(sizes::S11_5))
+            .when(has_counts, |makes| makes.font_weight(FontWeight::MEDIUM))
+            .children(mark)
+            .children((!is_tight).then(|| label(button.says.clone())))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if can_press {
+                    this.toggle_menu(Menu::Making, cx);
+                }
+            }));
+        let is_more = self.is_menu_open(Menu::MoreMaking);
+        let more = making.has_more.then(|| {
+            let turned = if is_more { 180.0 } else { 0.0 };
+            let name = "More create options";
+            part("more ways", name.to_owned(), name.to_owned())
+                .px(px(4.0))
+                .when(has_counts, |more| {
+                    more.border_l_1().border_color(palette.fg(0.08))
+                })
+                .child(icon(Icon::ChevronDown, 11.0).stroke(2.25).turned(turned))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if can_press {
+                        this.toggle_menu(Menu::MoreMaking, cx);
+                    }
+                }))
+        });
+        let is_open = is_more || self.is_menu_open(Menu::Making);
+        let over = is_open.then(|| {
+            if is_more {
+                return self.more_making(palette, cx);
+            }
+            let question = Question {
+                title: "Create a pull request?".to_owned(),
+                name: None,
+                branches: format!("{} → {}", making.head, making.base),
+                says: making.says.clone(),
+                agrees: "Create PR",
+                color: gpui::rgb(0x6e_a2_e4).into(),
+                ink: gpui::rgb(0x0b_0b_0b).into(),
+            };
+            self.asking_card(question, SessionBranches::make_pull, palette, cx)
+        });
+        let shown = match (button.is_busy, can_press) {
+            (true, _) => 0.7,
+            (false, true) => 1.0,
+            (false, false) => 0.5,
+        };
+        let pair = div()
+            .id("making")
+            .flex()
+            .items_center()
+            .rounded(px(7.0))
+            .opacity(shown)
+            .when(has_counts, |pair| pair.bg(palette.fg(0.08)))
+            .child(makes)
+            .children(more);
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .children(is_open.then(|| noted(&self.opener)))
+                .child(coming(pair, "making comes"))
+                .children(over),
+        )
+    }
+
+    fn more_making(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let row = |name: &'static str, is_draft: bool, cx: &mut Context<Self>| {
+            list_row(name, name, palette)
+                .gap(px(9.0))
+                .px(px(10.0))
+                .rounded(px(5.0))
+                .text_size(px(sizes::S12_5))
+                .hover(|row| row.bg(palette.fg(0.06)))
+                .child(icon(Icon::GitPullRequest, 12.0))
+                .child(label(name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_menu(cx);
+                    if let Some(of) = this.branches.of.clone() {
+                        pull_dialog::open(&this.state, of, is_draft, window, cx);
+                    }
+                }))
+        };
+        let custom = row("Create with custom title…", false, cx);
+        let draft = row("Create draft PR", true, cx);
+        let list = self
+            .sheet("more-making", palette, cx)
+            .right_0()
+            .w(px(220.0))
+            .p(px(4.0))
+            .child(custom)
+            .child(draft);
+        rising_over(list, OVER, palette)
     }
 
     /// What there is to do once the branch's own was merged.
@@ -750,6 +920,17 @@ impl Composer {
                 }
             }))
     }
+}
+
+/// What the user is asked over the row.
+struct Question {
+    title: String,
+    name: Option<String>,
+    branches: String,
+    says: String,
+    agrees: &'static str,
+    color: Hsla,
+    ink: Hsla,
 }
 
 /// What merges, at rest and under the pointer.

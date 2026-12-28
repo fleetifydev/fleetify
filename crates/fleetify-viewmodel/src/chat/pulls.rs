@@ -4,9 +4,10 @@
 
 use std::collections::HashSet;
 
+use fleetify_client::protocol::Session;
 use serde_json::Value;
 
-use super::branches::{Strip, WAITS};
+use super::branches::{place, Place, Strip, WAITS};
 
 /// An open pull request of the repository, as the list has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -143,6 +144,8 @@ pub enum Doing {
     Resolving(u64),
     /// A new worktree is made for what comes after it.
     Starting,
+    /// One is made for the session's branch.
+    Making,
 }
 
 /// What is known of the pull requests of a session's repository.
@@ -434,6 +437,24 @@ pub struct Look {
     pub merged: Option<Merged>,
     /// The branch's own, once it was closed, if there is no other.
     pub closed: Option<u64>,
+    /// One can be made for the branch.
+    pub making: Option<Making>,
+}
+
+/// What making a pull request for a session does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Making {
+    pub button: Button,
+    pub head: String,
+    pub base: String,
+    /// The branch is made first.
+    pub is_new: bool,
+    /// The user can write it, or make a draft. That needs a repository.
+    pub has_more: bool,
+    /// What happens, for the user to agree to.
+    pub says: String,
+    /// What of that happens to the folder, if something does.
+    pub commits: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,8 +510,117 @@ pub struct Asking {
     pub agrees: &'static str,
 }
 
+/// What happens where there is no remote.
+const PRIVATE: &str = " It also makes a private repository on your GitHub account.";
+const WITHOUT: &str =
+    " Without a remote, it also makes a private repository on your GitHub account.";
+
+impl Making {
+    /// `None` when there is nothing to make one of, or it is there already.
+    fn of(strip: &Strip, session: &Session, is_running: bool) -> Option<Self> {
+        let (git, pulls) = (&strip.git, &strip.pulls);
+        if git.is_detached {
+            return None;
+        }
+        let own = pulls.own.as_ref().and_then(Option::as_ref);
+        if own.is_some_and(|own| own.state != State::Closed) {
+            return None;
+        }
+        let Some(Place::Own { branch, base }) = place(session, git) else {
+            return None;
+        };
+        let is_new = git.own_branch().is_none();
+        let has_lines = strip.counts().is_some();
+        let has_work = match (is_new, git.has_commits) {
+            // What is committed on the base is no difference to it.
+            (true, true) => git.is_dirty,
+            (true, false) => true,
+            (false, _) => has_lines || strip.is_worktree && git.is_dirty,
+        };
+        if !has_work && pulls.doing != Some(Doing::Making) {
+            return None;
+        }
+        let is_busy = pulls.doing == Some(Doing::Making);
+        let is_idle = pulls.doing.is_none() && strip.doing.is_none();
+        // Without a remote the service would make the base's history anew.
+        let is_lost = is_new && git.has_commits && !git.has_remote;
+        let hint = if is_lost {
+            "This repository has no remote. Add the one on GitHub as origin first."
+        } else if is_running {
+            WAITS
+        } else {
+            ""
+        };
+        let head = branch.name;
+        let first = if !git.is_repository {
+            format!(
+                "This folder has no git repository yet. Fleetify makes one: main with a first \
+                 commit, and {head} with the session's work.{PRIVATE}"
+            )
+        } else if !git.has_commits {
+            format!(
+                "This repository has no commit yet. Fleetify makes main with a first one, and \
+                 {head} with the session's work.{WITHOUT}"
+            )
+        } else if is_new {
+            "Commits everything in the folder on a new branch.".to_owned()
+        } else if git.is_dirty {
+            "Commits everything in the folder that isn't yet.".to_owned()
+        } else {
+            String::new()
+        };
+        let first = if git.has_commits && !git.has_remote {
+            format!("{first}{PRIVATE} All branches go there.")
+        } else {
+            first
+        };
+        let says = format!(
+            "{first} Pushes the branch and opens the PR on GitHub; the title and description are \
+             written for you."
+        );
+        Some(Self {
+            button: Button {
+                says: if is_busy { "Creating…" } else { "Create PR" }.to_owned(),
+                hint: hint.to_owned(),
+                is_busy,
+                can_press: is_idle && !is_running && !is_lost,
+            },
+            head,
+            base: base.name,
+            is_new,
+            has_more: git.has_commits,
+            says: says.trim_start().to_owned(),
+            commits: Some(first.trim().to_owned()).filter(|first| !first.is_empty()),
+        })
+    }
+
+    /// What it is called unless the user says: what the session is, else its
+    /// branch, in words.
+    pub fn title(&self, session: &Session) -> String {
+        const LONGEST: usize = 72;
+        let title = session.title.trim();
+        let title = Some(title).filter(|title| !title.is_empty() && *title != "New chat");
+        let title = title.map_or_else(|| in_words(&self.head), str::to_owned);
+        title.chars().take(LONGEST).collect()
+    }
+}
+
+/// `fix/outbox-order` as "Outbox Order".
+fn in_words(branch: &str) -> String {
+    let name = branch.split_once('/').map_or(branch, |(_, name)| name);
+    let words = name.split(['-', '_']).filter(|word| !word.is_empty());
+    let words: Vec<_> = words
+        .map(|word| {
+            let mut letters = word.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect::<String>()
+        })
+        .collect();
+    words.join(" ")
+}
+
 impl Look {
-    pub fn of(strip: &Strip, is_running: bool) -> Self {
+    pub fn of(strip: &Strip, session: &Session, is_running: bool) -> Self {
         let pulls = &strip.pulls;
         if !pulls.is_connected {
             return Self::default();
@@ -542,15 +672,21 @@ impl Look {
                 }
             }),
         });
+        let making = Making::of(strip, session, is_running).filter(|_| !is_checking);
+        // Somebody else's isn't in the way of making the branch's own.
+        let is_meant = |number: &u64| {
+            making.is_none() || pulls.is_own(*number) || pulls.picked == Some(*number)
+        };
         Self {
             closed: own_is(State::Closed).filter(|_| shown.is_none()),
             cluster: shown
-                .filter(|_| !is_checking)
+                .filter(|number| !is_checking && is_meant(number))
                 .map(|number| Cluster::of(pulls, number, is_idle, is_running)),
             chip,
             rows,
             is_checking,
             merged,
+            making,
         }
     }
 }

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use fleetify_client::protocol::Session;
 use fleetify_client::Client;
 use fleetify_desktop::events::EventSink;
+use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::{git, head_watcher};
 use fleetify_viewmodel::chat::branches::{new_branch, Doing, Git, Menu, Side, Strip};
 use fleetify_viewmodel::chat::ChatTranscriptVm;
@@ -24,7 +25,10 @@ use uuid::Uuid;
 
 use crate::github::GitHubSetup;
 
+mod making;
 mod pulls;
+
+pub use making::{Made, Written};
 
 /// How often git is asked for what the branches are.
 const ASKS: Duration = Duration::from_secs(5);
@@ -48,6 +52,8 @@ pub struct Links {
     pub sessions: SessionListVm,
     pub client: Client,
     pub github: GitHubSetup,
+    /// Where the settings are.
+    pub services: Arc<dyn DesktopHost>,
     pub runtime: Handle,
 }
 
@@ -261,7 +267,7 @@ impl SessionBranches {
         let menu = self.kept.menu().filter(|_| !is_sync);
         self.kept.links.runtime.spawn(async move {
             let said = act.await;
-            let git = Git::read(&git::get_context(&kept.folder).await);
+            let git = read(&kept.folder).await;
             let why = (said["ok"] != true).then(|| {
                 let why = said["error"].as_str().map(str::trim);
                 let why = why.filter(|why| !why.is_empty()).unwrap_or(&failed);
@@ -335,7 +341,7 @@ impl Kept {
     }
 
     async fn look_at_branch(&self) {
-        let said = Git::read(&git::get_context(&self.folder).await);
+        let said = read(&self.folder).await;
         self.ended.fetch_add(1, Ordering::Relaxed);
         self.now.send_modify(|now| self.take(now, said));
     }
@@ -347,7 +353,7 @@ impl Kept {
                 self.asks.notified().await;
             }
             let ended = self.ended.load(Ordering::Relaxed);
-            let said = Git::read(&git::get_context(&self.folder).await);
+            let said = read(&self.folder).await;
             self.now.send_if_modified(|now| {
                 // What is being done has its own look at the end, and what was
                 // read before that is too old.
@@ -397,6 +403,12 @@ impl Kept {
             }
         });
     }
+}
+
+/// What git says of `folder`.
+async fn read(folder: &Path) -> Git {
+    let (all, working) = tokio::join!(git::get_context(folder), git::working_diff(folder));
+    Git::read(&all).with_working(&working)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

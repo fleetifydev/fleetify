@@ -488,6 +488,19 @@ hand key escape
 hand click 983 673
 picture pull-merge
 hand key escape
+# One is made for a branch that has none: the question, and the dialog to write it.
+sample switch -qc fix/the-prices
+echo "Two kinds of bread." >> /tmp/SHOP.md
+sample commit -qam "Name the kinds of bread"
+sleep 12
+hand click 956 673
+picture pull-create
+hand key escape
+hand click 980 673
+sleep 1
+hand click 900 612
+picture pull-dialog 2
+hand key escape
 rm -rf "$remote" /tmp/.git /tmp/gh-signed-in
 # The browser, with a page of this Mac's, and its menu.
 site=$(mktemp -d)

@@ -12,6 +12,7 @@ mod hub;
 mod menus;
 mod picking;
 mod presence;
+mod pull_dialog;
 mod pulls;
 mod run_panel;
 mod sending;

@@ -1,6 +1,9 @@
 //! The branches under the composer, and the menus to change them.
 
-use fleetify_host::branches::{folder_of, Links, SessionBranches};
+use std::sync::Arc;
+
+use fleetify_client::protocol::Session;
+use fleetify_host::branches::{folder_of, Links, Made, SessionBranches, Written};
 use fleetify_viewmodel::chat::branches::{
     cut_in_the_middle, place, Branch, Doing, Place, Side, Strip, WAITS,
 };
@@ -8,8 +11,9 @@ use fleetify_viewmodel::chat::branches::{
 use fleetify_viewmodel::chat::pulls::{Asking, Button, Look, Status, Tally};
 
 use super::state::{
-    MergeAsking, MergedPull, PullButton, PullCheck, PullChecks, PullChip, PullCluster, PullRow,
-    SyncButton, WorkBranch, WorkBranchMenu, WorkBranchRow, WorkCounts, WorkPlace, WorkPulls,
+    MakingPull, MergeAsking, MergedPull, PullButton, PullCheck, PullChecks, PullChip, PullCluster,
+    PullRow, SyncButton, WorkBranch, WorkBranchMenu, WorkBranchRow, WorkCounts, WorkPlace,
+    WorkPulls,
 };
 use super::{Composer, ComposerUpdates, Now};
 
@@ -78,6 +82,26 @@ impl Composer {
         self.now().with_branches(SessionBranches::start_next_round);
     }
 
+    /// Makes a pull request for the branch, which the user was asked about.
+    pub fn make_pull(&self) {
+        self.now().with_branches(SessionBranches::make_pull);
+    }
+
+    /// For the dialog in which the user writes one. `None` when there is nothing
+    /// to make one of.
+    pub fn pull_form(&self) -> Option<Arc<PullForm>> {
+        let now = self.now();
+        let branches = now.branches.clone()?;
+        let (making, title) = branches.making()?;
+        Some(Arc::new(PullForm {
+            branches,
+            head: making.head,
+            base: making.base,
+            commits: making.commits,
+            title,
+        }))
+    }
+
     /// Runs one check of the pull request again, or all that failed.
     pub fn run_again(&self, number: u64, check: Option<String>) {
         self.now()
@@ -87,6 +111,71 @@ impl Composer {
     /// The app is in front again: the branches may be others.
     pub fn look_at_branches(&self) {
         self.now().with_branches(SessionBranches::look_again);
+    }
+}
+
+/// A pull request that the user writes.
+#[derive(uniffi::Object)]
+pub struct PullForm {
+    branches: Arc<SessionBranches>,
+    head: String,
+    base: String,
+    commits: Option<String>,
+    title: String,
+}
+
+/// What became of it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PullMade {
+    Made { number: u64, url: String },
+    Not { why: String },
+}
+
+/// What the agent wrote for it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PullWritten {
+    Written { title: String, body: String },
+    Not { why: String },
+}
+
+#[uniffi::export]
+impl PullForm {
+    pub fn head(&self) -> String {
+        self.head.clone()
+    }
+
+    pub fn base(&self) -> String {
+        self.base.clone()
+    }
+
+    /// What happens to the folder, if something does.
+    pub fn commits(&self) -> Option<String> {
+        self.commits.clone()
+    }
+
+    /// What it is called unless the user says.
+    pub fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    /// Has the session's agent write a title and a description.
+    pub async fn write(&self) -> PullWritten {
+        match self.branches.write_pull().await {
+            Ok((title, body)) => PullWritten::Written { title, body },
+            Err(why) => PullWritten::Not { why },
+        }
+    }
+
+    pub async fn make(&self, title: String, body: String, is_draft: bool) -> PullMade {
+        let written = Written {
+            title,
+            body,
+            is_draft,
+        };
+        match self.branches.make_written(written).await {
+            Ok(Made { number, url }) => PullMade::Made { number, url },
+            Err(why) => PullMade::Not { why },
+        }
     }
 }
 
@@ -118,6 +207,7 @@ impl Now {
             sessions: self.links.sessions.clone(),
             client: self.links.client.clone(),
             github: self.links.github.clone(),
+            services: self.links.services.clone(),
             runtime: self.links.runtime.clone(),
         };
         self.branches = session.and_then(|session| SessionBranches::of(session, links));
@@ -155,7 +245,7 @@ impl Now {
                 is_enabled: is_free && strip.doing.is_none(),
             }),
             menu: menu(&strip, is_free).filter(|_| has_menus),
-            pulls: pulls(&strip, is_started, !is_free),
+            pulls: pulls(&strip, is_started.then_some(session), !is_free),
         })
     }
 }
@@ -168,8 +258,8 @@ fn counted((plus, minus): (u64, u64)) -> WorkCounts {
     }
 }
 
-fn pulls(strip: &Strip, is_started: bool, is_running: bool) -> WorkPulls {
-    let look = is_started.then(|| Look::of(strip, is_running));
+fn pulls(strip: &Strip, session: Option<&Session>, is_running: bool) -> WorkPulls {
+    let look = session.map(|session| Look::of(strip, session, is_running));
     let look = look.unwrap_or_default();
     let button = |button: Button| PullButton {
         says: button.says,
@@ -217,6 +307,12 @@ fn pulls(strip: &Strip, is_started: bool, is_running: bool) -> WorkPulls {
             starts: merged.starts.map(button),
         }),
         closed: look.closed,
+        making: look.making.map(|making| MakingPull {
+            branches: format!("{} → {}", making.head, making.base),
+            has_more: making.has_more,
+            says: making.says,
+            button: button(making.button),
+        }),
     }
 }
 

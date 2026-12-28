@@ -60,6 +60,10 @@ struct Shell: View {
                     FeedbackDialog(feedback: feedback, window: window.size.height)
                         .id(ObjectIdentifier(feedback))
                 }
+                if let form = model.pullForm {
+                    PullDialog(form: form, window: window.size.height)
+                        .id(ObjectIdentifier(form))
+                }
                 if let share = model.sharing {
                     ShareDialog(app: model, share: share, window: window.size.width)
                         .id(ObjectIdentifier(share))

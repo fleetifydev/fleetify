@@ -32,7 +32,7 @@ const REFUSED: Duration = Duration::from_secs(60);
 /// How many pull requests are listed.
 const LISTED: u32 = 100;
 /// How long git gets to say something about the folder.
-const SAYS: Duration = Duration::from_secs(8);
+pub(super) const SAYS: Duration = Duration::from_secs(8);
 
 /// Tells one sign-in from another: how often the choice changed, and how often
 /// one went through.
@@ -64,7 +64,7 @@ fn is_lost(said: &Value) -> bool {
 }
 
 /// What went wrong, if something did: the service's words, else `failed`.
-fn trouble(said: &Value, failed: &str) -> Option<String> {
+pub(super) fn trouble(said: &Value, failed: &str) -> Option<String> {
     if said["ok"] == true {
         return None;
     }
@@ -204,7 +204,7 @@ impl SessionBranches {
 }
 
 impl Kept {
-    fn is_running(&self) -> bool {
+    pub(super) fn is_running(&self) -> bool {
         self.links.chat.transcript().snapshot().turn.running
     }
 
@@ -216,12 +216,12 @@ impl Kept {
         session.is_some_and(|session| session.permission_mode == "plan")
     }
 
-    fn method(&self) -> Option<&'static str> {
+    pub(super) fn method(&self) -> Option<&'static str> {
         method(&self.links.github.shown().borrow()).flatten()
     }
 
     /// Takes on one thing. False while another isn't done.
-    fn begin(&self, doing: Doing) -> bool {
+    pub(super) fn begin(&self, doing: Doing) -> bool {
         self.now.send_if_modified(|now| {
             let is_free = now.pulls.doing.is_none() && now.doing.is_none();
             if is_free {
@@ -294,7 +294,7 @@ impl Kept {
 
     /// Takes how the pull requests stand now. False when the sign-in isn't good
     /// any more.
-    async fn look_at_pulls(&self) -> bool {
+    pub(super) async fn look_at_pulls(&self) -> bool {
         let before = self.now.borrow().clone();
         if !before.pulls.is_connected {
             return true;

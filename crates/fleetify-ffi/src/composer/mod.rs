@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
 use fleetify_client::Client;
+use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches::SessionBranches;
 use fleetify_host::github::GitHubSetup;
@@ -88,6 +89,8 @@ pub(crate) struct Links {
     pub remote: RemoteServers,
     pub client: Client,
     pub github: GitHubSetup,
+    /// Where the settings are.
+    pub services: Arc<dyn DesktopHost>,
     /// The settings of dictation, and what it can work with.
     pub remembered: UiStateStore,
     pub whisper: WhisperModels,

@@ -91,6 +91,7 @@ impl Composer {
             sessions: state.vm.clone(),
             client: state.client.clone(),
             github: state.github.clone(),
+            services: state.services.clone(),
             runtime: state.runtime.clone(),
         };
         let of = session.and_then(|session| SessionBranches::of(session, links));
@@ -259,7 +260,7 @@ impl Composer {
                 .opacity(0.7)
                 .child(icon(Icon::FolderGit, 12.0).stroke(1.9))
         });
-        let look = is_started.then(|| Look::of(strip, self.is_running()));
+        let look = is_started.then(|| Look::of(strip, session, self.is_running()));
         let look = look.unwrap_or_default();
         let glyph = look.chip.is_none().then(|| {
             div()
@@ -268,6 +269,8 @@ impl Composer {
                 .child(icon(Icon::GitBranch, 12.0).stroke(1.85))
         });
         let chip = self.pull_chip(&look, palette, cx);
+        let has_counts = counts.is_some();
+        let making = self.making(&look, has_counts, palette, cx);
         let pull = self.pull_actions(&look, palette, cx);
         let row = div()
             .flex()
@@ -288,6 +291,7 @@ impl Composer {
             .children(worktree)
             .child(div().flex_1())
             .children(sync)
+            .children(making)
             .children(pull.map(|pull| pull.ml(px(2.0))));
         Some(row)
     }

@@ -54,6 +54,10 @@ extension AppModel {
             if !event.isARepeat { feedback.send() }
             return true
         }
+        if let pullForm, held == .command, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { pullForm.make() }
+            return true
+        }
         if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
