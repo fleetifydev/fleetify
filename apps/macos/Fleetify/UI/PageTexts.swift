@@ -121,6 +121,11 @@ final class PageTexts {
 
     func release() { pointer = nil }
 
+    /// `area` goes away, unless another is behind the page by now.
+    fileprivate func letGo(of area: SelectionAreaView) {
+        if self.area === area { release() }
+    }
+
     private func reach(_ point: NSPoint) {
         guard let first, let (text, here) = nearest(to: point) else { return }
         let (start, end) = around(text, here.index)
@@ -266,6 +271,8 @@ struct SelectionArea: NSViewRepresentable {
 final class SelectionAreaView: NSView, NSUserInterfaceValidations {
     private let texts: PageTexts
     private let scroll: PageScroll
+    /// The one it is in.
+    private weak var page: NSScrollView?
 
     init(texts: PageTexts, scroll: PageScroll) {
         self.texts = texts
@@ -283,14 +290,16 @@ final class SelectionAreaView: NSView, NSUserInterfaceValidations {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { scroll.hold(enclosingScrollView) }
+        guard window != nil, let page = enclosingScrollView else { return }
+        self.page = page
+        scroll.hold(page)
     }
 
     override func viewWillMove(toWindow new: NSWindow?) {
         super.viewWillMove(toWindow: new)
         if new == nil {
-            texts.release()
-            scroll.hold(nil)
+            texts.letGo(of: self)
+            scroll.letGo(of: page)
         }
     }
 
