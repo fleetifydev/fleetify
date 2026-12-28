@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::backend::{AppParts, BackendOptions};
 use crate::backend_ready::{self, BackendStart};
+use crate::updates::{Updates, UpdatesFrom};
 use crate::{account_services, backend, paths, providers_setup, routing_setup, servers};
 
 /// How long a shutdown waits for the backend's headless browser to close.
@@ -47,6 +48,7 @@ pub struct HostOptions {
     pub log_dir: Option<PathBuf>,
     /// What the process was started with, for the app that runs already.
     pub args: Vec<String>,
+    pub updates: UpdatesFrom,
 }
 
 impl HostOptions {
@@ -58,6 +60,7 @@ impl HostOptions {
             data_dir: paths::data_dir(),
             log_dir: None,
             args: single_instance::args(),
+            updates: UpdatesFrom::default(),
         }
     }
 }
@@ -103,6 +106,7 @@ impl Host {
             data_dir,
             log_dir,
             args,
+            updates,
         } = options;
         let app_started = Instant::now();
         // Before anything is written: the log's crash flag and the database
@@ -172,6 +176,7 @@ impl Host {
         runtime.spawn(backend::start(backend, report));
 
         github_link::register_mcp_renewer(services.clone());
+        let updates = Updates::start(updates, data_dir.clone(), runtime.handle());
         runtime.spawn(warm_up(data_dir, port, cloud_sync, started.clone()));
         runtime.spawn(integrations_cache::prime_gh_cli());
         account_services::start();
@@ -181,6 +186,7 @@ impl Host {
             client: Client::new(Arc::new(transport)),
             started,
             handle: runtime.handle().clone(),
+            updates,
         };
         Ok(Self {
             runtime,
@@ -251,6 +257,8 @@ impl Host {
         // Blocking work that still runs, a keychain read say, isn't waited
         // for.
         self.runtime.shutdown_background();
+        // It waits for this process.
+        self.link.updates.go_on();
         // So the home stays this process's until it is gone.
         std::mem::forget(self.home);
     }
@@ -264,6 +272,7 @@ pub struct Link {
     client: Client,
     started: watch::Receiver<BackendStart>,
     handle: Handle,
+    updates: Updates,
 }
 
 impl Link {
@@ -276,6 +285,11 @@ impl Link {
     /// How the backend's start goes: pending, bound, or failed and why.
     pub fn started(&self) -> watch::Receiver<BackendStart> {
         self.started.clone()
+    }
+
+    /// The app's own updates.
+    pub fn updates(&self) -> &Updates {
+        &self.updates
     }
 
     /// The runtime the core works on, for the app's own async work.

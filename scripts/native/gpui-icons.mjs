@@ -35,7 +35,7 @@ const ICONS = [
   "chart-no-axes-column",
   "check", "chevron-down", "chevron-left", "chevron-right", "chevron-up", "chevrons-down-up",
   "chevrons-up-down",
-  "circle", "circle-check", "circle-check-big", "circle-exclamation-point", "circle-question-mark",
+  "circle", "circle-arrow-down", "circle-check", "circle-check-big", "circle-exclamation-point", "circle-question-mark",
   "circle-slash", "circle-stop", "circle-x", "clipboard", "clock", "clock-3", "cloud", "code-xml", "coffee", "cog", "command", "container",
   "copy", "corner-down-left", "cpu", "database", "download", "ellipsis",
   "ellipsis-vertical", "external-link", "eye", "eye-off", "file", "file-archive",

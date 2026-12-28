@@ -744,6 +744,14 @@ impl Render for Shell {
             let launch = self.state.read(cx).launch.clone();
             launch::warning(&launch, palette, window, cx)
         });
+        let launch = self.state.read(cx).launch.clone();
+        let is_afloat = over.is_some();
+        let update = launch::update(&launch, is_afloat, palette, window, cx);
+        let (update, afloat) = if is_afloat {
+            (None, update)
+        } else {
+            (update, None)
+        };
         let title_bar = div().flex_none().w_full().h(px(title_bar::HEIGHT)).child(
             self.title_bar
                 .clone()
@@ -985,8 +993,10 @@ impl Render for Shell {
                     .flex_col()
                     .child(title_bar)
                     .children(warning.flatten())
+                    .children(update)
                     .child(below),
             )
+            .children(afloat)
             .child(self.waiting.clone())
             .child(self.overlays.clone())
             .children(edges(window))

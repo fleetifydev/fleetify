@@ -6,8 +6,8 @@
 //! signed out.
 
 mod backdrop;
+mod banners;
 mod drag;
-mod not_kept;
 mod setup;
 mod spring;
 mod stage;
@@ -26,6 +26,7 @@ use fleetify_host::github::GitHubSetup;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::{Routines, Running};
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::updates::{Standing as UpdateStanding, Updates};
 use fleetify_host::Link;
 use fleetify_viewmodel::account::Account;
 use gpui::{
@@ -37,7 +38,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-pub use self::not_kept::warning;
+pub use self::banners::{update, warning};
 use self::stage::Stage;
 use self::way_in::CENTRES;
 use crate::state::Core;
@@ -116,6 +117,8 @@ pub struct Launch {
     /// The system's keychain didn't take the sign-in, and the user hasn't put
     /// that aside.
     is_not_kept: bool,
+    /// How the app's own updates stand.
+    pub updates: UpdateStanding,
     /// When the first window opened: the light behind the screens moves on from
     /// one to the next.
     since: Instant,
@@ -159,6 +162,25 @@ impl Launch {
             })
             .detach();
         }
+        let mut changes = link.updates().standing();
+        let standing = changes.borrow_and_update().clone();
+        cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                let updates = changes.borrow_and_update().clone();
+                let told = this.update(cx, |this, cx| {
+                    // The new version starts once this one is gone.
+                    if updates.is_leaving {
+                        cx.quit();
+                    }
+                    this.updates = updates;
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         // Somebody was signed in, so they most likely are.
         let is_known = is_no_auth() || remembered.get().account != Account::default();
         let is_next = is_known && is_set_up(&link);
@@ -191,6 +213,7 @@ impl Launch {
             is_on_way_in: false,
             is_sync_answered: false,
             is_not_kept: false,
+            updates: standing,
             since: Instant::now(),
             starting: Task::ready(()),
             signing_in: Task::ready(()),
@@ -267,6 +290,11 @@ impl Launch {
                 }
             });
         });
+    }
+
+    /// The app's own updates.
+    pub fn updater(&self) -> Updates {
+        self.link.updates().clone()
     }
 
     /// Signs the user out. The screen changes once that is done, as it does

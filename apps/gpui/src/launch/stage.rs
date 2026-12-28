@@ -194,12 +194,14 @@ impl Render for Stage {
         let ground = hsla(palette.theme.color.surface.page);
         let all = div().relative().size_full();
         let Some(shell) = self.shell.clone() else {
+            let update = super::update(&self.launch, true, palette, window, cx);
             return lettered(all, palette)
                 .overflow_hidden()
                 .bg(ground)
                 .children(self.backdrop.clone())
                 .children(self.setup.clone())
                 .children(self.welcome.clone().map(|welcome| welcome.cached(whole())))
+                .children(update)
                 .children(edges(window));
         };
         let rests = self.rests();

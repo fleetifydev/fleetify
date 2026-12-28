@@ -1935,7 +1935,7 @@ dialog that comes up over the palette, and VoiceOver.
 | `apps/gpui/src/launch/mod.rs` | Which screen the app is at, and the window for it |
 | `apps/gpui/src/launch/stage.rs`, `backdrop.rs` | What a window holds, and the drifting light behind the screens before the app |
 | `apps/gpui/src/launch/welcome.rs`, `spring.rs` | The sign-in screen with the launch's motion |
-| `apps/gpui/src/launch/not_kept.rs` | The bar that says that the keychain didn't take the sign-in |
+| `apps/gpui/src/launch/banners.rs` | The bars that say that the keychain didn't take the sign-in and that an update is ready |
 
 The splash is the light alone. It stays until it is known who is signed in, for ten
 seconds at most, and on the way into the app also until the agents' models are here,
@@ -1951,7 +1951,6 @@ window's state are made at the sign-in and dropped at the sign-out.
 - **Growing and blurring:** GPUI can do neither to an element. The mark of the launch's
   motion does both, since it is a picture; the parts of the page after it only fade in,
   each in its turn. The pressed button gets smaller, but not its words.
-- **The bar about an update** over the sign-in screen, which comes with the updates.
 
 ### What differs on purpose
 
@@ -1988,7 +1987,7 @@ screen, and "Sign out of all" asks first.
 
 ### What it leaves out
 
-- **The bar about an update** over the sign-in screen, as in [the GPUI app](#splash-and-signing-in).
+- **The bar about an update.** It comes with Sparkle, which updates this app.
 
 ### What differs on purpose
 
@@ -2197,7 +2196,9 @@ and Escape leave them.
 
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
-- **Updates** are off in this build: "Check now" is disabled and says so.
+- **Updates** work in an app that came from a package of a build with a channel of
+  releases ([ADR-0010](adr/0010-packaging-signing-updates.md#the-updater-for-windows-and-linux)).
+  Elsewhere "Check now" is disabled and says so.
 
 ### What differs on purpose
 
@@ -2352,8 +2353,8 @@ back, and the row says why.
 
 - **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **Updates,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
-  section, which that one doesn't.
+- **Updates,** which come with Sparkle. "Check now" is disabled and says that they are off.
+  The app has General's Window section, which [the GPUI app](#what-they-leave-out) doesn't.
 
 ### What differs on purpose
 

@@ -2,8 +2,14 @@
 //! timing, its status and the rules for a check, the update kept until the
 //! user restarts, and on Linux the certificate paths.
 
+pub mod package;
+pub mod release;
+mod runner;
+
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+pub use self::runner::{Found, Progress, Source, Updater};
 
 /// How long after launch the first check runs.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
