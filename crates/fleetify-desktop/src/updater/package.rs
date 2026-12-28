@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{ensure, Context as _};
 use fleetify_core::process::command;
@@ -184,8 +185,8 @@ fn own_folder() -> std::io::Result<tempfile::TempDir> {
 /// other package that the new version needs: `dpkg` would even leave it half
 /// installed then. The others are what `scripts/release/install.sh` takes, and
 /// they change nothing if something is missing.
-const DEB_MANAGERS: &[&[&str]] = &[&["apt-get", "install", "--yes"], &["dpkg", "-i"]];
-const RPM_MANAGERS: &[&[&str]] = &[
+const DEB_MANAGERS: &[Manager] = &[&["apt-get", "install", "--yes"], &["dpkg", "-i"]];
+const RPM_MANAGERS: &[Manager] = &[
     &["dnf", "install", "--assumeyes"],
     &[
         "zypper",
@@ -201,10 +202,11 @@ const RPM_MANAGERS: &[&[&str]] = &[
 /// the native app that takes its place needs libraries that it doesn't.
 ///
 /// `None` where that updater has to do it as before: for another kind of file, where
-/// there is no such manager, and where `pkexec` can't ask for the password, since
-/// that updater has a window of its own for it.
+/// there is no such manager or it can't do it, and where `pkexec` can't ask for the
+/// password, since that updater has a window of its own for it.
 pub fn install_with_manager(file: &[u8]) -> Option<anyhow::Result<()>> {
-    let (managers, name) = if Kind::Deb.is_of(file) {
+    let is_deb = Kind::Deb.is_of(file);
+    let (managers, name) = if is_deb {
         (DEB_MANAGERS, "update.deb")
     } else if Kind::Rpm.is_of(file) {
         (RPM_MANAGERS, "update.rpm")
@@ -212,40 +214,95 @@ pub fn install_with_manager(file: &[u8]) -> Option<anyhow::Result<()>> {
         return None;
     };
     let (_, managers) = managers.split_last()?;
-    let is_there = |program: &str| which::which(program).is_ok();
-    if !is_there("pkexec") || !managers.iter().any(|manager| is_there(manager[0])) {
+    let manager = first_there(managers)?;
+    if which::which("pkexec").is_err() {
         return None;
     }
-    match with_manager(managers, name, file) {
-        Err(error) if error.is::<NotAuthorized>() => None,
-        done => Some(done),
+    let staged = match Staged::new(name, file) {
+        Ok(staged) => staged,
+        Err(error) => return Some(Err(error)),
+    };
+    // It puts nothing in while any other package lacks something, which is nothing
+    // to `dpkg`. Asked first, since `dpkg` must not come after a download that
+    // failed: it would leave the app half installed.
+    if is_deb && !staged.would_go_in(manager) {
+        return None;
+    }
+    match staged.put_in(manager) {
+        Err(Failed { code, .. }) if code == Some(NOT_AUTHORIZED) => None,
+        // `rpm -U` changes nothing where something is missing.
+        Err(Failed { code, .. }) if !is_deb && code != Some(CLOSED) => None,
+        done => Some(done.map_err(Into::into)),
     }
 }
 
-/// `pkexec` couldn't get the right to run the manager: nothing on this desktop
-/// asks for the password, or it was wrong. A user who closes the question is
-/// another thing, which it tells apart (pkexec(1)).
-#[derive(Debug, thiserror::Error)]
-#[error("pkexec wasn't given the right to install")]
-struct NotAuthorized;
-
-/// What `pkexec` ends with then.
+/// What `pkexec` ends with when it couldn't get the right to run the manager:
+/// nothing on this desktop asks for the password, or it was wrong (pkexec(1)).
 const NOT_AUTHORIZED: i32 = 127;
+/// And when the user closed the question.
+const CLOSED: i32 = 126;
 
-/// Has the system's package manager put `file` in. The system asks the user for
-/// that; Fleetify itself never takes a password.
-fn with_manager(managers: &[&[&str]], name: &str, file: &[u8]) -> anyhow::Result<()> {
-    let is_there = |manager: &&&[&str]| which::which(manager[0]).is_ok();
-    let manager = managers.iter().find(is_there);
-    let manager = manager.context("the system has no package manager for it")?;
-    let folder = own_folder()?;
-    let package = folder.path().join(name);
-    std::fs::write(&package, file)?;
-    let mut asks = command("pkexec");
-    let ended = asks.args(*manager).arg(&package).status();
-    let ended = ended.context("pkexec couldn't be started")?;
-    ensure!(ended.code() != Some(NOT_AUTHORIZED), NotAuthorized);
-    ensure!(ended.success(), "{} ended with {ended}", manager[0]);
+/// The manager put nothing in.
+#[derive(Debug, thiserror::Error)]
+#[error("{manager} ended with {}", .code.map_or("no code".to_owned(), |code| code.to_string()))]
+struct Failed {
+    manager: &'static str,
+    /// What `pkexec` ended with, or the manager under it.
+    code: Option<i32>,
+}
+
+type Manager = &'static [&'static str];
+
+fn first_there(managers: &'static [Manager]) -> Option<Manager> {
+    let is_there = |manager: &&Manager| which::which(manager[0]).is_ok();
+    managers.iter().find(is_there).copied()
+}
+
+/// A package on its way in, in a folder that is gone with this.
+struct Staged {
+    _folder: tempfile::TempDir,
+    package: PathBuf,
+}
+
+impl Staged {
+    fn new(name: &str, file: &[u8]) -> anyhow::Result<Self> {
+        let folder = own_folder()?;
+        let package = folder.path().join(name);
+        std::fs::write(&package, file)?;
+        Ok(Self {
+            _folder: folder,
+            package,
+        })
+    }
+
+    /// Whether `apt-get` would put it in, which it says without changing anything.
+    fn would_go_in(&self, apt_get: Manager) -> bool {
+        let mut asks = command(apt_get[0]);
+        asks.args(&apt_get[1..])
+            .arg("--simulate")
+            .arg(&self.package);
+        asks.stdout(Stdio::null()).stderr(Stdio::null());
+        asks.status().is_ok_and(|ended| ended.success())
+    }
+
+    /// Has `manager` put it in. The system asks the user for that; Fleetify itself
+    /// never takes a password.
+    fn put_in(&self, manager: Manager) -> Result<(), Failed> {
+        let mut asks = command("pkexec");
+        let ended = asks.args(manager).arg(&self.package).status();
+        let code = ended.ok().and_then(|ended| ended.code());
+        if code == Some(0) {
+            return Ok(());
+        }
+        let manager = manager[0];
+        Err(Failed { manager, code })
+    }
+}
+
+/// Has the system's package manager put `file` in.
+fn with_manager(managers: &'static [Manager], name: &str, file: &[u8]) -> anyhow::Result<()> {
+    let manager = first_there(managers).context("the system has no package manager for it")?;
+    Staged::new(name, file)?.put_in(manager)?;
     Ok(())
 }
 
