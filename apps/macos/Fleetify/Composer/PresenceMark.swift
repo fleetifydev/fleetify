@@ -3,9 +3,8 @@ import FleetifyCore
 import SwiftUI
 
 /// The button before the field (`chat/presence.tsx`): its mark says what the
-/// agent is at. What the agent does and did, in a card, isn't here yet.
+/// agent is at. It opens a card of what the agent does and did.
 struct PresenceButton: View {
-    let app: AppModel
     let composer: ComposerModel
 
     @Environment(\.look) private var look
@@ -14,31 +13,36 @@ struct PresenceButton: View {
     var body: some View {
         let title = "The agent: what it's doing and has done"
         let presence = composer.state.presence
-        Press(title, radius: 7, ring: .soft, hint: title) {
-            app.notHereYet("What the agent does")
+        let isOpen = composer.open == .agent
+        Press(title, radius: 7, ring: .soft, hint: isOpen ? nil : title) {
+            composer.turn(.agent)
         } content: { isHovered in
+            let isOn = isOpen || isHovered
             PresenceMark(
                 composer: composer,
                 presence: presence,
-                color: presence == .asks ? rgb(0xe2ac48) : isHovered ? look.high : look.med,
+                color: presence == .asks ? rgb(0xe2ac48) : isOn ? look.high : look.med,
                 isStill: reduceMotion
             )
             .frame(width: 28, height: 28)
-            .background(box(7).fill(look.ink(isHovered ? 0.07 : 0)))
-            .moves(Motion.Easing.ease.animation(0.15), with: isHovered)
+            .background(box(7).fill(look.ink(isOn ? 0.07 : 0)))
+            .moves(Motion.Easing.ease.animation(0.15), with: isOn)
         }
+        .opens(.agent, in: composer)
     }
 }
 
-private struct PresenceMark: NSViewRepresentable {
-    let composer: ComposerModel
+struct PresenceMark: NSViewRepresentable {
+    /// Whose keys stir it, if any do.
+    let composer: ComposerModel?
     let presence: ComposerPresence
     let color: Color
     let isStill: Bool
+    var size = PresenceMarkView.size
 
     func makeNSView(context _: Context) -> PresenceMarkView {
-        let view = PresenceMarkView()
-        composer.mark = view
+        let view = PresenceMarkView(size: size)
+        composer?.mark = view
         return view
     }
 
@@ -47,7 +51,7 @@ private struct PresenceMark: NSViewRepresentable {
     }
 
     func sizeThatFits(_: ProposedViewSize, nsView _: PresenceMarkView, context _: Context) -> CGSize? {
-        CGSize(width: PresenceMarkView.size, height: PresenceMarkView.size)
+        CGSize(width: size, height: size)
     }
 }
 
@@ -71,15 +75,15 @@ final class PresenceMarkView: NSView {
     private var presence = ComposerPresence.idle
     private var isStill = false
 
-    init() {
+    init(size: CGFloat) {
         super.init(frame: .zero)
         wantsLayer = true
-        let grid = Self.size / 24
+        let grid = size / 24
         for (line, part) in zip(lines, Self.parts) {
             // It draws back towards its left end.
             line.anchorPoint = CGPoint(x: 0, y: 0.5)
             line.bounds = CGRect(x: 0, y: 0, width: part.length * grid, height: 3 * grid)
-            line.position = CGPoint(x: 3 * grid, y: Self.size - (part.top + 1.5) * grid)
+            line.position = CGPoint(x: 3 * grid, y: size - (part.top + 1.5) * grid)
             line.cornerRadius = 1.5 * grid
             line.opacity = part.opacity
             layer?.addSublayer(line)

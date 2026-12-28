@@ -22,7 +22,7 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
-use fleetify_viewmodel::chat::{ChatTranscriptVm, EnhanceError, Transcript};
+use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
 use fleetify_viewmodel::sessions::list::folder_name;
 use fleetify_viewmodel::sessions::{SessionListVm, Sessions};
@@ -44,6 +44,7 @@ use sending::{Enhanced, Unsent};
 use state::{ComposerChoices, ComposerEffect, ComposerState, ComposerText};
 
 mod asking;
+pub(crate) mod card;
 mod choices;
 mod dictating;
 mod files;
@@ -70,6 +71,8 @@ pub struct Composer {
 #[derive(Clone)]
 pub(crate) struct Links {
     pub chat: ChatTranscriptVm,
+    /// All chats that were open.
+    pub chats: ChatsVm,
     /// The session that the first message starts, if the chat is of one that
     /// isn't started yet.
     pub draft: Option<Arc<Drafting>>,
@@ -134,6 +137,8 @@ struct Now {
     dictation: Dictation,
     git: Git,
     effects: Vec<ComposerEffect>,
+    /// What the card said last that the agent did.
+    counted: Option<card::Counted>,
 }
 
 /// What comes from elsewhere.
@@ -229,6 +234,7 @@ impl Composer {
             dictation: Dictation::default(),
             git: Git::default(),
             effects: Vec::new(),
+            counted: None,
         };
         now.look_at_voice();
         if let Some(unsent) = links.draft.as_ref().and_then(|draft| draft.take_unsent()) {
@@ -376,6 +382,11 @@ impl Composer {
     /// Adds text that another part of the chat has.
     pub fn take_in(&self, text: String) {
         self.now().take_in(&text);
+    }
+
+    /// Puts a text in the field, instead of what is there.
+    pub fn write(&self, text: String) {
+        self.now().set_text(&text);
     }
 
     /// Has the agent write the draft better.
@@ -569,6 +580,7 @@ impl Now {
         self.look_at_dictation();
         self.forget();
         let (presence, says) = self.voice();
+        let says = self.invites().unwrap_or(says);
         let context = self.context();
         let percent = context.percent();
         let running = self.seen.turn.running;
@@ -660,27 +672,31 @@ impl Now {
         self.dictation.forget(now);
     }
 
-    /// The words for what the agent is at.
-    fn voice(&self) -> (Presence, String) {
-        let folder = self.session();
-        let folder = folder.map(|session| folder_name(&session.project_path));
+    /// Does something with the names of the servers and sessions.
+    fn with_names<Made>(&self, make: impl FnOnce(Names<'_>) -> Made) -> Made {
         let sessions = &self.sessions.0;
         let agent = |id: &str| {
             let session = sessions.iter().find(|session| session.id == id);
             session.map(|session| session.title.clone())
         };
+        make(Names {
+            server: &|slug| self.server_name(slug),
+            agent: &agent,
+        })
+    }
+
+    /// The words for what the agent is at.
+    fn voice(&self) -> (Presence, String) {
+        let folder = self.session();
+        let folder = folder.map(|session| folder_name(&session.project_path));
         let typing = Typing {
             has_text: self.has_text(),
             folder: folder.filter(|folder| !folder.is_empty()),
             done_in: self.done_in.map(|(took, _)| took),
             is_draft: self.is_draft(),
+            is_fleet: self.links.map.is_some(),
         };
-        let names = Names {
-            server: &|slug| self.server_name(slug),
-            agent: &agent,
-        };
-        let (presence, says) = voice(&self.seen, typing, names);
-        (presence, self.invites().unwrap_or(says))
+        self.with_names(|names| voice(&self.seen, typing, names))
     }
 
     fn does(&self) -> Does {
