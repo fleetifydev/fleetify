@@ -184,8 +184,7 @@ pub fn resolve_bin(id: &str, bin: &str) -> Option<String> {
         "hermes-agent" => resolve_hermes_bin(),
         "grok-build" => resolve_grok_bin(),
         _ if bin.is_empty() => None,
-        _ => which::which(bin)
-            .ok()
+        _ => on_path(id, bin)
             .map(|p| p.to_string_lossy().into_owned())
             .or_else(|| {
                 installer_paths(id, &fleetify_core::user_home())
@@ -196,16 +195,95 @@ pub fn resolve_bin(id: &str, bin: &str) -> Option<String> {
     }
 }
 
+/// The first `bin` on the PATH that is `id`'s command line tool. OpenCode's
+/// desktop app installs itself as `opencode` too: asked for the tool's
+/// commands it opens its window and never answers, so it is passed over.
+fn on_path(id: &str, bin: &str) -> Option<PathBuf> {
+    if id != "opencode" {
+        return which::which(bin).ok();
+    }
+    which::which_all(bin)
+        .ok()?
+        .find(|path| !is_desktop_app(path, bin))
+}
+
+/// Whether the desktop's menu starts `program` as an app with a window, by the
+/// entries that have `name` in their file's name. Nothing is run to find out.
+/// Only Linux has both under one name on the PATH.
+#[cfg(target_os = "linux")]
+fn is_desktop_app(program: &Path, name: &str) -> bool {
+    let Ok(program) = program.canonicalize() else {
+        return false;
+    };
+    let mut roots = vec![
+        user_home().join(".local/share"),
+        PathBuf::from("/usr/local/share"),
+        PathBuf::from("/usr/share"),
+    ];
+    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        roots.extend(std::env::split_paths(&dirs).filter(|dir| dir.is_absolute()));
+    }
+    roots
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root.join("applications")).ok())
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let file = entry.file_name().to_string_lossy().to_lowercase();
+            file.ends_with(".desktop") && file.contains(name)
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|entry| windowed_program(&entry).and_then(|path| path.canonicalize().ok()))
+        .any(|started| started == program)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_desktop_app(_program: &Path, _name: &str) -> bool {
+    false
+}
+
+/// The program that a desktop entry starts in a window of its own: not one for
+/// a terminal, nor one that gets a command, as a launcher for a command line
+/// tool's web page would. Only a full path says for certain which file it is.
+#[cfg(target_os = "linux")]
+fn windowed_program(entry: &str) -> Option<PathBuf> {
+    let mut exec = None;
+    // The keys of the entry itself end where its actions' groups begin.
+    let keys = entry
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['));
+    for (key, value) in keys.filter_map(|line| line.split_once('=')) {
+        match (key.trim(), value.trim()) {
+            ("Terminal", "true") => return None,
+            ("Exec", value) => exec = Some(value),
+            _ => {}
+        }
+    }
+    let exec = exec?;
+    let (program, args) = match exec.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => exec.split_once(char::is_whitespace).unwrap_or((exec, "")),
+    };
+    let is_app = args
+        .split_whitespace()
+        .all(|arg| arg.starts_with(['%', '-']));
+    (is_app && program.starts_with('/')).then(|| PathBuf::from(program))
+}
+
 /// The sign-in command for a person to type in their own terminal: the
 /// catalog's `login_hint`, its binary spelled out as the full path Fleetify
 /// found it at when that isn't on the PATH (OpenClaw's rootless installer
 /// leaves `~/.openclaw/bin` off it), so the command works as shown.
 pub fn terminal_login_hint(spec: &ProviderSpec, resolved: Option<&str>) -> String {
-    let on_path = !spec.bin.is_empty() && which::which(spec.bin).is_ok();
+    let typed = which::which(spec.bin).ok();
+    let is_typed = typed.is_some() && typed == on_path(spec.id, spec.bin);
     hint_with_path(
         spec.login_hint,
         spec.bin,
-        if on_path { None } else { resolved },
+        if is_typed { None } else { resolved },
     )
 }
 
