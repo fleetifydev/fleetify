@@ -2,6 +2,7 @@
 //! (`workspace/panes/files-view.tsx`).
 
 mod dialogs;
+mod find;
 mod text;
 mod tree;
 
@@ -22,6 +23,7 @@ use gpui::{
 };
 use gpui_base::input::{EditorState, InputEvent, InputState};
 
+use self::find::Find;
 use self::text::Written;
 use super::quick_menu::{self, placed, At, Entry, QuickMenu, Spot};
 use super::selecting::Selecting;
@@ -53,6 +55,7 @@ pub struct FilesView {
     filter: Entity<InputState>,
     /// The file as text.
     written: Written,
+    find: Find,
     /// The path of the Markdown file whose page doesn't show, but its text.
     as_text: Option<String>,
     page: Page,
@@ -105,6 +108,7 @@ impl FilesView {
             settings,
             filter,
             written: Written::new(settings, window, cx),
+            find: Find::new(window, cx),
             as_text: None,
             page: Page {
                 selecting: Selecting::new(cx),
@@ -155,6 +159,10 @@ impl FilesView {
         let is_other = before.map(|file| &file.path) != now.file.as_ref().map(|file| &file.path);
         let was_asked = before.and_then(|file| file.line);
         if is_other {
+            self.find.is_open = false;
+            self.written
+                .editor()
+                .update(cx, |editor, cx| editor.close_search(cx));
             self.page.scroll.reset();
             self.page.selecting.texts.clear();
         }
@@ -226,6 +234,12 @@ impl FilesView {
             filter.read(cx).focus_handle(cx).focus(window, cx);
             filter.update(cx, |filter, cx| filter.select_all(window, cx));
         });
+    }
+
+    fn save(&self) {
+        if let Some(files) = &self.files {
+            files.save();
+        }
     }
 
     // ── The menus ──
@@ -320,6 +334,15 @@ impl FilesView {
             this.set(|settings| settings.wraps = !settings.wraps, cx);
             this.written.set(this.settings, window, cx);
         });
+        let saves = Self::act(cx, |this, _, cx| {
+            this.set(
+                |settings| settings.saves_itself = !settings.saves_itself,
+                cx,
+            );
+            if let Some(files) = &this.files {
+                files.set_saves_itself(this.settings.saves_itself);
+            }
+        });
         let tabs = [2, 4, 8].map(|tab| {
             let set = Self::act(cx, move |this, window, cx| {
                 this.set(|settings| settings.tab = tab, cx);
@@ -335,6 +358,7 @@ impl FilesView {
             Entry::new("Collapse all folders", fold).disabled(!self.now.is_any_open),
             Entry::Line,
             Entry::new("Word wrap", wrap).ticked(settings.wraps),
+            Entry::new("Auto save", saves).ticked(settings.saves_itself),
             Entry::page("Tab size", tabs.into()).noted(settings.tab.to_string()),
             Entry::page("More settings", self.file_entries(cx)),
         ]);
@@ -347,7 +371,19 @@ impl FilesView {
         let relative = file.map(|file| file.relative.clone()).unwrap_or_default();
         let shows = path.clone().unwrap_or_else(|| self.root().to_owned());
         let (none, whole) = (path.is_none(), path.unwrap_or_default());
+        let is_mac = cfg!(target_os = "macos");
+        let keys = |mac: &'static str, other: &'static str| if is_mac { mac } else { other };
         vec![
+            Entry::new("Save now", Self::act(cx, |this, _, _| this.save()))
+                .keyed(keys("⌘S", "Ctrl+S"))
+                .disabled(!file.is_some_and(|file| file.is_unsaved)),
+            Entry::new(
+                "Find in file",
+                Self::act(cx, |this, window, cx| this.find(window, cx)),
+            )
+            .keyed(keys("⌘F", "Ctrl+F"))
+            .disabled(none || self.shows_page()),
+            Entry::Line,
             Entry::new(
                 "Copy path",
                 Self::act(cx, move |_, _, cx| Self::copy(&whole, cx)),
@@ -447,6 +483,17 @@ impl FilesView {
             Some(file) => titled(names, file.path.clone()).into_any_element(),
             None => names.into_any_element(),
         };
+        let dot = file.filter(|file| file.is_unsaved).map(|_| {
+            let dot = div()
+                .id("unsaved")
+                .flex_none()
+                .size(px(7.0))
+                .ml(px(-2.0))
+                .rounded_full()
+                .bg(palette.high())
+                .opacity(0.7);
+            titled(dot, "Unsaved changes")
+        });
         let page = file.filter(|file| is_markdown(&file.path)).map(|file| {
             let (path, shows) = (file.path.clone(), self.shows_page());
             let (name, which) = if shows {
@@ -508,6 +555,7 @@ impl FilesView {
             .border_b_1()
             .border_color(hsla(palette.theme.color.border.subtle))
             .child(names)
+            .children(dot)
             .child(div().flex_1())
             .child(
                 div()
@@ -577,6 +625,68 @@ impl FilesView {
         self.written
             .element(self.settings, palette, window, cx)
             .into_any_element()
+    }
+
+    /// Says that what was written couldn't be saved, and that it isn't lost.
+    fn save_trouble(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let file = self.now.file.as_ref()?;
+        let (why, is_conflict) = (file.save_trouble.as_ref()?, file.is_conflict);
+        let act = |name: &'static str| {
+            pressable(name, name)
+                .flex_none()
+                .px(px(9.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(hsla(palette.theme.color.border.strong))
+                .text_color(palette.med())
+                .font_weight(FontWeight::MEDIUM)
+                .child(label(name))
+        };
+        let again = act(if is_conflict {
+            "Save mine"
+        } else {
+            "Try again"
+        })
+        .on_click(cx.listener(|this, _, _, _| this.save()));
+        let other = is_conflict.then(|| {
+            act("Take the new one").on_click(cx.listener(|this, _, _, _| {
+                if let Some(files) = &this.files {
+                    files.discard();
+                }
+            }))
+        });
+        let (why, under) = if is_conflict {
+            (why.clone(), "Yours isn't saved yet. Which one stays?")
+        } else {
+            (format!("Couldn't save: {why}"), "Your edits are kept.")
+        };
+        let says = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_color(palette.med())
+                    .child(SharedString::from(why)),
+            )
+            .child(SharedString::from(under));
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(hsla(palette.theme.color.border.subtle))
+                .bg(palette.fg(0.03))
+                .text_size(px(11.5))
+                .text_color(palette.dim())
+                .child(says)
+                .child(div().flex().gap(px(8.0)).child(again).children(other)),
+        )
     }
 
     /// The line beside the tree, which makes it wider.
@@ -718,10 +828,16 @@ impl Render for FilesView {
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 let held = keys.modifiers;
-                if keys.key == "p" && held.secondary(cx) && !held.shift && !held.alt {
-                    cx.stop_propagation();
-                    this.go_to_filter(window, cx);
+                if !held.secondary(cx) || held.shift || held.alt {
+                    return;
                 }
+                match keys.key.as_str() {
+                    "p" => this.go_to_filter(window, cx),
+                    "s" => this.save(),
+                    "f" => this.find(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
             }))
             .child(measured)
             .child(bar);
@@ -762,7 +878,18 @@ impl Render for FilesView {
                 .border_color(line)
                 .shadow(vec![shadow])
         });
-        let file = div().relative().flex_1().min_w_0().h_full().child(file);
+        let trouble = self.save_trouble(palette, cx);
+        let find = self.find_rows(palette, window, cx);
+        let file = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(trouble)
+            .children(find)
+            .child(div().flex_1().min_h_0().child(file));
         let is_pulled = self.pulled.is_some();
         let body = div()
             .relative()

@@ -173,6 +173,12 @@ final class ComposerModel {
         return isDone
     }
 
+    /// Puts words where the caret is, and the keyboard there.
+    func putIn(_ words: String) {
+        act { $0.putIn(words: words) }
+        focus()
+    }
+
     /// Gives the field the keyboard, or once no dialog has it any more.
     func focus() {
         waitsForKeyboard = isUnderDialog()

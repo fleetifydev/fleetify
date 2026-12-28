@@ -15,8 +15,12 @@ final class FilesModel {
     /// The text of the file that shows, and its colours once they are known.
     private(set) var text = ""
     private(set) var colors: [[CodeRun]] = []
-    /// Another number means another text or other colours.
+    /// Another number means another text than what the user wrote.
     private(set) var stamp = 0
+    /// Another number means other colours.
+    private(set) var colorStamp = 0
+    /// What finds in the text that shows.
+    @ObservationIgnored weak var writer: FileTextView?
     /// The Markdown file whose text shows, and not its page.
     private(set) var asText: String?
     /// Another number has the keyboard go to the field over the tree.
@@ -40,6 +44,9 @@ final class FilesModel {
     @ObservationIgnored private let book: FileBook?
     @ObservationIgnored private var shown: Shown?
     @ObservationIgnored private var painted: (shown: Shown, isDark: Bool)?
+    /// How often the user wrote in it.
+    @ObservationIgnored private var typed = 0
+    @ObservationIgnored private var isDark = true
 
     private struct Shown: Equatable {
         let path: String
@@ -85,23 +92,54 @@ final class FilesModel {
         shown = now
         text = now == nil ? "" : book?.text() ?? ""
         painted = nil
+        typed += 1
         stamp += 1
     }
 
     /// Looks for the colours of the text, if they aren't known.
-    func paint(isDark: Bool) {
+    func paint(isDark: Bool, waits: Bool = false) {
         guard let shown, painted?.shown != shown || painted?.isDark != isDark else { return }
-        painted = (shown, isDark)
-        let text = text
+        (painted, self.isDark) = ((shown, isDark), isDark)
+        let (text, typed) = (text, typed)
         Task {
+            // The user can go on writing.
+            if waits { try? await Task.sleep(for: .milliseconds(120)) }
+            guard typed == self.typed else { return }
             let found = await Task.detached(priority: .userInitiated) {
                 colorFile(text: text, path: shown.path, isDark: isDark)
             }.value
-            guard let painted, painted.shown == shown, painted.isDark == isDark else { return }
+            guard let painted, painted.shown == shown, painted.isDark == isDark, typed == self.typed else { return }
             colors = found
-            stamp += 1
+            colorStamp += 1
         }
     }
+
+    // MARK: Writing
+
+    /// The user wrote in the file, which has this text now.
+    func typed(_ text: String) {
+        guard let shown else { return }
+        self.text = text
+        typed += 1
+        book?.edit(path: shown.path, text: text, savesItself: settings.savesItself)
+        painted = nil
+        paint(isDark: isDark, waits: true)
+    }
+
+    func save() { book?.save() }
+
+    /// Drops what the user wrote in the file, and reads it again.
+    func discard() { book?.discard() }
+
+    func turnSaving() {
+        set(settings.with(savesItself: !settings.savesItself))
+        book?.setSavesItself(savesItself: settings.savesItself)
+    }
+
+    /// Whether there is a text to find something in.
+    var canFind: Bool { file?.hasText == true && !showsPage }
+
+    func find() { if canFind { writer?.find() } }
 
     // MARK: The file
 
@@ -175,11 +213,12 @@ final class FilesModel {
 
 extension FilesSettings {
     func with(
-        hasTree: Bool? = nil, place: TreePlace? = nil, width: UInt16? = nil, wraps: Bool? = nil, tab: UInt8? = nil
+        hasTree: Bool? = nil, place: TreePlace? = nil, width: UInt16? = nil, wraps: Bool? = nil,
+        savesItself: Bool? = nil, tab: UInt8? = nil
     ) -> Self {
         FilesSettings(
             hasTree: hasTree ?? self.hasTree, place: place ?? self.place, width: width ?? self.width,
-            wraps: wraps ?? self.wraps, savesItself: savesItself, tab: tab ?? self.tab
+            wraps: wraps ?? self.wraps, savesItself: savesItself ?? self.savesItself, tab: tab ?? self.tab
         )
     }
 }
@@ -192,6 +231,13 @@ extension AppModel {
         core.openFile(sessionId: session, path: path, line: line)
         workspace.needFiles(of: session)
         workspace.open(.files)
+    }
+
+    /// Names lines of the file that shows in the message that is being written.
+    func addToChat(_ lines: ClosedRange<Int>, of files: FilesModel) {
+        guard let file = files.file else { return }
+        let named = lines.count > 1 ? "\(lines.lowerBound)-\(lines.upperBound)" : "\(lines.lowerBound)"
+        composer?.putIn("`\(file.relative):\(named)`")
     }
 
     func askToCreate(in folder: String, isFolder: Bool, _ files: FilesModel) {

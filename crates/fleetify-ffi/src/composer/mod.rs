@@ -320,6 +320,11 @@ impl Composer {
         self.now().typed(text, caret);
     }
 
+    /// Puts words where the caret is.
+    pub fn put_in(&self, words: &str) {
+        self.now().put_in_heard(words);
+    }
+
     /// Enter: picks, answers, sends, queues or stops.
     pub fn enter(&self) {
         let mut now = self.now();

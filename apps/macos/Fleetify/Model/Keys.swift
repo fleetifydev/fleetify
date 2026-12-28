@@ -135,10 +135,14 @@ extension AppModel {
             panel.stopCorrecting()
             return true
         }
-        if held == .command, key == "p", showsWorkspace, workspace.now.front == .files,
-            composer?.holds(field) != true
+        if held == .command, showsWorkspace, workspace.now.front == .files, composer?.holds(field) != true,
+            let files = workspace.files, ["p", "s", "f"].contains(key)
         {
-            workspace.files?.goToFilter()
+            switch key {
+            case "p": files.goToFilter()
+            case "s": files.save()
+            default: files.find()
+            }
             return true
         }
         if workspaceHolds(field) {
@@ -147,6 +151,8 @@ extension AppModel {
                 // It is for nothing in the chat beside.
                 if let editor { workspace.memories?.cancel(editor) }
                 if workspace.now.front == .files, let files = workspace.files {
+                    // The bar that finds closes itself.
+                    if files.writer?.isFinding == true { return false }
                     if files.query.isEmpty { event.window?.makeFirstResponder(nil) } else { files.query = "" }
                 }
                 if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {

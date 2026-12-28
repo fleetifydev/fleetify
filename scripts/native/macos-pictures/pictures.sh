@@ -430,6 +430,10 @@ sleep 2
 hand key down
 hand key return
 picture files-text 4
+hand key f cmd
+sleep 1
+picture files-find
+hand key escape
 hand key p cmd
 sleep 1
 hand type SHOP

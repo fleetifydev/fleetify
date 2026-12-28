@@ -199,7 +199,13 @@ impl Composer {
         })
     }
 
-    fn put_in_heard(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts words where the caret is, and the keyboard there.
+    pub(super) fn put_in_heard(
+        &mut self,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let caret = self.field.read(cx).selected_range().start;
         let (text, caret) = put_in(&self.text, caret, words);
         self.set_text_at(&text, caret, window, cx);
