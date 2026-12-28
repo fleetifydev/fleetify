@@ -38,6 +38,7 @@ mod theme;
 mod title_bar;
 mod tour;
 mod ui;
+mod workspace;
 
 use std::sync::Arc;
 

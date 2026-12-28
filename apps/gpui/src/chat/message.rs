@@ -353,7 +353,8 @@ fn agent_row(
         SubagentStatus::Failed => AgentStatus::Failed,
         SubagentStatus::Stopped => AgentStatus::Stopped,
     });
-    agent(title, status, ink, window, cx)
+    let run = known.map(|known| known.id.clone());
+    agent(title, status, run, ink, window, cx)
 }
 
 /// A turn's work, folded, under its answer.

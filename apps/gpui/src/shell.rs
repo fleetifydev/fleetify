@@ -8,6 +8,7 @@ use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::navigation::Page;
 use fleetify_viewmodel::sessions::list::Entry;
 use fleetify_viewmodel::tour::Spot;
+use fleetify_viewmodel::workspace::View;
 use gpui::{
     actions, div, prelude::*, px, AnyView, App, Context, CursorStyle, Decorations, DragMoveEvent,
     Empty, Entity, FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, MouseButton,
@@ -39,6 +40,7 @@ use crate::ui::motion::over;
 use crate::ui::nudged;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip;
+use crate::workspace::{self, WorkspacePanel};
 
 actions!(
     fleetify,
@@ -47,6 +49,8 @@ actions!(
         /// Closes what is open, or goes back to Fleet.
         Cancel,
         ArchiveSession,
+        /// Shows or hides what is open beside the chat.
+        TogglePanel,
         NewSession,
         OpenPalette,
         OpenSettings
@@ -58,6 +62,11 @@ actions!(
 #[action(namespace = fleetify, no_json)]
 pub struct OpenNth(pub u8);
 
+/// Opens a view beside the chat.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = fleetify, no_json)]
+pub struct OpenView(pub View);
+
 /// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
 pub fn bind_keys(cx: &mut App) {
     chat::bind_keys(cx);
@@ -68,6 +77,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", OpenPalette, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-t", NewSession, None),
+        KeyBinding::new("ctrl-shift-.", TogglePanel, None),
+        KeyBinding::new("ctrl-shift->", TogglePanel, None),
+        KeyBinding::new("ctrl-shift-d", OpenView(View::Changes), None),
+        KeyBinding::new("ctrl-shift-p", OpenView(View::Browser), None),
+        KeyBinding::new("ctrl-shift-b", OpenView(View::Browser), None),
+        KeyBinding::new("ctrl-shift-f", OpenView(View::Files), None),
+        KeyBinding::new("ctrl-`", OpenView(View::Terminal), None),
+        KeyBinding::new("ctrl-;", OpenView(View::SideChat), None),
         KeyBinding::new("escape", Cancel, Some("Shell")),
     ]);
     const NTHS: [&str; 9] = [
@@ -75,6 +92,27 @@ pub fn bind_keys(cx: &mut App) {
     ];
     let nths = (1..).zip(NTHS);
     cx.bind_keys(nths.map(|(nth, keys)| KeyBinding::new(keys, OpenNth(nth), None)));
+}
+
+/// How far a panel has come in this frame, and how much of it shows.
+#[derive(Clone, Copy)]
+struct Comes {
+    slid: f32,
+    shows: f32,
+}
+
+impl Comes {
+    fn now(panel: &'static str, is_open: bool, window: &mut Window, cx: &mut App) -> Self {
+        let whole = if is_open { 1.0 } else { 0.0 };
+        window.with_id(panel, |window| {
+            let moves = over(PANEL_MOVES, easing::SNAP);
+            let fades = over(PANEL_FADES, easing::EASE);
+            Self {
+                slid: transition("slid", whole, moves, window, cx),
+                shows: transition("shows", whole, fades, window, cx),
+            }
+        })
+    }
 }
 
 /// The sidebar's edge, while it is dragged.
@@ -105,6 +143,8 @@ pub struct Shell {
     fleet: Option<Entity<FleetPage>>,
     /// The panel beside it, from when it is first open.
     panel: Option<Entity<FleetPanel>>,
+    /// What is open beside the chat, from when it is first open.
+    workspace: Option<Entity<WorkspacePanel>>,
     /// The settings, while they are over the rest.
     settings: Option<Entity<SettingsPage>>,
     /// The library, while it is. The settings may be over it.
@@ -167,6 +207,7 @@ impl Shell {
             chat: None,
             fleet: None,
             panel: None,
+            workspace: None,
             settings: None,
             library: None,
             plugins: None,
@@ -322,8 +363,7 @@ impl Shell {
         self.fleet.clone()
     }
 
-    /// The panel beside Fleet's page, as much of it as shows in this frame. It
-    /// keeps its width while it opens, against the window's edge.
+    /// The panel beside Fleet's page, as much of it as shows in this frame.
     fn panel(
         &mut self,
         page: &Entity<FleetPage>,
@@ -337,23 +377,9 @@ impl Shell {
             (state.panel_open, state.panel_in(whole))
         };
         let is_open = is_open && !page.read(cx).is_in_agent(cx);
-        let whole = if is_open { 1.0 } else { 0.0 };
-        let slid = transition(
-            "panel slid",
-            whole,
-            over(PANEL_MOVES, easing::SNAP),
-            window,
-            cx,
-        );
-        let shows = transition(
-            "panel shows",
-            whole,
-            over(PANEL_FADES, easing::EASE),
-            window,
-            cx,
-        );
+        let comes = Comes::now("panel", is_open, window, cx);
         // A new width holds at once: only opening and closing take their time.
-        let takes = slid * width;
+        let takes = comes.slid * width;
         self.state.update(cx, |state, _| state.panel_takes = takes);
         if self.panel.is_none() && is_open {
             // It comes in by itself if it was open before the page was.
@@ -363,10 +389,55 @@ impl Shell {
         }
         let panel = self.panel.clone()?;
         panel.update(cx, |panel, cx| panel.set_shown(is_open, width, cx));
-        if takes <= 0.0 {
-            return None;
+        (takes > 0.0).then(|| Self::beside(panel.into(), comes, width, is_open, palette, cx))
+    }
+
+    /// What is open beside the chat, likewise. It is kept while it is hidden.
+    fn workspace(
+        &mut self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let whole = f32::from(window.viewport_size().width);
+        let (session, is_open, is_wide, width) = {
+            let state = self.state.read(cx);
+            let workspace = &state.workspace;
+            let width = if workspace.is_wide() {
+                (whole - PAGE_GAP) / 2.0
+            } else {
+                state.panel_in(whole)
+            };
+            let session = state.open()?.id.clone();
+            (session, workspace.is_open(), workspace.is_wide(), width)
+        };
+        let comes = Comes::now("workspace", is_open, window, cx);
+        let takes = comes.slid * width;
+        self.state
+            .update(cx, |state, _| state.workspace_takes = takes);
+        let is_of = |shown: &Entity<WorkspacePanel>| shown.read(cx).is_of(&session);
+        if !self.workspace.as_ref().is_some_and(is_of) {
+            self.workspace = None;
+            if is_open {
+                let state = self.state.clone();
+                self.workspace = Some(cx.new(|cx| WorkspacePanel::new(state, &session, cx)));
+            }
         }
-        let edge = is_open.then(|| {
+        let shown = self.workspace.clone()?;
+        let has_edge = is_open && !is_wide;
+        (takes > 0.0).then(|| Self::beside(shown.into(), comes, width, has_edge, palette, cx))
+    }
+
+    /// A panel against the window's edge. It keeps its width while it opens.
+    fn beside(
+        panel: AnyView,
+        comes: Comes,
+        width: f32,
+        has_edge: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let edge = has_edge.then(|| {
             div()
                 .id("panel-edge")
                 .absolute()
@@ -384,25 +455,23 @@ impl Shell {
                 )
                 .on_drag(PanelEdge, |_, _, _, cx| cx.new(|_| Empty))
         });
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .w(px(takes))
-                .h_full()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(-PANEL_SLIDES * (1.0 - slid)))
-                        .w(px(width))
-                        .opacity(shows)
-                        .child(panel.cached(StyleRefinement::default().size_full())),
-                )
-                .children(edge),
-        )
+        div()
+            .relative()
+            .flex_none()
+            .w(px(comes.slid * width))
+            .h_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-PANEL_SLIDES * (1.0 - comes.slid)))
+                    .w(px(width))
+                    .opacity(comes.shows)
+                    .child(panel.cached(StyleRefinement::default().size_full())),
+            )
+            .children(edge)
     }
 
     /// Fleet's map, when a key that was pressed is for it: nothing is open over
@@ -559,7 +628,9 @@ impl Render for Shell {
         let palette = palette(window, cx);
         let (width, is_open) = {
             let state = self.state.read(cx);
-            (state.sidebar_width, state.sidebar_open)
+            // What is as wide as it gets has its room.
+            let is_open = state.sidebar_open && !state.has_wide_workspace();
+            (state.sidebar_width, is_open)
         };
         let settings = self.settings(window, cx);
         let library = self.library(window, cx);
@@ -598,7 +669,8 @@ impl Render for Shell {
                 if let Some(chat) = self.chat(window, cx) {
                     self.fleet = None;
                     self.panel = None;
-                    return below.child(chat);
+                    let workspace = self.workspace(palette, window, cx);
+                    return below.child(chat).children(workspace);
                 }
                 if let Some(plugins) = plugins {
                     self.fleet = None;
@@ -704,6 +776,19 @@ impl Render for Shell {
                         state.archive(&id, cx);
                     }
                 });
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
+                if !this.is_busy(cx) && this.state.read(cx).open().is_some() {
+                    workspace::toggle(&this.state, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, OpenView(view): &OpenView, _, cx| {
+                let has_it = workspace::listed(this.state.read(cx)).contains(view);
+                if !this.is_busy(cx) && this.state.read(cx).open().is_some() && has_it {
+                    this.state.update(cx, |state, cx| {
+                        state.change_workspace(|workspace| workspace.open(*view), cx);
+                    });
+                }
             }))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 if !this.is_busy(cx) {

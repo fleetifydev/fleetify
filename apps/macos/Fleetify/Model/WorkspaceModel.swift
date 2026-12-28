@@ -1,0 +1,131 @@
+import AppKit
+import FleetifyCore
+import Observation
+
+/// What is open beside a chat: one for all sessions, for as long as the app
+/// runs.
+@MainActor
+@Observable
+final class WorkspaceModel {
+    private(set) var now: WorkspaceLook
+    /// The run of an agent that shows, for as long as that one does.
+    private(set) var run: Run?
+    @ObservationIgnored private let core: Core
+    @ObservationIgnored private let own = Workspace()
+
+    /// What an agent does that the one of a session started.
+    struct Run {
+        let session: String
+        let agent: String
+        let chat: ChatModel
+    }
+
+    init(core: Core) {
+        self.core = core
+        now = own.look()
+    }
+
+    /// Changes which views are open.
+    func change(_ change: (Workspace) -> Void) {
+        change(own)
+        let next = own.look()
+        if next != now { now = next }
+    }
+
+    func open(_ view: WorkspaceView) { change { $0.open(view: view) } }
+
+    /// A click on a view that is open closes it.
+    func turn(_ view: WorkspaceView) {
+        let isOpen = now.isOpen && now.views.contains(view)
+        change { isOpen ? $0.closeView(view: view) : $0.open(view: view) }
+    }
+
+    /// Shows the run of `agent`, which the one of `session` started.
+    func openRun(of agent: String, in session: String) {
+        core.lookAtAgent(sessionId: session, agentId: agent)
+        open(.agent)
+    }
+
+    /// The run of `agent` as a chat of its own.
+    func show(_ agent: String, of session: String) {
+        if run?.agent == agent, run?.session == session { return }
+        run = Run(session: session, agent: agent, chat: ChatModel(runOf: agent, in: session, core: core))
+    }
+}
+
+extension WorkspaceView {
+    var icon: Glyph {
+        switch self {
+        case .changes: .fileDiff
+        case .browser: .globe
+        case .files: .folderOpen
+        case .terminal: .terminal
+        case .tasks: .listTodo
+        case .memories: .layers
+        case .sideChat: .messagesSquare
+        case .agent: .sparkles
+        }
+    }
+
+    /// The keys that open it.
+    var keys: String? {
+        switch self {
+        case .changes: "⇧⌘D"
+        case .browser: "⇧⌘B"
+        case .files: "⇧⌘F"
+        case .terminal: "⌃`"
+        case .sideChat: "⌘;"
+        case .tasks, .memories, .agent: nil
+        }
+    }
+
+    var name: String { workspaceViewName(view: self) }
+}
+
+extension AppModel {
+    /// It is open beside the chat that shows.
+    var showsWorkspace: Bool { workspace.now.isOpen && chat != nil && !showsFleet }
+
+    /// It has the sidebar's room too.
+    var hasWideWorkspace: Bool { showsWorkspace && workspace.now.isWide }
+
+    var showsSidebar: Bool { isSidebarOpen && !hasWideWorkspace }
+
+    /// How wide it is in a window `whole` points wide.
+    func workspaceWidth(in whole: CGFloat) -> CGFloat {
+        hasWideWorkspace ? (whole - 8) / 2 : panelWidth(in: whole)
+    }
+
+    /// The views that the open session has.
+    var workspaceViews: [WorkspaceEntry] {
+        guard let chat else { return [] }
+        let folder = sessions.facts(sessionId: chat.session)?.folder ?? ""
+        return workspaceEntries(isStarted: chat.draft == nil, folder: folder)
+    }
+
+    func turnViews(by button: CGRect, below: CGFloat) {
+        if case .views = menu { return closeMenu() }
+        open(.views(by: button, below: below))
+    }
+
+    /// Does what a key means beside a chat. Whether it means anything there.
+    func workspaceTakes(_ key: String, _ held: NSEvent.ModifierFlags, isRepeat: Bool) -> Bool {
+        guard chat != nil, !showsFleet else { return false }
+        if held == [.command, .shift], key == "." || key == ">" {
+            if !isRepeat { workspace.change { $0.toggle() } }
+            return true
+        }
+        let view: WorkspaceView? =
+            switch (held, key) {
+            case ([.command, .shift], "d"): .changes
+            case ([.command, .shift], "p"), ([.command, .shift], "b"): .browser
+            case ([.command, .shift], "f"): .files
+            case (.control, "`"): .terminal
+            case (.command, ";"): .sideChat
+            default: nil
+            }
+        guard let view, workspaceViews.contains(where: { $0.view == view }) else { return false }
+        if !isRepeat { workspace.open(view) }
+        return true
+    }
+}

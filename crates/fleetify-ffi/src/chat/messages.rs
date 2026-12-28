@@ -142,6 +142,8 @@ pub enum ChatPiece {
     Agent {
         title: String,
         status: Option<AgentRun>,
+        /// The ID of the agent, while its run is known.
+        run: Option<String>,
     },
     Card {
         card: ChatCard,
@@ -418,6 +420,7 @@ fn pieces(message: &Message, part: Range<usize>, known: &Known) -> Vec<ChatPiece
                     title: agent
                         .map_or_else(|| agent_task(call.input), |agent| agent.description.clone()),
                     status: agent.map(|agent| agent.status),
+                    run: agent.map(|agent| agent.id.clone()),
                 });
             } else {
                 run.push(call);

@@ -50,6 +50,7 @@ enum Glyph: String {
     case fileText = "file-text"
     case folder
     case folderGit = "folder-git-2"
+    case fileDiff = "file-diff"
     case folderOpen = "folder-open"
     case funnel
     case gauge
@@ -72,9 +73,12 @@ enum Glyph: String {
     case lock
     case logIn = "log-in"
     case logOut = "log-out"
+    case layers
+    case listTodo = "list-todo"
     case maximize = "maximize-2"
     case messageCircle = "message-circle"
     case messageSquare = "message-square"
+    case minimize = "minimize-2"
     case messagesSquare = "messages-square"
     case mic
     case minus

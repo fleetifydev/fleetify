@@ -242,6 +242,18 @@ impl Core {
         Arc::new(Chat::open(self, &session_id))
     }
 
+    /// What the agent `agent_id` does that the one of `session_id` started, as a
+    /// chat of its own.
+    pub fn agent_run(&self, session_id: &str, agent_id: &str) -> Arc<Chat> {
+        Arc::new(Chat::of_run(self, session_id, agent_id))
+    }
+
+    /// Looks at the run of the agent `agent_id` that the one of `session_id`
+    /// started.
+    pub fn look_at_agent(&self, session_id: &str, agent_id: &str) {
+        self.view_models.chats.look_at(session_id, agent_id);
+    }
+
     /// Fleet's map, for as long as it shows. `ruler` measures its texts, and
     /// `is_reduced` says that the user asked for less motion.
     pub fn fleet_map(&self, ruler: Arc<dyn FleetRuler>, is_reduced: bool) -> Arc<FleetMap> {
