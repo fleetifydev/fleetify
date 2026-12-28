@@ -1,6 +1,6 @@
 //! What Swift sees of a composer.
 
-use fleetify_viewmodel::agents::modes::Tone;
+use fleetify_viewmodel::agents::modes::{Lock as ModeLock, Tone};
 use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
@@ -451,6 +451,8 @@ pub struct ComposerChoices {
     /// The group that the session's model is in.
     pub group: Option<String>,
     pub modes: Vec<ModeChoice>,
+    /// What is said under the modes.
+    pub modes_note: String,
     pub efforts: Vec<EffortChoice>,
     /// Drafts can be written better in this build.
     pub has_enhancer: bool,
@@ -494,8 +496,8 @@ pub struct ModeChoice {
     pub short: String,
     pub tone: Tone,
     pub is_on: bool,
-    /// The settings don't allow it.
-    pub is_locked: bool,
+    /// Why it can't be picked.
+    pub lock: Option<ModeLock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

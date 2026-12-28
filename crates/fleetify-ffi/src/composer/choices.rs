@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use fleetify_client::protocol::{Session, SessionChange};
 use fleetify_viewmodel::agents::models::{self, effort_label, group_of, step_effort, AUTO};
-use fleetify_viewmodel::agents::modes::{self, is_allowed, permission_of, Mode};
+use fleetify_viewmodel::agents::modes::{self, permission_of, Mode};
 use fleetify_viewmodel::agents::{Group, Lineup, Model};
+use fleetify_viewmodel::remote::run::ModeCap;
 
 use super::state::{ComposerChoices, EffortChoice, ModeChoice, ModelChoice, ModelGroup};
 use super::{same, Came, Now};
@@ -19,6 +20,8 @@ pub(super) struct Choices {
     listed: Vec<(String, String)>,
     groups: Vec<Group>,
     modes: Vec<Mode>,
+    /// What the server that it runs on lets it do.
+    cap: Option<ModeCap>,
     /// The levels of effort its model has.
     efforts: Vec<String>,
     /// The model's name.
@@ -61,7 +64,8 @@ impl Choices {
             short: mode.short().into_owned(),
             tone: mode.tone(),
             is_on,
-            is_locked: !is_on && !is_allowed(&mode.id, self.lineup.bypass_allowed),
+            lock: modes::lock(mode, self.lineup.bypass_allowed, self.cap.as_ref())
+                .filter(|_| !is_on),
         }
     }
 
@@ -112,12 +116,19 @@ impl Now {
                 sessions.find(|session| session.id == id).cloned()
             }
         };
+        let cap = {
+            let known = links.remote.watch();
+            let known = known.borrow();
+            let session = session.as_deref();
+            session.and_then(|session| ModeCap::of(session, &known.servers))
+        };
         let models = self.seen.models.iter().flat_map(|listed| &listed.models);
         let listed: Vec<_> = models
             .map(|model| (model.id.clone(), model.label.clone()))
             .collect();
         let had = &self.choices;
         let is_known = same(had.session.as_ref(), session.as_ref())
+            && had.cap == cap
             && had.lineup == lineup
             && had.listed == listed
             && self.choices_number > 0;
@@ -150,6 +161,7 @@ impl Now {
             model: models::label(&groups, agent, model),
             context_window: lineup.context_window(agent, model),
             modes,
+            cap,
             groups,
             session,
             lineup,
@@ -223,7 +235,8 @@ impl Now {
         let Some(mode) = choices.mode() else {
             return false;
         };
-        if let Some(next) = modes::next(&choices.modes, &mode.id, choices.lineup.bypass_allowed) {
+        let (bypass, cap) = (choices.lineup.bypass_allowed, choices.cap.as_ref());
+        if let Some(next) = modes::next(&choices.modes, &mode.id, bypass, cap) {
             self.set_mode(&next.id);
         }
         true
@@ -282,6 +295,7 @@ impl Now {
             mode: choices.mode().map(|mode| choices.mode_choice(mode)),
             groups: groups.unwrap_or_default(),
             group: on.map(|group| group.id.clone()),
+            modes_note: modes::note(choices.cap.as_ref()),
             modes: choices
                 .modes
                 .iter()
