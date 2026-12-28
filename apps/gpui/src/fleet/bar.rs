@@ -62,7 +62,7 @@ impl Toolbar {
             scene,
             bar: None,
             exchange: Exchange::default(),
-            peek: Peek::default(),
+            peek: Peek::new(cx),
             more: Rc::default(),
         };
         this.listen(transcript, cx);
@@ -78,7 +78,10 @@ impl Toolbar {
         }
         let has_spoken = exchange.has_spoken();
         if exchange.is_empty() {
-            self.peek = Peek::default();
+            self.peek = Peek::new(cx);
+        } else if exchange.asked != self.exchange.asked {
+            // The answer to that is another text.
+            self.peek.unselect();
         }
         self.exchange = exchange;
         self.scene
@@ -101,7 +104,7 @@ impl Toolbar {
         if self.bar != bar {
             if !matches!(&bar, Some(Bar { head: Some(head), .. }) if head.who == Who::Fleet { all: None })
             {
-                self.peek = Peek::default();
+                self.peek = Peek::new(cx);
             }
             self.bar = bar;
             cx.notify();

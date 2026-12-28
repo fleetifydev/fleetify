@@ -268,16 +268,17 @@ struct PluginChangelogView: View {
     var body: some View {
         switch changelog {
         case .none: PluginNote("No changelog published.", look.low)
-        case .plain(let text): PluginPaper { PluginProse(page: page, text: text) }
+        case .plain(let text): PluginPaper { PluginProse(page: page, text: text) }.selectsTexts()
         case .releases(let all):
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(all.enumerated()), id: \.offset) { nth, release in
                     if nth > 0 {
                         look.theme.color.border.sidebar.frame(height: 1).padding(.top, 18).padding(.bottom, 18)
                     }
-                    ReleaseView(page: page, release: release)
+                    ReleaseView(page: page, release: release).place(nth)
                 }
             }
+            .selectsTexts()
         }
     }
 }
@@ -306,7 +307,7 @@ private struct ReleaseView: View {
                     }
                 }
             }
-            ForEach(Array(release.parts.enumerated()), id: \.offset) { _, part in changes(part) }
+            ForEach(Array(release.parts.enumerated()), id: \.offset) { nth, part in changes(part).place(nth) }
         }
     }
 
@@ -318,11 +319,12 @@ private struct ReleaseView: View {
                     .padding(.bottom, 6)
             }
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(part.items.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(part.items.enumerated()), id: \.offset) { nth, item in
                     HStack(alignment: .top, spacing: 8) {
                         Line("–", 13, leading: 1.5).foregroundStyle(look.ghost).frame(width: 8, alignment: .leading)
                         PluginProse(page: page, text: item, leading: 1.5)
                     }
+                    .place(nth)
                 }
             }
         }

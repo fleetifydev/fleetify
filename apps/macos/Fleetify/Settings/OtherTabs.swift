@@ -139,6 +139,7 @@ struct RulesTab: View {
                     RichText(content: RichContent(shown, 12.5, TextLook(color: look.med, isCode: true), leading: 1.55))
                         .padding(.vertical, 10)
                         .padding(.horizontal, 12)
+                        .selectsTexts()
                 }
                 .background(box(8).fill(look.srf))
                 .clipShape(box(8))

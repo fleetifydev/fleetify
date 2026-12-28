@@ -32,8 +32,8 @@ use crate::ui::button::{pressable, ringed};
 use crate::ui::high;
 use crate::ui::icon::icon;
 use crate::ui::motion::over;
-use crate::ui::selection::Texts;
 use crate::ui::text::{label, paragraph};
+use crate::workspace::selecting::Selecting;
 use fleetify_tokens::motion::easing;
 
 /// How far apart the panels are.
@@ -59,7 +59,7 @@ pub struct RunView {
     followed: Option<Followed>,
     /// The groups of tool calls that are open.
     open: HashSet<SharedString>,
-    texts: Texts,
+    selecting: Selecting,
     kept: Rc<Kept>,
     _redrawn: Task<()>,
 }
@@ -80,7 +80,7 @@ impl RunView {
             room: 0.0,
             followed: None,
             open: HashSet::new(),
-            texts: Texts::default(),
+            selecting: Selecting::new(cx),
             kept: Rc::default(),
         };
         this.follow(cx);
@@ -285,7 +285,7 @@ impl RunView {
         let ink = Ink::new(
             palette,
             mono(cx),
-            self.texts.clone(),
+            self.selecting.texts.clone(),
             self.kept.clone(),
             self.state.clone(),
             session.into(),
@@ -313,7 +313,9 @@ impl RunView {
                 shown.push(gap.children(content));
             }
         }
-        div().flex().flex_col().gap(px(10.0)).children(shown)
+        let all = div().flex().flex_col().gap(px(10.0)).children(shown);
+        self.selecting
+            .in_area(all, |this: &mut Self| &mut this.selecting, cx)
     }
 
     /// Tool calls with nothing said between them, as one line that opens.
@@ -400,6 +402,7 @@ impl RunView {
 impl Render for RunView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const NONE: &str = "No instructions provided.";
+        self.selecting.texts.begin();
         let palette = palette(window, cx);
         let scene = Scene::new(palette, self.routines.known());
         let run = scene.book.run(&self.run).cloned();

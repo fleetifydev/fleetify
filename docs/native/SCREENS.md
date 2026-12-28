@@ -753,7 +753,7 @@ and four ways to start.
 
 - **In the control centre:** the map's look and Fleet's mode, with the mode's name in the
   head of the overview, and the commands for the look, the island and the demo.
-- **In Fleet's last answer:** selecting text, and what Fleet thinks while it answers.
+- **In Fleet's last answer:** what Fleet thinks while it answers.
 - **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
@@ -944,7 +944,8 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 ### What it leaves out
 
 - **In the control centre:** what the GPUI app leaves out there.
-- **On the composer:** what the GPUI app leaves out on its bar.
+- **On the composer:** what the GPUI app leaves out on its bar, and selecting text in Fleet's
+  last answer. It is drawn smaller there, and a press wouldn't find the letters under it.
 - **How the empty map comes in.** All of it is there at once.
 - **The blur** behind what lies over the map. It is solid instead.
 
@@ -1437,7 +1438,7 @@ waits for a press.
 
 ### What it leaves out
 
-- **Selecting text** in a README or a changelog.
+Nothing that today's page has.
 
 ### What differs on purpose
 
@@ -1521,7 +1522,7 @@ The page of a plugin, and what is typed for its secrets, stay while the window i
 
 ### What it leaves out
 
-- **Selecting text** in a README or a changelog, as in [the GPUI app](#plugins).
+Nothing that today's page has.
 
 ### What differs on purpose
 
@@ -1771,7 +1772,6 @@ runs them from its start until the app quits, also while no window is open.
 ### What it leaves out
 
 - **The routines of today's app** and **"Filter",** as in [the GPUI app](#routines).
-- **Selecting text** on the pages of a routine and a run.
 
 ### What differs on purpose
 
@@ -2326,7 +2326,6 @@ back, and the row says why.
 - **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
   arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
   section, which that one doesn't.
-- **Selecting the text of `FLEET.md`** while it isn't being edited.
 
 ### What differs on purpose
 

@@ -11,8 +11,8 @@ use fleetify_viewmodel::chat::Block;
 use fleetify_viewmodel::fleet::bar::{FleetLine, IDLE};
 use gpui::{
     deferred, div, linear_color_stop, linear_gradient, prelude::*, px, relative, Animation,
-    AnimationExt as _, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful,
-    Task, Window,
+    AnimationExt as _, AnyElement, App, Context, Div, FontWeight, MouseButton, SharedString,
+    Stateful, Task, Window,
 };
 
 use super::bar::Toolbar;
@@ -24,9 +24,9 @@ use crate::theme::{cast, curve, hsla, Palette};
 use crate::ui::button::{faded, pressable, ringed};
 use crate::ui::motion::Hover;
 use crate::ui::scroll::SmoothScroll;
-use crate::ui::selection::Texts;
 use crate::ui::text::{label, lettered, paragraph};
 use crate::ui::tooltip::titled;
+use crate::workspace::selecting::Selecting;
 
 const TITLE: &str = "The last reply (click to keep it open)";
 const FADES: Duration = Duration::from_millis(150);
@@ -53,13 +53,30 @@ enum Shows {
 }
 
 /// The last exchange while it shows.
-#[derive(Default)]
 pub struct Peek {
     shows: Option<Shows>,
     turning: Option<Task<()>>,
     scroll: SmoothScroll,
-    texts: Texts,
+    selecting: Selecting,
     kept: Rc<Kept>,
+}
+
+impl Peek {
+    /// One that doesn't show.
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            shows: None,
+            turning: None,
+            scroll: SmoothScroll::default(),
+            selecting: Selecting::new(cx),
+            kept: Rc::default(),
+        }
+    }
+
+    /// Forgets what is selected in it.
+    pub fn unselect(&self) {
+        self.selecting.texts.clear();
+    }
 }
 
 impl Toolbar {
@@ -67,7 +84,7 @@ impl Toolbar {
     pub fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = self.peek.shows.is_some();
         if was_open {
-            self.peek = Peek::default();
+            self.peek = Peek::new(cx);
             cx.notify();
         }
         was_open
@@ -80,6 +97,9 @@ impl Toolbar {
             let _ = this.update(cx, |this, cx| {
                 if this.peek.shows != Some(Shows::Pinned) {
                     this.peek.shows = on.then_some(Shows::Hovered);
+                    if !on {
+                        this.peek.unselect();
+                    }
                     cx.notify();
                 }
             });
@@ -225,6 +245,9 @@ impl Toolbar {
                     let is_pinned = this.peek.shows == Some(Shows::Pinned);
                     this.peek.turning = None;
                     this.peek.shows = (!is_pinned).then_some(Shows::Pinned);
+                    if is_pinned {
+                        this.peek.unselect();
+                    }
                     cx.notify();
                 }))
         } else {
@@ -292,11 +315,15 @@ impl Toolbar {
                 .child(label("Thinking…"));
             breathing("waits", waits, cx.reduce_motion())
         } else {
-            let (texts_of, kept) = (self.peek.texts.clone(), self.peek.kept.clone());
+            let (texts_of, kept) = (self.peek.selecting.texts.clone(), self.peek.kept.clone());
             let ink = Ink::new(palette, mono(cx), texts_of, kept, state, session, room);
             let ink = ink.zoomed(ZOOM);
+            self.peek.selecting.texts.begin();
             let written = texts.iter().map(|text| markdown(text, &ink, window, cx));
-            whole(written.collect(), 0.0, ZOOM)
+            let written = div().child(whole(written.collect(), 0.0, ZOOM));
+            let selecting: fn(&mut Self) -> &mut Selecting = |this| &mut this.peek.selecting;
+            let written = self.peek.selecting.in_area(written, selecting, cx);
+            written.into_any_element()
         };
         let body = self
             .peek
