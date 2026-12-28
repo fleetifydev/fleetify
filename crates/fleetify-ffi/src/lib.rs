@@ -26,6 +26,7 @@ mod routines;
 mod running;
 mod sessions;
 mod settings;
+mod terminal;
 mod tour;
 mod updates;
 
@@ -240,6 +241,10 @@ macro_rules! export_to_swift {
     };
 }
 
+pub use terminal::{
+    terminal_caret, terminal_theme, terminal_title, TerminalButton, TerminalJob, TerminalLink,
+    TerminalPlace, TerminalPress, TerminalScreen, TerminalSize, TerminalTheme,
+};
 pub use tour::{tour_steps, TourSpot, TourStep};
 
 #[doc(hidden)]

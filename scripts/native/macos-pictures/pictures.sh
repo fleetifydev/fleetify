@@ -421,6 +421,19 @@ picture settings-remote 2
 hand click 920 159
 picture settings-remote-form
 hand key escape
+# A server whose name leads nowhere, which ssh says in its terminal. The page
+# reads the servers as the settings open.
+curl -fsS "${sessions%/sessions}/remote/connections" -H "Content-Type: application/json" \
+  -d '{"name":"staging","host":"staging.invalid","user":"deploy"}' > /dev/null
+hand key escape
+hand key , cmd
+hand click 120 294
+picture settings-remote-server 2
+hand click 944 246
+hand click 870 349
+picture server-terminal 4
+# Its "Close": every key is the terminal's.
+hand click 895 619
 # Nothing here saves a key or downloads a model.
 hand click 120 326
 picture settings-voice 2

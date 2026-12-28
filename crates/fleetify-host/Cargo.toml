@@ -13,6 +13,7 @@ publish.workspace = true
 fleetify-core = { workspace = true, features = ["tokio"] }
 fleetify-backend.workspace = true
 fleetify-client = { workspace = true, features = ["loopback"] }
+fleetify-content.workspace = true
 fleetify-desktop.workspace = true
 fleetify-viewmodel.workspace = true
 tokio.workspace = true

@@ -2029,9 +2029,8 @@ and Escape leave them.
 
 ### What they leave out
 
-- **Remote:** the terminal on a server, which comes with the app's own terminals, and
-  the hosts that a much older version kept in the web view and today's app still takes
-  over.
+- **Remote:** the hosts that a much older version kept in the web view and today's app
+  still takes over.
 - **General:** the Window section. What it sets needs an icon in the notification
   area, which the app doesn't have yet. On Linux today's app hides the section too.
 - **Updates** are off in this build: "Check now" is disabled and says so.
@@ -2188,7 +2187,7 @@ back, and the row says why.
 
 ### What it leaves out
 
-- **Remote: the terminal on a server,** and the hosts of a much older version, as in
+- **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
 - **Updates and the corner of the fields for `FLEET.md`, the vocabulary and a server's
   arguments,** as in [the GPUI app](#what-they-leave-out). The app has General's Window
@@ -2282,3 +2281,35 @@ server, its menu and ssh's questions look, and the way through the form with Tab
 arrow keys. Of Tools & MCPs: a real service, a client of the user's own, the system's
 window for a bundle, and how a card with a server, its menu, the form of a server with an
 address and a bundle's settings look.
+
+## A terminal
+
+`workspace/xterm-shell.tsx` and `remote/remote-terminal-dialog.tsx`. A server's menu in
+Settings → Remote opens one on it.
+
+| Where | What |
+|---|---|
+| `crates/fleetify-content/src/terminal/` | The screen, on `alacritty_terminal`: what a program writes becomes lines of letters with their colours (`mod.rs`, `frame.rs`), a key or the mouse becomes what the program reads (`keys.rs`, `mouse.rs`), and the colours and the cursor's blinking (`theme.rs`) |
+| `crates/fleetify-host/src/terminal.rs` | A terminal with its program: what it is opened for, how it ends, and its size, which the program hears of once it stays for 80 ms |
+| `apps/gpui/src/terminal/` | The GPUI app's: the pointer, the scrollbar and the clipboard (`mod.rs`), the keyboard and input methods (`input.rs`), the drawing (`paint.rs`), and the dialog (`dialog.rs`) |
+| `apps/macos/Fleetify/UI/TerminalPane.swift`, `Model/TerminalModel.swift` | The macOS app's, an AppKit view that draws with Core Text; the dialog is `Settings/Remote/ServerTerminalView.swift` |
+| `crates/fleetify-ffi/src/terminal.rs` | What Swift sees of it |
+
+- **The keyboard** is the terminal's, Escape and Tab among it, so only Close closes the
+  dialog, which ends the program. In the GPUI app Ctrl+Shift+C and Ctrl+Shift+V copy and
+  paste, also Ctrl+Insert and Shift+Insert, and on Linux what is selected goes to the
+  middle button. On macOS ⌘C, ⌘V, ⌘A and ⌘K are the terminal's, and Option is the
+  program's Meta key.
+- **The mouse** selects letters, words with a second click and lines with a third, and
+  opens a web address with one. A program that asks for the mouse gets it, unless Shift
+  is held, or Option on macOS.
+- **A program can't reach the clipboard** by itself, as today.
+
+**Checked on Linux** with a stand-in for `ssh`, dark and beside today's dialog with the
+same output in it: colours, bold, underlined and turned letters, wide ones, a long line
+that wraps, the wheel, selecting, copying and pasting, `less` with the wheel, a program
+that ends with a code, and one that is ended by Close. The macOS app's model with the
+same stand-in, without a window.
+
+**Not checked:** a real server, input methods, Windows, and on macOS all that CI's
+picture doesn't show: the keyboard, the pointer and the scrollbar.
