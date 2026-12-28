@@ -20,6 +20,8 @@ final class WorkspaceModel {
     private(set) var tasks: TasksModel?
     /// What the agent of a session remembers.
     private(set) var memories: MemoriesModel?
+    /// What the folder of a session has changed.
+    private(set) var changes: ChangesModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -71,6 +73,11 @@ final class WorkspaceModel {
     /// Has what the agent of `session` remembers.
     func needMemories(of session: String) {
         if memories?.session != session { memories = MemoriesModel(core: core, session: session) }
+    }
+
+    /// Has what the folder of `session` has changed.
+    func needChanges(of session: String) {
+        if changes?.session != session { changes = ChangesModel(core: core, session: session) }
     }
 
     /// Has what goes on beside the chat of `session`.

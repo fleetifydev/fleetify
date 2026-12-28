@@ -69,16 +69,20 @@ final class CodeColors {
         }
     }
 
-    private func runs(_ line: [CodeRun], _ look: Look) -> [TextRun] {
-        line.map { run in
-            var own = TextLook(color: run.color.map { rgb($0) } ?? look.high, isCode: true)
-            if run.isBold { own.weight = .bold }
-            (own.isItalic, own.isUnderlined, own.isStruck) = (run.isItalic, run.isUnderlined, run.isStruck)
-            return TextRun(text: run.text, look: own)
-        }
-    }
+    private func runs(_ line: [CodeRun], _ look: Look) -> [TextRun] { codeRuns(line, look) }
 
     private func plain(_ text: String, _ look: Look) -> TextRun {
         TextRun(text: text, look: TextLook(color: look.high, isCode: true))
+    }
+}
+
+/// A line of code in the colours that were found for it.
+@MainActor
+func codeRuns(_ line: [CodeRun], _ look: Look) -> [TextRun] {
+    line.map { run in
+        var own = TextLook(color: run.color.map { rgb($0) } ?? look.high, isCode: true)
+        if run.isBold { own.weight = .bold }
+        (own.isItalic, own.isUnderlined, own.isStruck) = (run.isItalic, run.isUnderlined, run.isStruck)
+        return TextRun(text: run.text, look: own)
     }
 }

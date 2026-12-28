@@ -16,6 +16,7 @@ use fleetify_viewmodel::routines::Book;
 use fleetify_viewmodel::sessions::list::{GroupBy, ListOptions, SortBy};
 use fleetify_viewmodel::settings::voice::VoicePrefs;
 use fleetify_viewmodel::usage::{AccountUse, Runs, Usage};
+use fleetify_viewmodel::workspace::changes::Scope;
 use fleetify_viewmodel::workspace::shells::{SIZES, USUAL_SIZE};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
@@ -92,6 +93,8 @@ pub struct UiState {
     pub transcript_view: View,
     /// How large a terminal's letters are, where that isn't as usual.
     pub terminal_size: Option<u8>,
+    /// What the changes of a session compare.
+    pub changes_scope: Scope,
 }
 
 /// Something shared, as what it is of.

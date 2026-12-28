@@ -112,6 +112,14 @@ impl SmoothScroll {
         }));
     }
 
+    /// Goes to `top`, from the start of the content. The caller has its view
+    /// drawn.
+    pub fn go_to(&self, top: f32) {
+        let to = px(-top).clamp(-self.handle.max_offset().y, px(0.0));
+        let since = self.way.get().map_or_else(Instant::now, |way| way.since);
+        self.way.set(Some(Way { to, since }));
+    }
+
     /// Goes to the end of what was drawn last. The caller has its view drawn.
     pub fn to_end(&self) {
         let to = -self.handle.max_offset().y;

@@ -26,6 +26,7 @@ enum Glyph: String {
     case chevronUp = "chevron-up"
     case chevronsDownUp = "chevrons-down-up"
     case chevronsUpDown = "chevrons-up-down"
+    case circle
     case circleCheck = "circle-check"
     case circleAlert = "circle-exclamation-point"
     case circleDot = "circle-dot"
@@ -45,6 +46,7 @@ enum Glyph: String {
     case externalLink = "external-link"
     case eye
     case eyeOff = "eye-off"
+    case file
     case fileBraces = "file-braces-corner"
     case fileCode = "file-code"
     case fileText = "file-text"
@@ -68,6 +70,7 @@ enum Glyph: String {
     case layoutTemplate = "layout-template"
     case library
     case link
+    case list
     case listChecks = "list-checks"
     case loaderCircle = "loader-circle"
     case lock
@@ -117,6 +120,7 @@ enum Glyph: String {
     case sparkles
     case square
     case store
+    case stickyNote = "sticky-note"
     case sun
     case terminal
     case terminalFrame = "square-terminal"

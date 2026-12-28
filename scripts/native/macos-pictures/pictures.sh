@@ -400,6 +400,29 @@ hand click 804 244
 picture memories 2
 hand key . cmd shift
 sleep 1
+# What its folder has changed: a sample repository, for as long as that shows.
+sample() { git -C /tmp -c user.name=Sample -c user.email=sample@example.com "$@"; }
+sample init -q -b main
+echo '*' > /tmp/.git/info/exclude
+cp "$here/pictures.sh" "$here/hand.swift" /tmp/
+sample add -f pictures.sh hand.swift
+sample commit -qm "Sample files"
+perl -pi -e 's/^# (.*)$/# $1 Once more./ if $. < 12; $_ .= "# A new line\n" if $. == 60' /tmp/pictures.sh
+perl -ni -e 'print unless $. > 4 && $. < 8' /tmp/hand.swift
+printf '# The shop\n\nRun `npm test` before each commit.\n' > /tmp/SHOP.md
+sample add -fN SHOP.md
+hand key d cmd shift
+picture changes 4
+# The list of the files, and the search.
+hand click 962 97
+hand click 928 97
+sleep 1
+hand type window
+picture changes-find 2
+rm -rf /tmp/.git
+hand key escape
+hand key . cmd shift
+sleep 1
 
 # A new session, whose composer is in the middle of the page.
 hand key n cmd

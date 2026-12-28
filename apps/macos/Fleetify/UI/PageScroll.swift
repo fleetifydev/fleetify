@@ -80,6 +80,8 @@ final class PageScroll {
     /// For how long yet what the page grows by is above what shows.
     private var growsAboveFor = 0.0
     private var revealed: Revealed?
+    /// Where it is on its way to.
+    private var goal: CGFloat?
     private lazy var frames = Frames { [weak self] in self?.goOn($0) ?? false }
 
     /// One that doesn't start at its end begins at its top, and only stays at the
@@ -139,7 +141,7 @@ final class PageScroll {
         return page.isFlipped ? seen.minY : page.frame.height - seen.maxY
     }
 
-    private func move(to offset: CGFloat) {
+    func move(to offset: CGFloat) {
         guard let view, let page = view.documentView else { return }
         let offset = min(max(offset, 0), most)
         let clip = view.contentView
@@ -166,7 +168,7 @@ final class PageScroll {
         guard !isOwnMove, abs(offset - before) > 0.1 else { return }
         place.offset = offset
         heldUntil = now + 0.25
-        revealed = nil
+        (revealed, goal) = (nil, nil)
         isAway = most - offset > Self.away
         if isGrowing { frames.start() }
         if offset < before, offset < Self.near { nearStart() }
@@ -213,6 +215,12 @@ final class PageScroll {
         frames.start()
     }
 
+    /// Goes there on a short way.
+    func go(to offset: CGFloat) {
+        goal = offset
+        frames.start()
+    }
+
     /// Moves as the user has it.
     func move(by way: CGFloat) {
         let before = place.offset
@@ -245,6 +253,15 @@ final class PageScroll {
     private func follow(_ passed: Double) -> Bool {
         let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         func part(_ rate: Double) -> CGFloat { isStill ? 1 : 1 - pow(1 - rate, passed * 60) }
+        if let goal {
+            let rest = min(max(goal, 0), most) - place.offset
+            guard abs(rest) > 0.5 else {
+                self.goal = nil
+                return isGrowing && !isAway
+            }
+            move(to: place.offset + (abs(rest) < 2 ? rest : rest * part(Self.revealRate)))
+            return true
+        }
         if let revealed {
             guard now < revealed.until else {
                 self.revealed = nil

@@ -2330,6 +2330,15 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   What shows is `workspace/memories.rs`, and `session_memories.rs` in `fleetify-host` reads,
   saves and deletes. It keeps what stands before the text of an agent's note, and takes a
   deleted note's line out of its MEMORY.md, one after another.
+- **The changes** (`workspace/panes/diff-view.tsx`) are the git diff of the session's
+  folder, here or on its server: what isn't committed, or what the branch changed. A file
+  folds, and is marked as viewed for as long as the user is signed in; the lines that
+  stayed as they were open from the whole file; a search leaves the files that have what is
+  looked for. They are read when the view opens, after each of the agent's turns, and on
+  "Refresh". `workspace/changes.rs` reads the diff and says which lines show, with their
+  colours from the core, and `session_changes.rs` in `fleetify-host` asks for it. Both apps
+  draw only the lines near those in sight, so a long diff costs no more than a short one,
+  and copy selected lines from the diff, not from what is drawn.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
@@ -2337,8 +2346,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   comes to the front.
 - **The tab in front** is brought in sight where there is no room for all of them.
 
-**Left out:** changes, the browser and files, which say so in their place; a dev server that
-was started in a terminal; how many lines the branch changed, how many agents work and the
+**Left out:** the browser and files, which say so in their place, and with them "Open file"
+of a change; a dev server that was started in a terminal; how many lines the branch changed, how many agents work and the
 dev server's address beside a view's name, and finding that address in a terminal's output;
 the workspace inside an agent on Fleet's map; and in the chat's head the session's
 details.
@@ -2353,10 +2362,13 @@ dark: running and finished ones and a server's card; and a command whose output 
 followed, selecting in it, and clearing the finished ones. The memories beside today's,
 dark: all three groups and opened cards; and a note that is added, one of the agent's that
 is changed and one that is deleted, with their files looked at.
+The changes beside today's, in both themes: files of every kind, the menus, the
+list and the search; and gaps that open, scrolling sideways, marking files as viewed, and
+copying lines that are out of sight.
 The macOS app's models without a window.
 
-**Not checked:** an agent's run, a side chat and tasks with a real agent, one that is a session of its own, and
-the macOS app beyond CI's pictures.
+**Not checked:** changes on a server; an agent's run, a side chat and tasks with a real
+agent, one that is a session of its own; and the macOS app beyond CI's pictures.
 
 ## Sharing a session
 

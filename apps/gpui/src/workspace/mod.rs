@@ -1,9 +1,11 @@
 //! What is open beside a chat, in tabs (`workspace/panes/tabs.tsx`).
 
 mod agent;
+mod changes;
 mod launch;
 mod memories;
 mod menu;
+mod quick_menu;
 mod selecting;
 mod side_chat;
 mod tasks;
@@ -26,6 +28,7 @@ use gpui::{
 pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
+use self::changes::ChangesView;
 use self::memories::MemoriesView;
 use self::side_chat::SideChatView;
 use self::tasks::TasksView;
@@ -188,6 +191,7 @@ pub struct WorkspacePanel {
     /// For as long as they show.
     tasks: Option<Entity<TasksView>>,
     memories: Option<Entity<MemoriesView>>,
+    changes: Option<Entity<ChangesView>>,
     /// The view that showed in the last frame.
     shown: Option<View>,
     /// How far the tabs are scrolled, and the last that was brought in sight.
@@ -213,6 +217,7 @@ impl WorkspacePanel {
             side_chat: None,
             tasks: None,
             memories: None,
+            changes: None,
             shown: None,
             tabs: ScrollHandle::new(),
             tab_in_sight: None,
@@ -235,6 +240,7 @@ impl WorkspacePanel {
             self.side_chat = None;
             self.tasks = None;
             self.memories = None;
+            self.changes = None;
         }
     }
 
@@ -264,6 +270,12 @@ impl WorkspacePanel {
         let (state, session) = (&self.state, &self.session);
         let make = || cx.new(|cx| MemoriesView::new(state.clone(), session, window, cx));
         self.memories.get_or_insert_with(make).clone()
+    }
+
+    fn changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ChangesView> {
+        let (state, session) = (&self.state, &self.session);
+        let make = || cx.new(|cx| ChangesView::new(state.clone(), session, window, cx));
+        self.changes.get_or_insert_with(make).clone()
     }
 
     /// Gives the keyboard to the field of the side chat.
@@ -528,9 +540,14 @@ impl WorkspacePanel {
             if let Some(memories) = self.memories.as_ref().filter(|_| view == View::Memories) {
                 memories.read(cx).come_back();
             }
+            if let Some(changes) = self.changes.as_ref().filter(|_| view == View::Changes) {
+                changes.read(cx).come_back();
+            }
         }
         let shown = if view == View::Terminal {
             self.terminals(cx).into_any_element()
+        } else if view == View::Changes {
+            self.changes(window, cx).into_any_element()
         } else if view == View::Memories {
             self.memories(window, cx).into_any_element()
         } else if view == View::Tasks {

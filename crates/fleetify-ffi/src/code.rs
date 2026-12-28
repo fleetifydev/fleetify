@@ -18,6 +18,14 @@ pub struct CodeRun {
 #[uniffi::export]
 pub fn color_code(text: &str, language: &str, is_dark: bool) -> Vec<Vec<CodeRun>> {
     let found = code::colors(text, language, is_dark).unwrap_or_default();
+    code_lines(text.split('\n'), &found)
+}
+
+/// `lines` in the colours that were `found` for them.
+pub fn code_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    found: &[Vec<code::Stretch>],
+) -> Vec<Vec<CodeRun>> {
     let mut found = found.iter();
     let run = |text: &str, stretch: Option<&code::Stretch>| CodeRun {
         text: text.to_owned(),
@@ -27,7 +35,7 @@ pub fn color_code(text: &str, language: &str, is_dark: bool) -> Vec<Vec<CodeRun>
         is_underlined: stretch.is_some_and(|stretch| stretch.is_underlined),
         is_struck: stretch.is_some_and(|stretch| stretch.is_struck),
     };
-    let lines = text.split('\n').map(|line| {
+    let lines = lines.map(|line| {
         let mut runs = Vec::new();
         let mut start = 0;
         for stretch in found.next().into_iter().flatten() {

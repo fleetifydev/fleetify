@@ -14,7 +14,7 @@ use crate::protocol::{
     Attempted, CatalogCheck, CatalogPlugin, Cloned, ComposeFile, ConfigHost, ContainerFolder,
     Deleted, Dispatch, DockerContainer, DockerContainers, DockerImage, DockerImages, DockerStatus,
     ElsewhereQuestion, ElsewhereSwitch, ElsewhereSwitches, Features, FleetAnswer, FleetBatch,
-    FleetPlan, FleetSnapshot, FoundFile, FoundOllama, FoundProviders, KeptAgentMode,
+    FleetPlan, FleetSnapshot, FoundFile, FoundOllama, FoundProviders, GitDiff, KeptAgentMode,
     KeptConversation, KeyCheck, KeyChecks, LibraryDraft, LibraryItem, ListedModels, McpBundle,
     McpProbe, McpServer, Message, Metrics, NewAccount, NewSession, OllamaModel, OllamaModels,
     Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone,
@@ -425,6 +425,64 @@ impl Client {
         let query = vec![("path", file.to_owned())];
         let path = agent_memory_file(session_id);
         self.call(Method::Delete, path, query, None).await.map(done)
+    }
+
+    /// The branch that `folder` is on, or nothing outside of git. With a
+    /// `session` the folder is on its server.
+    pub async fn git_branch(
+        &self,
+        folder: &str,
+        session: Option<&str>,
+    ) -> Result<Option<String>, ClientError> {
+        let query = in_folder(folder, session);
+        let mut state = self.look("/api/fs/git", query).await?;
+        let branch = state.remove("branch");
+        Ok(branch.and_then(|branch| branch.as_str().map(str::to_owned)))
+    }
+
+    /// What `folder` has changed: against what is committed for the scope
+    /// `working`, against the branch it came from for `branch`, and what there is
+    /// of the two without one.
+    pub async fn git_diff(
+        &self,
+        folder: &str,
+        scope: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<GitDiff, ClientError> {
+        let mut query = in_folder(folder, session);
+        query.extend(scope.map(|scope| ("scope", scope.to_owned())));
+        let diff = self.look("/api/fs/git/diff", query).await?;
+        Ok(serde_json::from_value(Value::Object(diff))?)
+    }
+
+    /// All of a text file, which is on the server of the `session` if there is
+    /// one.
+    pub async fn read_file(
+        &self,
+        file: &str,
+        session: Option<&str>,
+    ) -> Result<String, ClientError> {
+        let read = self.look("/api/fs/file", in_folder(file, session)).await?;
+        let content = read.get("content").and_then(Value::as_str);
+        content
+            .map(str::to_owned)
+            .ok_or_else(|| ClientError::Failed("Failed".to_owned()))
+    }
+
+    /// Asks a route of the files, which says in its answer what didn't work.
+    async fn look(
+        &self,
+        path: &str,
+        query: Vec<(&'static str, String)>,
+    ) -> Result<Map<String, Value>, ClientError> {
+        let answer = self.call(Method::Get, path.to_owned(), query, None).await?;
+        match answer {
+            Value::Object(answer) => match answer.get("error").and_then(Value::as_str) {
+                Some(error) => Err(ClientError::Failed(error.to_owned())),
+                None => Ok(answer),
+            },
+            _ => Ok(Map::new()),
+        }
     }
 
     /// The end of what a command wrote into `file` that an agent left running, or
@@ -1479,6 +1537,12 @@ fn side_event(event: &Event) -> Option<SideEvent> {
 fn session_path(session_id: &str) -> String {
     let id = utf8_percent_encode(session_id, PATH_PART);
     format!("/api/sessions/{id}")
+}
+
+fn in_folder(path: &str, session: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut query = vec![("path", path.to_owned())];
+    query.extend(session.map(|session| ("session", session.to_owned())));
+    query
 }
 
 fn project_note_path(session_id: &str, note_id: &str) -> String {
