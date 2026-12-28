@@ -25,6 +25,7 @@ mod library;
 mod machine;
 mod memories;
 mod navigation;
+mod other_devices;
 mod palette;
 mod plugins;
 mod routines;

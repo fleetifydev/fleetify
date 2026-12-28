@@ -75,7 +75,7 @@ impl AgentView {
         let is_session = state.read(cx).session(&agent.id).is_some();
         let run = if is_session {
             let chat = state.update(cx, |state, cx| state.chat(&agent.id, cx));
-            cx.new(|cx| TranscriptView::new(state, &agent.id, chat, cx).bare())
+            cx.new(|cx| TranscriptView::new(state, &agent.id, chat, cx).beside())
         } else {
             let chat = self.chat.clone();
             let session = self.session.clone();

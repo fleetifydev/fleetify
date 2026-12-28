@@ -13,6 +13,7 @@ use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::browser::Browser;
 use fleetify_host::github::GitHubSetup;
+use fleetify_host::other_devices::OtherDevices;
 use fleetify_host::router_services::RouterServices;
 use fleetify_host::routines::Routines;
 use fleetify_host::session_changes::Viewed;
@@ -165,6 +166,8 @@ pub struct AppState {
     pub voice: Entity<VoiceModels>,
     /// The user's servers.
     pub remote: Entity<RemoteServers>,
+    /// The sessions on the account's other devices.
+    pub other_devices: OtherDevices,
     /// The MCP servers that every agent gets.
     pub mcp: Entity<McpStore>,
     /// The plugins, and where they come from.
@@ -278,6 +281,7 @@ impl AppState {
         let voice = cx.new(|cx| VoiceModels::new(runtime.clone(), cx));
         let remote = cx
             .new(|cx| RemoteServers::new(runtime.clone(), client.clone(), account.id.clone(), cx));
+        let other_devices = OtherDevices::new(&runtime);
         let mcp = cx.new(|cx| McpStore::new(runtime.clone(), client.clone(), cx));
         let library = cx.new(|cx| LibraryStore::new(runtime.clone(), client.clone(), cx));
         let plugins = {
@@ -334,6 +338,7 @@ impl AppState {
             routers: None,
             voice,
             remote,
+            other_devices,
             mcp,
             plugins,
             planner,

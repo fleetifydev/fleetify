@@ -5,6 +5,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::clock;
+use crate::fleet::face::agent_name;
+use crate::sessions::list::{folder_name, RowState};
 
 /// The installs and browsers the account is signed in on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +46,30 @@ pub struct Browser {
     pub id: String,
     pub label: String,
     pub about: String,
+}
+
+/// Another install of the account's with sessions open on it, which the sidebar
+/// lists (`layout/other-devices-section.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OtherDevice {
+    pub id: String,
+    pub name: String,
+    pub sessions: Vec<OtherSession>,
+}
+
+/// A session that runs on another install. It can only be opened there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OtherSession {
+    pub id: String,
+    pub title: String,
+    pub tool: String,
+    pub state: RowState,
+    /// All that is known of it, in lines.
+    pub hint: String,
+    /// What a search looks in.
+    pub found_by: String,
 }
 
 /// What can be done with an install, in its menu.
@@ -99,6 +125,44 @@ pub fn read(answer: &Value, now: i64) -> Result<Devices, String> {
     })
 }
 
+/// The other installs that are online with sessions open, out of the same
+/// answer. `None` when it says nothing of them, as without a connection: what
+/// was known before still counts.
+pub fn others(answer: &Value) -> Option<Vec<OtherDevice>> {
+    match accepted(answer) {
+        Ok(()) => {}
+        // Nobody is signed in.
+        Err(code) if matches!(&*code, "not_signed_in" | "unavailable" | "http_401") => {
+            return Some(Vec::new());
+        }
+        Err(_) => return None,
+    }
+    let Listed { desktops, .. } = Listed::deserialize(&answer["data"]).ok()?;
+    let this = answer["currentDeviceId"].as_str();
+    let others = desktops.into_iter().filter(|desktop| {
+        this != Some(&*desktop.device_id)
+            && desktop.online
+            && !desktop.signed_out
+            && !desktop.sessions.is_empty()
+    });
+    Some(others.map(ListedDesktop::other).collect())
+}
+
+/// Those of `devices` that have a session which `search` finds, with only these.
+pub fn found(devices: &[OtherDevice], search: &str) -> Vec<OtherDevice> {
+    let search = search.trim().to_lowercase();
+    let found = devices.iter().map(|device| OtherDevice {
+        sessions: device
+            .sessions
+            .iter()
+            .filter(|session| session.found_by.contains(&search))
+            .cloned()
+            .collect(),
+        ..device.clone()
+    });
+    found.filter(|device| !device.sessions.is_empty()).collect()
+}
+
 /// Whether the account's server did what it was asked. `Err` as for [`read`].
 pub fn accepted(answer: &Value) -> Result<(), String> {
     if answer["ok"] == true {
@@ -142,6 +206,7 @@ struct ListedDesktop {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedSession {
+    local_session_id: String,
     tool: String,
     session_title: Option<String>,
     project_path: Option<String>,
@@ -175,14 +240,72 @@ impl Location {
     }
 }
 
+impl ListedSession {
+    /// As the sidebar shows it, of the install called `device`.
+    fn other(self, device: &str) -> OtherSession {
+        let given = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+        let (title, folder) = (given(&self.session_title), given(&self.project_path));
+        let (state, says) = match &*self.status {
+            "running" => (RowState::Running, "running"),
+            "starting" => (RowState::Starting, "running"),
+            "waiting" => (RowState::Waiting, "waiting for you"),
+            "error" => (RowState::Error, "stopped with an error"),
+            _ => (RowState::Idle, "idle"),
+        };
+        let found_by = [title.as_deref(), folder.as_deref(), Some(&*self.tool)];
+        let found_by: Vec<_> = found_by.into_iter().flatten().collect();
+        let found_by = found_by.join("\n").to_lowercase();
+        let title = title
+            .or_else(|| {
+                folder
+                    .as_deref()
+                    .map(|folder| folder_name(folder).to_owned())
+            })
+            .unwrap_or_else(|| "Untitled session".to_owned());
+        let mut hint = vec![title.clone()];
+        hint.extend(folder);
+        let agent = match agent_name(&self.tool) {
+            "" => "Custom",
+            name => name,
+        };
+        hint.push(format!("{agent} · {says}"));
+        hint.push(format!("Runs on {device}. Open it there to continue."));
+        OtherSession {
+            id: self.local_session_id,
+            title,
+            tool: self.tool,
+            state,
+            hint: hint.join("\n"),
+            found_by,
+        }
+    }
+}
+
 impl ListedDesktop {
-    fn shown(self, this: Option<&str>, now: i64) -> Desktop {
+    /// What to call it: its name, or its system's.
+    fn label(&self) -> String {
         let system = match &*self.platform {
             "darwin" => "macOS",
             "win32" => "Windows",
             "linux" => "Linux",
             _ => "Desktop",
         };
+        let name = self.name.clone();
+        name.unwrap_or_else(|| format!("Fleetify · {system}"))
+    }
+
+    fn other(self) -> OtherDevice {
+        let name = self.label();
+        let sessions = self.sessions.into_iter();
+        OtherDevice {
+            sessions: sessions.map(|session| session.other(&name)).collect(),
+            id: self.id,
+            name,
+        }
+    }
+
+    fn shown(self, this: Option<&str>, now: i64) -> Desktop {
+        let label = self.label();
         let active = if self.online {
             "now".to_owned()
         } else {
@@ -205,10 +328,7 @@ impl ListedDesktop {
                 .unwrap_or_else(|| "Untitled session".to_owned()),
         });
         Desktop {
-            label: self
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("Fleetify · {system}")),
+            label,
             name: self.name,
             is_this: this == Some(&*self.device_id),
             is_signed_out: self.signed_out,

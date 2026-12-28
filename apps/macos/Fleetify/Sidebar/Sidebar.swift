@@ -19,6 +19,7 @@ struct Sidebar: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Pages(model: model)
                         AgentList(model: model).padding(.top, 16)
+                        OtherDevicesSection(model: model)
                     }
                     .padding(.top, 4)
                     .padding(.horizontal, 6)

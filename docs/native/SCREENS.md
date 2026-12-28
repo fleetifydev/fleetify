@@ -59,6 +59,7 @@ on its own.
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |
+| `crates/fleetify-host/src/other_devices.rs`, `apps/gpui/src/sidebar/devices.rs` | "On other devices": the sessions that are open on the account's other installs |
 | `scripts/native/gpui-icons.mjs`, `geist-fonts.py` | Write `apps/gpui/assets` |
 
 The sidebar does what today's does: open, rename, pin, archive, delete, stop,
@@ -66,10 +67,16 @@ restart, reset and fork a session, search, sort, group and fold, drag to reorder
 and to pin, change its width, and pick the theme. An agent that waits where no chat shows
 it is named at the window's bottom right, and the system says so while the user is elsewhere.
 
+**Under the agents are those "On other devices":** the sessions that the account's other
+installs have open while they are online, with what they are at. They run there, so nothing
+here opens them; a device's name leads to its place in the settings. The list is read every
+30 seconds while the sidebar shows, and the search looks through it too. The user can fold
+it away, which is kept.
+
 ### What it leaves out
 
-- **In the sidebar:** the read-only sections: sessions of other backends, "On other
-  devices".
+- **In the sidebar:** the sections of other backends' sessions. This repository's build has
+  no such backends, so today's app doesn't show any either.
 - **Motion:** the slight growing of a menu or dialog as it opens. GPUI can't scale
   an element.
 
@@ -299,7 +306,6 @@ These say that they aren't here yet where the user can reach them.
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
 - **The introduction** that an empty session writes itself.
-- **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
@@ -1014,7 +1020,6 @@ place of the empty map once something was said to Fleet.
 
 ### What it leaves out
 
-- **The transcript's outline,** as in the chat.
 - **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
   behind it does come closer.
 - **The blur** behind the header of Fleet's chat, which covers what is under it instead.
@@ -1074,7 +1079,6 @@ larger. The page of an agent grows from 94 % as it comes, as today.
 
 ### What it leaves out
 
-- **An agent's workspace** and **the transcript's outline,** as in the GPUI app.
 - **The blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
 
 ### What differs on purpose
@@ -1185,7 +1189,6 @@ that waits breathe.
 ### What it leaves out
 
 - **Decisions, reports and what Fleet itself spent,** as in the GPUI app.
-- **An agent's workspace.** Inside of an agent the panel goes away, and is back afterwards.
 
 ### What differs on purpose
 

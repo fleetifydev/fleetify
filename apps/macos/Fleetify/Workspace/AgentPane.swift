@@ -44,7 +44,7 @@ struct AgentPane: View {
     private func run(of agent: AgentLook) -> some View {
         Group {
             if let run = workspace.run, run.agent == agent.id {
-                Transcript(chat: run.chat, isBare: true) {
+                Transcript(chat: run.chat, isBare: true, isRun: true) {
                     task(agent)
                 } under: {
                     outcome(agent)

@@ -103,6 +103,8 @@ struct Transcript<Over: View, Under: View>: View {
     let chat: ChatModel
     /// No header lies over it.
     var isBare = false
+    /// It is what an agent does that another one started, beside the chat.
+    var isRun = false
     /// What is over the messages, and under them.
     @ViewBuilder let over: Over
     @ViewBuilder let under: Under
@@ -142,7 +144,7 @@ struct Transcript<Over: View, Under: View>: View {
         .overlay(alignment: .top) { if isBare { fade(from: .bottom, to: .top) } }
         .overlay(alignment: .bottom) { fade(from: .top, to: .bottom) }
         .overlay(alignment: .topTrailing) { PageThumb(place: chat.scroll.place) }
-        .overlay(alignment: .topLeading) { if !isBare { OutlineMarks(chat: chat) } }
+        .overlay(alignment: .topLeading) { if !isRun { OutlineMarks(chat: chat) } }
     }
 
     /// What goes out at an end fades, but the page's bar does not.

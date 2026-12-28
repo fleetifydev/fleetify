@@ -2,6 +2,7 @@
 //! views, the pages, the agents and the account.
 
 mod card;
+mod devices;
 pub mod footer;
 mod list;
 pub mod menus;
@@ -11,11 +12,13 @@ pub use list::Dragged;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fleetify_host::ui_state::FleetView;
 use fleetify_tokens::{motion::easing, CubicBezier};
 use fleetify_viewmodel::navigation::Page;
+use fleetify_viewmodel::settings::devices::OtherDevice;
 use fleetify_viewmodel::tour::Spot;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Hsla,
@@ -52,6 +55,9 @@ pub struct Sidebar {
     search: Entity<InputState>,
     searching: bool,
     account: Entity<AccountRow>,
+    /// The account's other devices with sessions open.
+    others: Arc<Vec<OtherDevice>>,
+    _follows_others: Task<()>,
     /// The session whose row the pointer is on.
     hovered: Option<String>,
     /// The session that is dragged.
@@ -90,6 +96,8 @@ impl Sidebar {
         .detach();
         Self {
             account: cx.new(|_| AccountRow::new(state.clone(), false)),
+            others: Arc::default(),
+            _follows_others: Self::follow_others(&state, cx),
             state,
             scroll: SmoothScroll::default(),
             fleet_place,
@@ -619,13 +627,15 @@ impl Render for Sidebar {
             .then(|| self.search_field(palette, cx).into_any_element());
         let pages = self.pages(palette, window, cx);
         let agents = self.agents(palette, window, cx);
+        let others = self.other_devices(palette, window, cx);
         let footer = footer::footer(Vec::new(), self.account.clone(), palette);
         let list = self.scroll.area("sidebar", window, cx).child(
             div()
                 .pt(px(4.0))
                 .px(px(6.0))
                 .children(pages)
-                .child(in_turn(1).child(agents)),
+                .child(in_turn(1).child(agents))
+                .children(others),
         );
         let content = nudged()
             .flex()

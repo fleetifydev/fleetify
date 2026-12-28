@@ -18,6 +18,8 @@ pub struct ComposerState {
     /// What the window has to do now.
     pub effects: Vec<ComposerEffect>,
     pub presence: Presence,
+    /// Where the session is open outside the app, and what it does there.
+    pub elsewhere: Option<String>,
     /// What the empty field says.
     pub says: String,
     pub does: Does,

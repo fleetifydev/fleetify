@@ -334,7 +334,7 @@ impl CommandPalette {
         let red = colored(RED);
         let theme = self.state.read(cx).remembered.get().theme;
         let sign = match &command.status {
-            Some(status) => ring(status, palette),
+            Some(status) => ring(status, 10.0, palette),
             None => icon(sign(&command.does, theme), 14.0)
                 .stroke(1.75)
                 .into_any_element(),
@@ -569,9 +569,8 @@ fn sign(does: &Does, theme: ThemeMode) -> Icon {
     }
 }
 
-/// How a session stands (`AgentStatusIcon`).
-fn ring(status: &str, palette: Palette) -> AnyElement {
-    const ACROSS: f32 = 10.0;
+/// How a session stands, in a ring `across` px wide (`StateMark`).
+pub fn ring(status: &str, across: f32, palette: Palette) -> AnyElement {
     let drawn = |ring: f32, sign: &str, color| {
         let data = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.65" stroke="#000" stroke-width="1.7" stroke-opacity="{ring}"/>{sign}</svg>"##
@@ -579,14 +578,14 @@ fn ring(status: &str, palette: Palette) -> AnyElement {
         svg()
             .data(data.as_bytes())
             .flex_none()
-            .size(px(ACROSS))
+            .size(px(across))
             .text_color(color)
     };
     match status {
-        "running" => spinner(ACROSS, 1.7, palette.med()).into_any_element(),
+        "running" => spinner(across, 1.7, palette.med()).into_any_element(),
         "starting" => div()
             .opacity(0.5)
-            .child(spinner(ACROSS, 1.7, palette.med()))
+            .child(spinner(across, 1.7, palette.med()))
             .into_any_element(),
         "error" => {
             const CROSS: &str = r##"<path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" stroke="#000" stroke-width="1.7" stroke-linecap="round"/>"##;
@@ -596,7 +595,7 @@ fn ring(status: &str, palette: Palette) -> AnyElement {
             const DOT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.7" fill="#000"/></svg>"##;
             let amber = colored(AMBER);
             let waits = Animation::new(WAITS).repeat().with_max_fps(20.0);
-            let dot = svg().data(DOT).absolute().inset_0().size(px(ACROSS));
+            let dot = svg().data(DOT).absolute().inset_0().size(px(across));
             let dot = dot
                 .text_color(amber)
                 .with_animation("waits", waits, |dot, time| {

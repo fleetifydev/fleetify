@@ -33,6 +33,15 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The session is open outside the app (`chat/external-status-line.tsx`).
+            if let says = composer.state.elsewhere {
+                Words(says, Typography.Size.s12)
+                    .foregroundStyle(look.low)
+                    .frame(height: 18)
+                    .padding(.horizontal, 4)
+                    .frame(width: width, alignment: .leading)
+                    .padding(.bottom, 6)
+            }
             if let draft {
                 SetupRow(app: app, composer: composer, draft: draft, window: page.height)
                     .frame(width: width, alignment: .leading)
