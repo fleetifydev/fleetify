@@ -1,5 +1,6 @@
 //! What a session's folder has changed.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fleetify_host::session_changes::{Changes, SessionChanges, Viewed};
@@ -27,6 +28,8 @@ pub struct ChangesBook {
     /// Held by whoever waits for the next change.
     next: tokio::sync::Mutex<watch::Receiver<Arc<Changes>>>,
     reading: Mutex<Reading>,
+    /// The changes of the branch were asked for, this time.
+    wants_branch: AtomicBool,
     closed: Notify,
 }
 
@@ -150,6 +153,7 @@ impl Core {
             next: tokio::sync::Mutex::new(now.clone()),
             now,
             reading: Mutex::default(),
+            wants_branch: AtomicBool::new(false),
             closed: Notify::new(),
         }))
     }
@@ -158,6 +162,15 @@ impl Core {
 impl ChangesBook {
     fn reading(&self) -> MutexGuard<'_, Reading> {
         self.reading.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is compared.
+    fn scope(&self) -> Scope {
+        let kept = self.store.get().changes_scope;
+        if kept == Scope::Auto && self.wants_branch.load(Ordering::Relaxed) {
+            return Scope::Branch;
+        }
+        kept
     }
 
     fn file_at(&self, path: &str) -> Option<ChangedFile> {
@@ -211,7 +224,7 @@ impl ChangesBook {
             project: now.project.clone(),
             branch: now.branch.clone(),
             base: now.base.clone().unwrap_or_else(|| "main".to_owned()),
-            scope: self.store.get().changes_scope,
+            scope: self.scope(),
             shows: now.shows,
             files: files.collect(),
             is_loading: now.is_loading,
@@ -232,10 +245,18 @@ impl ChangesBook {
 
     /// Reads them again.
     pub fn read(&self) {
-        self.changes.read(self.store.get().changes_scope);
+        self.changes.read(self.scope());
+    }
+
+    /// Reads what the branch changed, unless the user picked something else for
+    /// good.
+    pub fn read_branch(&self) {
+        self.wants_branch.store(true, Ordering::Relaxed);
+        self.read();
     }
 
     pub fn compare(&self, scope: Scope) {
+        self.wants_branch.store(false, Ordering::Relaxed);
         self.store.update(|kept| kept.changes_scope = scope);
         self.read();
     }

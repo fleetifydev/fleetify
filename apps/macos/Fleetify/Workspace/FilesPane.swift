@@ -41,7 +41,8 @@ struct FilesPane: View {
                     if let file = files.file, let why = file.saveTrouble {
                         trouble(why, isConflict: file.isConflict)
                     }
-                    FileShown(app: app, files: files).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    FileShown(app: app, files: files, isCovered: files.settings.hasTree && tree.liesOver)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if files.settings.hasTree, !isLeft, !tree.liesOver {
                     edge(shown)
@@ -229,6 +230,8 @@ private struct BarButton: View {
 private struct FileShown: View {
     let app: AppModel
     let files: FilesModel
+    /// The tree lies over a part of it.
+    let isCovered: Bool
 
     @Environment(\.look) private var look
 
@@ -244,7 +247,7 @@ private struct FileShown: View {
                 FileText(
                     files: files, colors: files.colors, stamp: files.stamp, colorStamp: files.colorStamp,
                     path: file.path, wraps: files.settings.wraps, tab: files.settings.tab, line: file.line,
-                    asked: file.asked
+                    asked: file.asked, isCovered: isCovered
                 ) { [weak app] in app?.addToChat($0, of: files) }
                 .onChange(of: Wants(path: file.path, version: file.version, isDark: look.isDark), initial: true) {
                     files.paint(isDark: look.isDark)

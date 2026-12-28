@@ -68,7 +68,7 @@ struct ComposerView: View {
             upper(bar)
                 .modifier(Raised(isOn: isRaised))
                 .zIndex(1)
-            Tray(composer: composer)
+            Tray(app: app, composer: composer)
                 .background(isRaised ? look.theme.color.surface.sidebar : .clear)
                 .clipShape(UnevenRoundedRectangle(
                     bottomLeadingRadius: isRaised ? 11 : 0, bottomTrailingRadius: isRaised ? 11 : 0,
@@ -99,6 +99,14 @@ struct ComposerView: View {
                 .overlay(alignment: .bottomLeading) {
                     OverComposer(app: app, composer: composer, width: width, window: page.height)
                 }
+        }
+        // The menu of a branch stands over its name, which is in the line below.
+        .overlay(alignment: .bottomLeading) {
+            if composer.open == .workBranches, let menu = composer.state.place?.menu {
+                let (names, unit) = (composer.branchesFrame, composer.place)
+                BranchMenuView(composer: composer, menu: menu)
+                    .offset(x: names.minX - unit.minX, y: names.minY - unit.maxY - 6)
+            }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Shell.space)) } action: {
             composer.place = $0

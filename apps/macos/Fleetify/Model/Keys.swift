@@ -111,6 +111,7 @@ extension AppModel {
                 return true
             }
         }
+        if isEscape, held.isEmpty, composer?.leaveBase() == true { return true }
         if isEscape, held.isEmpty, let shells, shells.renamed != nil, field != nil {
             shells.leaveName()
             return true

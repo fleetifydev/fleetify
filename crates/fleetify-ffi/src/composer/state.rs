@@ -1,6 +1,7 @@
 //! What Swift sees of a composer.
 
 use fleetify_viewmodel::agents::modes::Tone;
+use fleetify_viewmodel::chat::branches::Side;
 use fleetify_viewmodel::chat::composer::{Does, Presence};
 use fleetify_viewmodel::chat::dictation::Mic;
 
@@ -261,6 +262,56 @@ pub struct WorkPlace {
     pub base: WorkBranch,
     /// It works in a worktree.
     pub is_worktree: bool,
+    /// The branches can be pressed for their menus.
+    pub has_menus: bool,
+    pub counts: Option<WorkCounts>,
+    pub sync: Option<SyncButton>,
+    /// The one that is open.
+    pub menu: Option<WorkBranchMenu>,
+}
+
+/// How many lines the branch adds, and how many it takes away.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkCounts {
+    pub added: Option<String>,
+    pub removed: Option<String>,
+    pub hint: String,
+}
+
+/// The button that brings the base up to its remote.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncButton {
+    pub says: String,
+    pub hint: String,
+    pub is_running: bool,
+    pub is_enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkBranchMenu {
+    pub side: Side,
+    pub title: String,
+    /// `None` until git said them.
+    pub rows: Option<Vec<WorkBranchRow>>,
+    /// What it says without any.
+    pub empty: String,
+    /// Why what was picked didn't work.
+    pub trouble: Option<String>,
+    /// Why no other can be checked out now.
+    pub waits: Option<String>,
+    /// Something is being done, and nothing else can be.
+    pub is_busy: bool,
+    pub is_creating: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkBranchRow {
+    pub name: String,
+    /// The others come from it.
+    pub is_base: bool,
+    pub is_current: bool,
+    /// It is being checked out.
+    pub is_coming: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

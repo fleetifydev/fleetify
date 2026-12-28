@@ -212,6 +212,7 @@ the pointer and the keyboard do in a window. What to look at first is in
 | `crates/fleetify-viewmodel/src/remote/attached.rs`, `apps/gpui/src/chat/composer/servers.rs` | The servers whose tools the agent gets: a button before "+", for who has servers, and its menu |
 | `crates/fleetify-viewmodel/src/chat/about.rs`, `apps/gpui/src/chat/composer/card.rs` | The card over the presence mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/gpui/src/chat/cards.rs`, `notices.rs`, `memory.rs` | Cards: files an agent made, pages it read, sign-in, answers to commands |
+| `crates/fleetify-viewmodel/src/chat/branches.rs`, `crates/fleetify-host/src/branches.rs`, `apps/gpui/src/chat/composer/branches.rs` | The branches under the composer, with their menus |
 | `apps/gpui/src/chat/composer/` | The field, its lists and menus, the run panel, permission and question panels, files |
 | `crates/fleetify-viewmodel/src/chat/`, `agents/`, `steps/`, `mentions.rs` | What all of that says, and what a send, an answer or a command does |
 | `crates/fleetify-content/` | Markdown as a tree |
@@ -221,6 +222,14 @@ questions) and stopped. A message can queue behind a turn. The composer has slas
 commands, `@` files, pasted and dropped files and images, the model, effort and
 permission line with its panel, earlier messages with the arrow keys, and dictation
 with a menu of microphones.
+
+**Under the composer are the branches** that the session works on. Each opens a menu: to
+another branch, to a new one for the session, or to another base for the repository's
+branches. Beside them are the lines that the branch's commits change, which open the
+workspace's changes, and "Sync main" once the base is behind its remote and can just be
+moved on. `chat/branches.rs` in the view models says what shows, and `branches.rs` in
+`fleetify-host` asks git every five seconds, and at once when the folder gets another
+branch, and does what was picked. Git itself refuses what would lose work.
 
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
@@ -250,8 +259,8 @@ These say that they aren't here yet where the user can reach them.
   issues of the presence mark (the amber dot), and the dashed line that
   runs around the field while a draft is written better. This build has nothing
   that writes it better.
-- **Under the composer:** the branch menus, the counts of changes, and everything
-  about pull requests. The branches' names are there.
+- **Under the composer:** everything about pull requests, among it which of the
+  branches in the menu has one.
 - **The introduction** that an empty session writes itself.
 - **A session run elsewhere** has no line that says so over the composer.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
@@ -293,6 +302,12 @@ These say that they aren't here yet where the user can reach them.
   system can list dozens. Today it goes out of the window.
 - **Why a dictation failed** stays in the window. Today the end of the line is cut
   off where the composer is near the window's edge.
+- **The branch can't change while the agent works,** nor is its base brought up then: the
+  agent's files would change under it. Today nothing stops that.
+- **A session on a server or in someone else's container** shows no branches. Today the app
+  looks for its folder on this computer, and offers to make a repository there.
+- **A folder with a commit checked out and no branch** says so. Today it shows the name of
+  a branch that isn't there.
 - **The arrow of the microphone** also shows while the keyboard is on it or on the
   button, and both have a ring then. Today Tab stops at an arrow that nobody sees.
 
@@ -316,6 +331,9 @@ and calls tools on command.
 - **The styles and views,** dark only: Reading and Focused side by side with today's,
   with a turn opened and closed, and one that ended without an answer. Verbose, Summary
   and the cards in the settings without today's beside them.
+- **The branches,** dark only and without today's beside them: both menus, switching, also
+  where git refuses, a new branch, another base, syncing, a branch changed from outside,
+  a worktree, and the menu while the agent works.
 
 What is left is at most two pixels up or down in a long message, where the parts of
 a pixel that Chromium keeps for each box add up otherwise.
@@ -387,7 +405,8 @@ What to look at first is in [the guide](README.md#what-to-look-at-first-on-a-mac
 | `apps/macos/Fleetify/Composer/PresenceCardView.swift` | The card over the mark: what the agent did in this chat, how often the user was here lately, what to ask next |
 | `apps/macos/Fleetify/Composer/ServersButton.swift` | The button for the servers whose tools the agent gets, with its menu |
 | `apps/macos/Fleetify/Composer/ComposerMenus.swift`, `PickingPopup.swift` | The buttons after the field with their menus; the lists of commands and files |
-| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, the branches, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/Tray.swift`, `RunPanel.swift` | What the next message runs with, and the panel that changes it |
+| `apps/macos/Fleetify/Composer/BranchStrip.swift` | The branches the session works on, with their menus, what they change, and "Sync main" |
 | `apps/macos/Fleetify/Composer/Asks.swift` | What the agent asks: its questions, and whether it may use a tool |
 | `apps/macos/Fleetify/Composer/Dictating.swift` | Dictation: the arrow beside the microphone's button with its menu, the wave, and why it didn't work |
 | `apps/macos/Fleetify/Model/ComposerModel.swift` | What it shows: a copy of the core's, what is open over it, and its keys |
@@ -425,6 +444,8 @@ The app has the speech engine for this computer, whisper.cpp, as the other two d
   Why one failed stays in the window, and its menu scrolls when there are many
   microphones.
 - **The arrow beside the microphone** also shows when the keyboard is on the button.
+- **The branches** differ as in the GPUI app: they wait for the agent's turn, there are none
+  for a folder that isn't on this Mac, and a commit without a branch says so.
 
 ### Checked
 
@@ -435,7 +456,9 @@ effort, attached files and images, sending, stopping, queueing, a permission tha
 allowed, two questions with an answer of the user's own, and earlier messages. And a
 dictation, with silence for a microphone and a stand-in for the service: into an empty
 field and into the middle of a text, picking a microphone and one that is gone, and
-closing the microphone while it opens, while it listens and with its chat.
+closing the microphone while it opens, while it listens and with its chat. The branches, in a
+sample repository with a remote: switching, also where git refuses, a new one, another
+base, syncing, and the changes that the counts open.
 
 **Not checked:** all that needs a Mac and CI's pictures don't show. What it feels like
 to type, an input method for Chinese or Japanese, pasting and dropping, the wheel over
