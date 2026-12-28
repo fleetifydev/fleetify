@@ -86,9 +86,6 @@ it away, which is kept.
 - **An agent that waits** is named also while the settings or the library lie over its chat.
 - **Renaming and resetting** ask in the app's own dialog; today the web view's
   `prompt` and `confirm` do.
-- **The session menu and the delete dialog show whole.** Today they are cut off at
-  the sidebar's edge on Windows and Linux: `.shell-sidebar` has a
-  `backdrop-filter`, which makes it the frame for what is fixed inside it.
 - **Fleet's three lines** are crisp while an agent works. Chromium blurs them
   while they are animated.
 - **"Open in" names the system's own app** for folders: File Explorer on Windows
@@ -402,8 +399,6 @@ These say that they aren't here yet where the user can reach them.
 - **`/effort` names the levels.** Today it prints `[object Object]`.
 - **The levels of effort** are those of the session's own agent, where another one
   has a model of the same ID. Today the run panel shows the first agent's.
-- **Dictation ends with its chat:** the microphone closes when another chat opens.
-  Today it stays open, and no other dictation starts until the app does.
 - **The menu of microphones scrolls** when it is higher than the window, as a sound
   system can list dozens. Today it goes out of the window.
 - **Why a dictation failed** stays in the window. Today the end of the line is cut
