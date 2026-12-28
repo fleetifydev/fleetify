@@ -225,9 +225,10 @@ private struct ChipView: View {
             .padding(.leading, 8)
             .padding(.trailing, 10)
             .frame(width: chip.width - 2, height: Self.height - 2, alignment: .leading)
+            // As the palette, it covers what today's blurs.
             .onCard(
                 radius: radius,
-                isHovered ? look.srf2 : look.theme.color.surface.sidebar.opacity(0.92),
+                isHovered ? look.srf2 : look.theme.color.surface.sidebar,
                 line: look.theme.color.border.strong
             )
             .shadows([TokenShadow(.black.opacity(0.6), y: 6, blur: 18, spread: -8)], radius: radius)
@@ -238,7 +239,6 @@ private struct ChipView: View {
 
 /// A pill that comes down from the map's top.
 private struct Pill: ViewModifier {
-    let strength: Double
     let seconds: Double
     let shadow: TokenShadow
 
@@ -248,11 +248,8 @@ private struct Pill: ViewModifier {
         content
             .padding(.horizontal, 14)
             .frame(height: 28)
-            .onCard(
-                radius: 15,
-                look.theme.color.surface.sidebar.opacity(strength),
-                line: look.theme.color.border.strong
-            )
+            // As the palette, it covers what today's blurs.
+            .onCard(radius: 15, look.theme.color.surface.sidebar, line: look.theme.color.border.strong)
             .shadows([shadow], radius: 15)
             .fixedSize()
             .comesIn(
@@ -277,7 +274,7 @@ private struct MeanwhileView: View {
                 part(all.failed, "failed", FleetInk.red)
                 part(all.finished, "finished", look.high)
             }
-            .modifier(Pill(strength: 0.92, seconds: 0.35, shadow: shadow))
+            .modifier(Pill(seconds: 0.35, shadow: shadow))
         }
     }
 

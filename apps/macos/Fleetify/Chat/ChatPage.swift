@@ -149,15 +149,16 @@ private struct EarlierButton: View {
 // MARK: The header
 
 /// What keeps the header's line readable over what is scrolled under it. The
-/// React UI blurs that; here, more of the surface covers it.
+/// React UI blurs that; here, the surface covers it, as there for who wants less
+/// transparency.
 struct HeaderCover: View {
     @Environment(\.look) private var look
 
     var body: some View {
         let card = look.theme.color.surface.card
         VStack(spacing: 0) {
-            card.opacity(0.94).frame(height: 34)
-            LinearGradient(colors: [card.opacity(0.94), card.opacity(0)], startPoint: .top, endPoint: .bottom)
+            card.frame(height: 34)
+            LinearGradient(colors: [card, card.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 10)
         }
         .allowsHitTesting(false)

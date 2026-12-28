@@ -253,7 +253,8 @@ These say that they aren't here yet where the user can reach them.
 - **The composer's lines are 22 px high** instead of 21.7, and its text has no
   letter-spacing: GPUI's text area takes neither.
 - **Menus and the run panel** fade and shift as they open, without growing.
-- **The head** covers the text behind it with a gradient instead of a blur.
+- **The head** covers the text behind it instead of blurring it, as today's does for who
+  wants less transparency.
 - **Slanted text is upright:** the app's Geist has no italics, and GPUI on Linux
   doesn't slant letters itself.
 - **A tooltip has one line.**
@@ -580,7 +581,7 @@ and four ways to start.
 - **On the composer's `+` and `…`:** the servers that have a problem, and the dot that
   says so.
 - **In a project's head:** what its sessions cost.
-- **Blur** behind what lies over the map.
+- **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
 
@@ -772,7 +773,7 @@ writes in the composer, the map doesn't hear the keys; Escape leads back to it.
 - **In the control centre:** what the GPUI app leaves out there.
 - **On the composer:** what the GPUI app leaves out on its bar, its `+` and its `…`.
 - **How the empty map comes in.** All of it is there at once.
-- **Blur** behind what lies over the map.
+- **The blur** behind what lies over the map. It is solid instead.
 
 ### What differs on purpose
 
@@ -851,7 +852,7 @@ place of the empty map once something was said to Fleet.
 - **The transcript's outline,** as in the chat.
 - **The page's growing** from 94 % as it comes. GPUI can't scale an element. The map
   behind it does come closer.
-- **Blur** behind the header of Fleet's chat.
+- **The blur** behind the header of Fleet's chat, which covers what is under it instead.
 
 ### What differs on purpose
 
@@ -909,7 +910,7 @@ larger. The page of an agent grows from 94 % as it comes, as today.
 ### What it leaves out
 
 - **An agent's workspace** and **the transcript's outline,** as in the GPUI app.
-- **Blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
+- **The blur** behind the header of Fleet's chat, as behind [a chat's](#chat-on-macos).
 
 ### What differs on purpose
 
@@ -1647,7 +1648,8 @@ and in a session's.
 - **"Clear chat"** in the palette. Today it is listed and does nothing: nobody listens
   to what it says.
 - **The blur** behind the palette and the dialog. GPUI can't blur what is behind an
-  element.
+  element. The palette, which is see-through today, is solid instead: what is behind it
+  can't be read there either.
 
 ### What differs on purpose
 
@@ -1702,7 +1704,8 @@ search of Fleet's own panel. On the page of the plugins ⌘K goes to their searc
 
 ### What it leaves out
 
-- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback).
+- **"Clear chat"** and **the blur,** as in [the GPUI app](#command-palette-and-feedback): the
+  palette is solid here too.
 
 ### What differs on purpose
 

@@ -171,19 +171,18 @@ fn shown_title(session: &Session) -> &str {
 
 /// What keeps a header's line readable over what is scrolled under it.
 pub(crate) fn cover(palette: Palette) -> gpui::Div {
+    // The React UI blurs what is under its header. GPUI can't, so the surface
+    // covers it, as there for who wants less transparency.
     let card = hsla(palette.theme.color.surface.card);
-    // The React UI blurs what is under its header. GPUI can't, so more of the
-    // surface covers it.
-    let cover = card.opacity(0.94);
     div()
         .absolute()
         .inset_0()
         .flex()
         .flex_col()
-        .child(div().h(px(34.0)).bg(cover))
+        .child(div().h(px(34.0)).bg(card))
         .child(div().h(px(10.0)).bg(linear_gradient(
             180.0,
-            linear_color_stop(cover, 0.0),
+            linear_color_stop(card, 0.0),
             linear_color_stop(card.opacity(0.0), 1.0),
         )))
 }
