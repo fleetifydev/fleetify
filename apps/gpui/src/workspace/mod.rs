@@ -3,6 +3,7 @@
 mod agent;
 mod launch;
 mod menu;
+mod side_chat;
 mod terminals;
 
 use std::cell::Cell;
@@ -22,6 +23,7 @@ use gpui::{
 pub use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
+use self::side_chat::SideChatView;
 use self::terminals::Terminals;
 use crate::assets::Icon;
 use crate::state::AppState;
@@ -150,6 +152,7 @@ pub struct WorkspacePanel {
     agent: Option<Entity<AgentView>>,
     /// The terminals of each session, for as long as their view is open.
     terminals: HashMap<String, Entity<Terminals>>,
+    side_chat: Option<Entity<SideChatView>>,
     /// Where the "+" is.
     more_at: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Entity<ViewMenu>>,
@@ -167,6 +170,7 @@ impl WorkspacePanel {
             state,
             session: session.to_owned(),
             agent: None,
+            side_chat: None,
             terminals: HashMap::new(),
             more_at: Rc::default(),
             menu: None,
@@ -183,6 +187,7 @@ impl WorkspacePanel {
         if self.session != session {
             session.clone_into(&mut self.session);
             self.agent = None;
+            self.side_chat = None;
         }
     }
 
@@ -194,6 +199,18 @@ impl WorkspacePanel {
             self.terminals.insert(session, terminals.clone());
             terminals
         })
+    }
+
+    fn side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SideChatView> {
+        let (state, session) = (&self.state, &self.session);
+        let make = || cx.new(|cx| SideChatView::new(state.clone(), session, window, cx));
+        self.side_chat.get_or_insert_with(make).clone()
+    }
+
+    /// Gives the keyboard to the field of the side chat.
+    pub fn ask_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side_chat = self.side_chat(window, cx);
+        side_chat.update(cx, |side_chat, cx| side_chat.focus(window, cx));
     }
 
     /// Ends the terminals that nobody can get to any more.
@@ -352,12 +369,23 @@ impl WorkspacePanel {
                 .on_click(cx.listener(|this, _, window, cx| this.turn_menu(window, cx)));
             titled(button, "Open another view")
         });
-        let options = (front == Some(View::Terminal)).then(|| {
-            let terminals = self.terminals(cx);
-            terminals.update(cx, |terminals, cx| {
-                terminals.options(palette, cx).into_any_element()
-            })
-        });
+        let options = match front {
+            Some(View::Terminal) => {
+                let terminals = self.terminals(cx);
+                let options = |terminals: &mut Terminals, cx: &mut Context<Terminals>| {
+                    terminals.options(palette, cx).into_any_element()
+                };
+                Some(terminals.update(cx, options))
+            }
+            Some(View::SideChat) => {
+                let side_chat = self.side_chat(window, cx);
+                side_chat.update(cx, |side_chat, cx| {
+                    let options = side_chat.options(palette, cx);
+                    options.map(IntoElement::into_any_element)
+                })
+            }
+            _ => None,
+        };
         let is_wide = workspace.is_wide();
         let (name, which) = if is_wide {
             ("Back to the side", Icon::Minimize)
@@ -409,6 +437,8 @@ impl WorkspacePanel {
         };
         let shown = if view == View::Terminal {
             self.terminals(cx).into_any_element()
+        } else if view == View::SideChat {
+            self.side_chat(window, cx).into_any_element()
         } else if view == View::Agent {
             let (state, session) = (self.state.clone(), self.session.clone());
             self.agent

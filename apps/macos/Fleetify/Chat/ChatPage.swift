@@ -45,16 +45,21 @@ extension View {
             .environment(\.pageTexts, chat.texts)
             .environment(\.chatReads, app.chatReads)
             .environment(\.chatType, app.chatReads.style.type)
-            .environment(\.followLink) { [weak app] link in
-                switch link {
-                case .external(let address):
-                    // The core lets through what leads to a page or to a mail.
-                    if let url = URL(string: address) { NSWorkspace.shared.open(url) }
-                case .file: app?.notHereYet("The editor")
-                case .anchor, .blocked: break
-                }
-            }
+            .followsLinks(of: app)
             .task(id: ObjectIdentifier(chat)) { await chat.follow() }
+    }
+
+    /// Opens what a link in here leads to.
+    func followsLinks(of app: AppModel) -> some View {
+        environment(\.followLink) { [weak app] link in
+            switch link {
+            case .external(let address):
+                // The core lets through what leads to a page or to a mail.
+                if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+            case .file: app?.notHereYet("The editor")
+            case .anchor, .blocked: break
+            }
+        }
     }
 }
 

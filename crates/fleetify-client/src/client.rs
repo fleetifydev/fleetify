@@ -1,12 +1,13 @@
 //! The REST calls.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{json, Map, Value};
 
+use crate::events::{Event, Lines};
 use crate::protocol::{
     readable, Account, AccountInUse, AccountKind, Accounts, Activity, AgentAccount, AgentAccounts,
     AgentInside, AgentMessage, AgentMode, AgentSignIn, AgentTemplate, Attachment, Attempted,
@@ -20,10 +21,10 @@ use crate::protocol::{
     PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe,
     RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
     ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
-    Session, SessionChange, SessionDetail, Stopped, Switched, TestAnswer, ToAttach, TokenCheck,
-    UserMemory,
+    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TestAnswer,
+    ToAttach, TokenCheck, UserMemory,
 };
-use crate::transport::{Body, Method, Request, Transport, TransportError};
+use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
 /// What a path's part keeps as it is: RFC 3986's unreserved characters.
 const PATH_PART: &AsciiSet = &NON_ALPHANUMERIC
@@ -338,6 +339,45 @@ impl Client {
         self.call(Method::Delete, user_memory_path(id), vec![], None)
             .await
             .map(done)
+    }
+
+    /// Asks the agent of a session about it, beside its chat: nothing is added
+    /// to that, and a turn goes on. `earlier` was asked before, oldest first.
+    pub async fn ask_aside(
+        &self,
+        session_id: &str,
+        question: &str,
+        earlier: &[SideAnswered],
+    ) -> Result<SideAnswer, ClientError> {
+        let request = Request {
+            method: Method::Post,
+            path: format!("{}/side-question", session_path(session_id)),
+            query: vec![],
+            body: Some(Body::Json(
+                json!({ "question": question, "earlier": earlier }),
+            )),
+            is_slow: false,
+        };
+        let mut answer = self.transport.open_answer(request.clone()).await?;
+        if answer.status == 401 && self.transport.renew_access().await {
+            answer = self.transport.open_answer(request).await?;
+        }
+        match answer.status {
+            200..=299 => Ok(SideAnswer {
+                body: answer.body,
+                lines: Lines::default(),
+                heard: VecDeque::new(),
+            }),
+            401 => Err(ClientError::Unauthorized),
+            status => {
+                let mut said = Vec::new();
+                while let Some(more) = answer.body.next().await {
+                    said.extend(more?);
+                }
+                let message = String::from_utf8_lossy(&said).into_owned();
+                Err(ClientError::Refused { status, message })
+            }
+        }
     }
 
     /// Asks Fleet about the sessions in `snapshot`. It does nothing but
@@ -1290,6 +1330,47 @@ impl Client {
                 message: String::from_utf8_lossy(&response.body).into_owned(),
             }),
         }
+    }
+}
+
+/// The answer to a question on the side, as it is written. Dropping it gives it
+/// up.
+pub struct SideAnswer {
+    body: Box<dyn ByteStream>,
+    lines: Lines,
+    heard: VecDeque<SideEvent>,
+}
+
+impl SideAnswer {
+    /// The next event, or `None` once the stream has ended.
+    pub async fn next(&mut self) -> Option<Result<SideEvent, TransportError>> {
+        loop {
+            if let Some(event) = self.heard.pop_front() {
+                return Some(Ok(event));
+            }
+            let bytes = match self.body.next().await? {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(error)),
+            };
+            let events = self.lines.read(&bytes).into_iter();
+            self.heard
+                .extend(events.filter_map(|event| side_event(&event)));
+        }
+    }
+}
+
+fn side_event(event: &Event) -> Option<SideEvent> {
+    let data: Value = serde_json::from_str(&event.data).ok()?;
+    let text = |name: &str| data[name].as_str().map(str::to_owned);
+    match &*event.name {
+        "delta" => text("text").map(SideEvent::Text),
+        "done" => Some(SideEvent::Done),
+        "error" => {
+            let why = text("error").filter(|why| !why.is_empty());
+            let why = why.unwrap_or_else(|| "The agent could not answer.".to_owned());
+            Some(SideEvent::Failed(why))
+        }
+        _ => None,
     }
 }
 

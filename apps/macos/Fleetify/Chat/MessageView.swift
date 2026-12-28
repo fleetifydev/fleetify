@@ -82,7 +82,7 @@ private struct Mine: View {
 }
 
 /// Puts what it holds at the end of the line, over a part of its width at most.
-private struct PartOfWidth: Layout {
+struct PartOfWidth: Layout {
     let part: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {

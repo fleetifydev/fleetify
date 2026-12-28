@@ -383,6 +383,9 @@ hand click 930 53
 picture workspace-terminal-menu
 hand click 850 91
 picture workspace-terminals 3
+# Questions beside the chat.
+hand key ';' cmd
+picture side-chat 2
 hand key . cmd shift
 sleep 1
 

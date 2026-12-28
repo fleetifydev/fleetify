@@ -21,8 +21,12 @@ struct CodeArea: NSViewRepresentable {
     let color: Color
     /// What lies behind what is selected.
     let wash: Color
+    /// It is as high as its text, up to this.
+    var most: CGFloat?
     /// Is told whether it has the keyboard.
     var focused: @MainActor (Bool) -> Void = { _ in }
+    /// Return does this instead of ending the line, which it does with Shift.
+    var entered: (@MainActor () -> Void)?
 
     func makeNSView(context _: Context) -> NSScrollView {
         let view = CodeAreaView.make(text ?? "", size: size, line: line)
@@ -42,14 +46,20 @@ struct CodeArea: NSViewRepresentable {
 
     private var height: CGFloat? { rows.map { CGFloat($0) * line } }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView _: NSScrollView, context _: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context _: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
+        if let most, let view = nsView.documentView as? CodeAreaView {
+            return CGSize(width: width, height: min(max(view.height(within: width), line), most))
+        }
         return CGSize(width: width, height: height ?? proposal.height ?? line)
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? CodeAreaView else { return }
         view.turn(on: context.environment.isEnabled)
+        // It was sent.
+        if most != nil, let text, text.isEmpty, !view.string.isEmpty { view.empty() }
+        view.entered = entered
         view.typed = { if text != nil { text = $0 } }
         view.focused = focused
         view.hear(calls)
@@ -95,6 +105,7 @@ private final class CodeAreaScroll: NSScrollView {
 
 final class CodeAreaView: NSTextView {
     fileprivate var typed: (String) -> Void = { _ in }
+    fileprivate var entered: (@MainActor () -> Void)?
     fileprivate var focused: @MainActor (Bool) -> Void = { _ in }
     /// It is at least as high as what it scrolls in.
     fileprivate var fills = false
@@ -178,6 +189,21 @@ final class CodeAreaView: NSTextView {
         }
     }
 
+    fileprivate func height(within width: CGFloat) -> CGFloat {
+        guard let layoutManager, let textContainer else { return line }
+        if abs(frame.width - width) > 0.1 { setFrameSize(NSSize(width: width, height: frame.height)) }
+        layoutManager.ensureLayout(for: textContainer)
+        return layoutManager.usedRect(for: textContainer).height
+    }
+
+    /// Takes its text away, which can be undone.
+    fileprivate func empty() {
+        if hasMarkedText() { inputContext?.discardMarkedText() }
+        // Who asks for this knows.
+        typed = { _ in }
+        insertText("", replacementRange: NSRange(location: 0, length: (string as NSString).length))
+    }
+
     override func didChangeText() {
         super.didChangeText()
         typed(string)
@@ -185,7 +211,9 @@ final class CodeAreaView: NSTextView {
 
     /// Tab goes on to the next thing, as in a browser.
     override func doCommand(by selector: Selector) {
+        let hasShift = NSApplication.shared.currentEvent?.modifierFlags.contains(.shift) == true
         switch selector {
+        case #selector(insertNewline(_:)) where entered != nil && !hasShift: entered?()
         case #selector(insertTab(_:)): window?.selectNextKeyView(self)
         case #selector(insertBacktab(_:)): window?.selectPreviousKeyView(self)
         default: super.doCommand(by: selector)

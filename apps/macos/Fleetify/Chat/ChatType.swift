@@ -20,7 +20,7 @@ struct ChatType: Equatable {
     var tone = Tone.high
     var isSerif = false
 
-    enum Tone { case high, soft, med }
+    enum Tone { case high, soft, aside, med }
 
     static let clean = ChatType(
         size: Typography.Chat.Clean.size, leading: Typography.Chat.Clean.leading, gap: Typography.Chat.Clean.gap,
@@ -47,11 +47,18 @@ struct ChatType: Equatable {
         size: 13.5, leading: 1.6, gap: 8, headings: clean.headings, ownSize: clean.ownSize, bulletTop: 8.5, tone: .med
     )
 
+    /// An answer beside a chat.
+    static let aside = ChatType(
+        size: 14, leading: 1.65, gap: 14, headings: [18, 15.5, 14], ownSize: clean.ownSize, bulletTop: 9,
+        hasPaleMarks: false, tone: .aside
+    )
+
     /// The colour of the text.
     func color(_ look: Look) -> Color {
         switch tone {
         case .high: look.high
         case .soft: look.high.opacity(0.92)
+        case .aside: look.high.opacity(0.9)
         case .med: look.med
         }
     }

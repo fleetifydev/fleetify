@@ -16,6 +16,9 @@ pub trait Transport: Send + Sync {
     /// Sends `request` and reads the whole answer, whatever its status.
     fn request(&self, request: Request) -> BoxFuture<'_, Result<Response, TransportError>>;
 
+    /// Sends `request` and gives the answer as it comes, whatever its status.
+    fn open_answer(&self, request: Request) -> BoxFuture<'_, Result<OpenAnswer, TransportError>>;
+
     /// Opens the socket at `path`.
     fn open_socket(&self, path: &str) -> BoxFuture<'_, Result<Box<dyn Socket>, TransportError>>;
 
@@ -81,6 +84,12 @@ pub enum Body {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+}
+
+/// What a route answers, read as it comes.
+pub struct OpenAnswer {
+    pub status: u16,
+    pub body: Box<dyn ByteStream>,
 }
 
 /// Why nothing came back from the backend.

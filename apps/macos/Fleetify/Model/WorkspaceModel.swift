@@ -14,6 +14,8 @@ final class WorkspaceModel {
     private(set) var letters: UInt8
     /// The run of an agent that shows, for as long as that one does.
     private(set) var run: Run?
+    /// What is asked about a session beside its chat.
+    private(set) var side: SideChatModel?
     @ObservationIgnored private let core: Core
     @ObservationIgnored private let own = Workspace()
 
@@ -55,6 +57,18 @@ final class WorkspaceModel {
             shells[id] = nil
         }
         if shells[session] == nil { shells[session] = ShellsModel(core: core, session: session, folder: folder) }
+    }
+
+    /// Has the side chat of `session`.
+    func needSide(of session: String) {
+        if side?.session != session { side = SideChatModel(core: core, session: session) }
+    }
+
+    /// Opens the side chat of `session`, with the keyboard in its field.
+    func askAside(in session: String) {
+        needSide(of: session)
+        side?.focus()
+        open(.sideChat)
     }
 
     func open(_ view: WorkspaceView) { change { $0.open(view: view) } }
@@ -149,8 +163,9 @@ extension AppModel {
             case (.command, ";"): .sideChat
             default: nil
             }
-        guard let view, workspaceViews.contains(where: { $0.view == view }) else { return false }
-        if !isRepeat { workspace.open(view) }
+        guard let chat, let view, workspaceViews.contains(where: { $0.view == view }) else { return false }
+        if isRepeat { return true }
+        if view == .sideChat { workspace.askAside(in: chat.session) } else { workspace.open(view) }
         return true
     }
 }
