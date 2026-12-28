@@ -127,7 +127,11 @@ function linux(format, options) {
   fs.rmSync(staged, { recursive: true, force: true });
   program(path.join(staged, HOME), "fleetify", format, options);
   fs.mkdirSync(path.join(staged, "usr/bin"), { recursive: true });
-  fs.symlinkSync("../lib/fleetify/fleetify", path.join(staged, "usr/bin/fleetify"));
+  // Under the Tauri app's name as well: that app starts itself again by it once
+  // its updater has put this package in its place.
+  for (const name of ["fleetify", "fleetify-app"]) {
+    fs.symlinkSync("../lib/fleetify/fleetify", path.join(staged, "usr/bin", name));
+  }
   copy(path.join(packaging, "linux/Fleetify.desktop"), path.join(staged, "usr/share/applications/Fleetify.desktop"));
   for (const [size, file] of [["32x32", "32x32.png"], ["128x128", "128x128.png"], ["256x256", "128x128@2x.png"]]) {
     copy(path.join(icons, file), path.join(staged, "usr/share/icons/hicolor", size, "apps/fleetify.png"));

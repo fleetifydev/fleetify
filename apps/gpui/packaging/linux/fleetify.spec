@@ -29,6 +29,7 @@ cp -a %{staged}/. %{buildroot}/
 
 %files
 /usr/bin/fleetify
+/usr/bin/fleetify-app
 /usr/lib/fleetify
 /usr/share/applications/Fleetify.desktop
 /usr/share/icons/hicolor/*/apps/fleetify.png
