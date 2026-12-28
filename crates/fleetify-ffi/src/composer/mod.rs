@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, Session};
-use fleetify_client::Client;
+use fleetify_client::protocol::{Attachment, FoundFile, PluginCommand, SavedPrompt, Session};
+use fleetify_client::{Client, ClientError};
 use fleetify_desktop::host::DesktopHost;
 use fleetify_desktop::voice::capture::VoiceDevice;
 use fleetify_host::branches::SessionBranches;
@@ -55,6 +55,7 @@ mod dictating;
 mod files;
 pub(crate) mod hub;
 mod picking;
+mod prompts;
 pub(crate) mod sending;
 pub(crate) mod servers;
 pub(crate) mod state;
@@ -126,6 +127,8 @@ struct Now {
     mentioned: Vec<String>,
     /// It goes out when the turn that runs ends.
     queued: Option<Unsent>,
+    /// That one begins with a saved prompt, from which no command is read.
+    queues_prompt: bool,
 
     /// When the turn that runs began.
     began: Option<Instant>,
@@ -166,6 +169,11 @@ enum Came {
     Enhanced {
         draft: String,
         written: Result<String, EnhanceError>,
+    },
+    /// The saved prompts, to send the one called `name`.
+    Prompts {
+        name: String,
+        read: Result<Vec<SavedPrompt>, ClientError>,
     },
     Microphones(Vec<VoiceDevice>),
     /// The servers that the session has from now on, or why it hasn't.
@@ -235,6 +243,7 @@ impl Composer {
             files_seen: 0,
             mentioned: Vec::new(),
             queued: None,
+            queues_prompt: false,
             began: None,
             done_in: None,
             answering: None,
@@ -633,6 +642,7 @@ impl Now {
                 Came::Found { typed, files } => self.take_found(&typed, files),
                 Came::Plugins(plugins) => self.plugins = plugins,
                 Came::Enhanced { draft, written } => self.take_enhanced(draft, written),
+                Came::Prompts { name, read } => self.send_named(&name, read),
                 Came::Microphones(listed) => self.take_microphones(listed),
                 Came::Attached(kept) => self.attached(kept),
             }

@@ -23,7 +23,7 @@ mod usage;
 
 pub use agents::{
     AgentItem, AgentTemplate, CatalogCheck, ClaudeFile, Effort, Features, FolderEntry, FoundFile,
-    GitState, ListedModel, ListedModels, Persona, PluginCommand, TextHit,
+    GitState, ListedModel, ListedModels, Persona, PluginCommand, SavedPrompt, TextHit,
 };
 pub(crate) use chat::readable;
 pub use chat::{

@@ -252,6 +252,10 @@ in each card (`chat/notices.rs`).
 **`/help` opens a dialog** with the shortcuts that work in the app, what the user can tell
 Fleet, and the commands of each agent. `help.rs` in the view models has the lists.
 
+**`/prompts` opens the saved prompts,** the user's own from the Library and those of the
+plugins, to search and to send one. `/prompts <slug>` sends one at once.
+`chat/saved_prompts.rs` in the view models finds them.
+
 The composer's `⋯` and Settings → Theme change how all chats read: Reading, Clean or
 Focused, and the view: Normal, Thinking, Verbose or Summary. In Reading and Focused, in
 the Normal view, the steps of each turn are folded into "Worked for 42s · 3 steps" under
@@ -273,7 +277,6 @@ These say that they aren't here yet where the user can reach them.
   its session.
 - **In the transcript:** the cards of Fleet's own chat, the full cards for a
   sign-in, images from a host, and math.
-- **Commands:** the saved prompts.
 - **In `/help`:** the shortcuts to commit and push, merge, pull, open a pull request and
   stop all agents, which this app doesn't have.
 - **In the composer:** sandbox and tools, the limits a server
@@ -311,6 +314,12 @@ These say that they aren't here yet where the user can reach them.
   under it. It also lists `/compact` and `/context` for Claude Code and `/compact` for
   Codex, what an agent says itself that it takes when it isn't one of the six listed, and
   says of `/memory` what the app does with it.
+- **Files that were added** stay for the next message when a command of the app's is sent.
+  Today they are gone.
+- **A saved prompt** goes out like any other message: it waits behind a turn, and comes back
+  to the field when it can't be sent. An empty one says so. While the prompts are read, or
+  couldn't be, those of the last time aren't there for Return to send, as they are today.
+  The lit row is brought in sight.
 - **The presence mark's card** makes room for a suggestion with two lines, where today's
   second line runs into the next one. Its days and prompts also count the chats that
   Fleet's map opened.
@@ -376,6 +385,8 @@ and calls tools on command.
   and higher than its card, two memory files, and all of them after another chat was open.
 - **Dark only:** `/help` in a chat and in a draft: its three parts, scrolled to the end,
   closed by Escape and by a press beside it.
+- **Dark only:** the saved prompts in a chat and in a draft: the keys, a search that finds
+  one and one that finds none, sending one, and slugs that aren't there or are empty.
 - **Dark only:** opened tool rows, the question panel, a queued message, the file
   list, tooltips, an answer as it streams, earlier messages, a pasted image.
 - **Dictation,** in both themes, with silence for a microphone and a stand-in for the
@@ -451,7 +462,8 @@ opening the same session twice, and renaming from the chat's menu. Later a sessi
 in every style and view: what is folded, what its steps open to, and that the choice is
 kept. Then the app's own commands were given in a chat: what each card says, and that all
 of them are there after another chat was open. `/help` was opened there too, in a chat and
-in a draft, and closed by Escape.
+in a draft, and closed by Escape. The saved prompts were searched and sent there as well,
+from their dialog and by their slug.
 
 **Fixed on the way:** the core ended the app when something changed in a chat after
 its servers had been told. It asked a finished question once more.

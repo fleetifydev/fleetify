@@ -416,12 +416,12 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let (shown, says) = match &self.enhanced {
-            Enhanced::Says(says) => (icon(Icon::Sparkles, 10.0).stroke(1.75), *says),
-            Enhanced::Instead(_) => (icon(Icon::Undo, 10.0).stroke(2.0), "Undo enhance"),
+            Enhanced::Says(says) => (icon(Icon::Sparkles, 10.0).stroke(1.75), says.clone()),
+            Enhanced::Instead(_) => (icon(Icon::Undo, 10.0).stroke(2.0), "Undo enhance".into()),
             Enhanced::No | Enhanced::Underway => return None,
         };
         let can_undo = matches!(self.enhanced, Enhanced::Instead(_));
-        let toast = pressable("enhanced", says)
+        let toast = pressable("enhanced", says.clone())
             .absolute()
             .right(px(10.0))
             .bottom(px(-22.0))
@@ -435,7 +435,7 @@ impl Composer {
             .text_size(px(sizes::S10_5))
             .text_color(palette.med())
             .child(shown)
-            .child(label(says))
+            .child(label(says.clone()))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .map(|toast| {
                 if !can_undo {

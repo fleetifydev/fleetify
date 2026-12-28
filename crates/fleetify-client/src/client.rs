@@ -20,10 +20,10 @@ use crate::protocol::{
     NewAccount, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
     PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall,
     PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
-    RemoteBranches, RoutingModels, RoutingSummary, Rules, ScannedAgent, Server, ServerFolder,
-    ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState, ServerTest,
-    Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched, TaskOutput,
-    TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
+    RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt, ScannedAgent, Server,
+    ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
+    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, Stopped, Switched,
+    TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -421,6 +421,12 @@ impl Client {
         let path = format!("{}/memory-files", session_path(session_id));
         let found: Found = self.call(Method::Get, path, vec![], None).await?;
         Ok(found.files)
+    }
+
+    /// The prompts that can be sent, the user's own first.
+    pub async fn saved_prompts(&self) -> Result<Vec<SavedPrompt>, ClientError> {
+        self.call(Method::Get, "/api/prompts".to_owned(), vec![], None)
+            .await
     }
 
     /// What the agent of a session remembers by itself, and what it is told.

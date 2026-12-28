@@ -58,6 +58,7 @@ extension AppModel {
             if !event.isARepeat { pullForm.make() }
             return true
         }
+        if let prompts, held.isEmpty, takes(event, in: prompts) { return true }
         if let form = pageForm {
             if isEscape, held.isEmpty {
                 form.close()
@@ -240,6 +241,19 @@ extension AppModel {
         default:
             guard isEscape else { return false }
             if !palette.leaveTask() { closePalette() }
+        }
+        return true
+    }
+
+    /// Return and the arrows are the list's. The rest is the field's.
+    private func takes(_ event: NSEvent, in prompts: PromptsModel) -> Bool {
+        switch event.keyCode {
+        case 36, 76: if !event.isARepeat { prompts.send() }
+        case 126: prompts.step(down: false)
+        case 125: prompts.step(down: true)
+        // The keyboard stays in the field.
+        case 48: break
+        default: return false
         }
         return true
     }

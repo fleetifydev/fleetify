@@ -293,22 +293,30 @@ impl Now {
     /// Sends what was typed to the agents that are selected, at once. False
     /// when it is for Fleet.
     pub(super) fn send_to_target(&mut self) -> bool {
+        if self.is_empty() {
+            return self.has_target();
+        }
+        let (text, files) = (self.text.trim().to_owned(), self.files.clone());
+        let told = self.tell_target(&text, &files);
+        if told {
+            self.sent_it(false);
+        }
+        told
+    }
+
+    /// Sends a message to the agents that are selected. False without any.
+    pub(super) fn tell_target(&mut self, text: &str, files: &[Added]) -> bool {
         let Some(map) = self.links.map.clone() else {
             return false;
         };
         let Some(target) = map.aim().target else {
             return false;
         };
-        if self.is_empty() {
-            return true;
-        }
-        let text = self.text.trim().to_owned();
-        let message = outgoing(&text, &self.files);
+        let message = outgoing(text, files);
         for id in &target.ids {
             map.send_to(id, message.clone());
         }
-        self.sent.add(&text);
-        self.sent_it(false);
+        self.sent.add(text);
         true
     }
 
