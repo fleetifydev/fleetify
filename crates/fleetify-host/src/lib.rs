@@ -22,6 +22,7 @@ pub mod feedback;
 pub mod first_setup;
 pub mod github;
 mod host;
+pub mod introduction;
 pub mod library;
 pub mod mcp_servers;
 mod models;

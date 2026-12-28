@@ -327,6 +327,13 @@ window's thread, and a block that is still being written keeps those that it has
 sides of an edit are coloured by the theme that is on, where today they have the dark
 theme's colours in the light one too.
 
+**A session without messages introduces itself,** as today: once it has a folder and its
+chat shows, two lines are written, its agent takes a quick look at the project, and the
+session gets the name that the agent finds. Whoever writes first is quicker than that. Which
+sessions are past it is kept in `ui-state.json`, so one that was cleared doesn't start its
+agent by itself. One without a folder has the row of a new session over its composer to pick
+one. (`crates/fleetify-host/src/introduction.rs`)
+
 **Math is set as KaTeX does it,** in a line and in a block of its own, with KaTeX's fonts
 ([ADR-0007](adr/0007-content-processing.md#math), which also says where it differs). What is
 copied is its TeX. A README shows math as it is written, as today.
@@ -340,9 +347,6 @@ These say that they aren't here yet where the user can reach them.
 - **Under the composer:** the dialog in which an agent says what to do when a pull request
   couldn't be made. That one never works in today's app either. Why it couldn't is in the
   chat.
-- **The introduction** that an empty session writes itself. Today's app keeps in its web
-  view which sessions are past that, also those whose chat was cleared. Without this, a
-  cleared session would start its agent by itself.
 - **An SVG image that names another file** doesn't show, and an SVG that is attached has
   its icon in the composer. An agent's text must not make the app open any file.
 
@@ -639,9 +643,8 @@ first is in
 
 ### What it leaves out
 
-- **The row over the composer** of a session that was started but holds no message. It hangs
-  on what [the introduction](#what-it-leaves-out-2) does. Today
-  it shows there too, and changes the folder of a session.
+- **The row in an empty session of a terminal.** Today it shows there, but nothing in it can
+  be changed.
 
 ### What differs on purpose
 

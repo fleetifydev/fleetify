@@ -212,7 +212,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let session = self.choices.session().filter(|_| self.hub.is_none())?;
+        // Until something was said there is a row for it over the composer.
+        let shows = self.hub.is_none() && !self.is_unset;
+        let session = self.choices.session().filter(|_| shows)?;
         // One whose folder isn't on this computer has none to show.
         self.branches.of.as_ref()?;
         let strip = &self.branches.strip;

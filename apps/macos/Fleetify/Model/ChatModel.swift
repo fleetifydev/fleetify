@@ -97,7 +97,7 @@ final class ChatModel {
         self.core = core
         status = ChatStatus(
             running: false, loaded: false, hasOlder: false, loadingOlder: false, isLanding: draft != nil,
-            canClear: false, progress: [], given: [:], agent: nil, agents: 0, agentWorks: false
+            isUnset: false, canClear: false, progress: [], given: [:], agent: nil, agents: 0, agentWorks: false
         )
         composer = ComposerModel(core: core.composer(), isOnMap: isFleets)
         draft?.composer = composer
@@ -111,26 +111,49 @@ final class ChatModel {
     /// Has the user pick another place for the session: the row over the
     /// composer comes back until something was picked in it.
     func pickPlace(in app: AppModel) {
-        guard draft == nil, let place = app.core.placeOf(sessionId: session) else { return }
-        endPicking()
+        guard let model = showRow(in: app) else { return }
+        model.act { $0.lookAt(tab: .remote) }
+        model.show(.source)
+    }
+
+    /// Before anything was said in the chat, the row is there by itself.
+    func showPlace(in app: AppModel) {
+        if status.isUnset { _ = showRow(in: app) } else { endPicking() }
+    }
+
+    private func showRow(in app: AppModel) -> DraftModel? {
+        guard draft == nil, let place = app.core.placeOf(sessionId: session) else { return nil }
+        takeRowAway()
         let model = DraftModel(core: place)
         model.composer = composer
         model.picked = { [weak self, weak app] what in
             guard let self else { return }
-            endPicking()
+            takeRowAway()
+            // A new one, which takes another pick.
+            if let app, status.isUnset { showPlace(in: app) }
             switch what {
+            case .place where status.isUnset: Task { [weak self] in await self?.move(to: place, in: app) }
             case .place(let question): app?.askToMove(place, question)
             case .tools(let server, let folder): composer.act { $0.attachServerIn(id: server, folder: folder) }
             }
         }
         moving = model
         Task { await model.follow() }
-        model.act { $0.lookAt(tab: .remote) }
-        model.show(.source)
+        return model
     }
 
-    /// The row goes again.
+    /// Nothing was said yet, so there is nothing to ask about.
+    private func move(to place: SessionDraft, in app: AppModel?) async {
+        guard let why = await place.moveSession() else { return }
+        app?.tell("Couldn't move the session", why)
+    }
+
+    /// The row goes again, unless nothing was said yet.
     func endPicking() {
+        if !status.isUnset { takeRowAway() }
+    }
+
+    private func takeRowAway() {
         guard let model = moving else { return }
         moving = nil
         model.leave()

@@ -107,6 +107,21 @@ impl Setup {
         this
     }
 
+    /// The row of `session`, which is there already, before anything was said in
+    /// its chat.
+    pub fn first(
+        state: Entity<AppState>,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let moving = Moving {
+            draft: Draft::of_session(session),
+            picked: None,
+        };
+        Self::of(state, Some(moving), window, cx)
+    }
+
     /// What was picked for a session that is there already.
     pub fn take_picked(&mut self) -> Option<Picked> {
         self.moving.as_mut()?.picked.take()
@@ -363,7 +378,9 @@ impl Setup {
                 }
             },
         ));
-        let last = (!is_picked && !from_menu).then(|| self.last_folder(palette, window, cx));
+        let is_draft = self.moving.is_none();
+        let last =
+            (is_draft && !is_picked && !from_menu).then(|| self.last_folder(palette, window, cx));
         div()
             .relative()
             .flex_none()

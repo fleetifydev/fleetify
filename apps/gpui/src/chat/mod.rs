@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
+use fleetify_host::introduction;
 use fleetify_host::session_removal::is_terminal_linked;
 use fleetify_tokens::motion::easing;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus};
@@ -92,6 +93,8 @@ pub struct ChatPage {
     details: Option<Entity<DetailsPanel>>,
     /// How many agents the chat's own has started, once that is known.
     agents: Option<usize>,
+    /// Its agent looks at the project first, if nothing was said yet.
+    _introduction: Option<introduction::Shown>,
 }
 
 impl ChatPage {
@@ -203,6 +206,11 @@ impl ChatPage {
             });
         })
         .detach();
+        let introduction = draft.is_none().then(|| {
+            let state = state.read(cx);
+            let (chats, remembered) = (state.chats(), &state.remembered);
+            introduction::show(&state.vm, chats, remembered, &state.runtime, session)
+        });
         Self {
             state,
             session: session.to_owned(),
@@ -221,6 +229,7 @@ impl ChatPage {
             is_inside,
             room: None,
             details: None,
+            _introduction: introduction,
         }
     }
 

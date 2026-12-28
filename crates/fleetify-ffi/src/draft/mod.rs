@@ -690,6 +690,7 @@ impl SessionDraft {
         let sessions = links.sessions.sessions().snapshot();
         let had = agents_sessions(&links.sessions, &sessions);
         let last = last_folder(had.map(|session| &**session)).map(folder);
+        let last = last.filter(|_| self.own.moves.is_none());
         let now = self.own.now();
         let draft = &now.draft;
         let branch = branches::chip(draft, now.known());

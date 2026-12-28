@@ -144,7 +144,7 @@ if [ "$theme" = map ]; then
   hand key 49
   sleep 2
   # "H" leads to the hub.
-  hand key 4
+  hand key h
   picture map-hub 2
   # The island's button for the activity. Elsewhere the island opens.
   hand over 820 60
@@ -212,7 +212,7 @@ if [ "$theme" = map ]; then
   # session's page, its menu, what Fleet knows of the user and a question.
   hand click 206 53
   sleep 2
-  hand key 4
+  hand key h
   sleep 2
   hand click 390 634
   hand click 410 267
@@ -570,6 +570,11 @@ hand click 994 53
 sleep 1
 hand click 120 328
 sleep 1
+# That one had no messages, so it introduced itself, and its folder named it. Its
+# own name is looked for further down.
+named_id=$(sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "SELECT id FROM sessions WHERE title = 'tmp';")
+[ -z "$named_id" ] || curl -fsS -X PATCH "$sessions/$named_id" -H "Content-Type: application/json" \
+  -d '{"title":"Write the upgrade guide"}' > /dev/null
 mkdir -p /tmp/.claude/skills/changelog /tmp/.claude/skills/flaky-tests
 printf -- '---\nname: changelog\ndescription: Writes the changelog of the week.\n---\n' \
   > /tmp/.claude/skills/changelog/SKILL.md
@@ -882,6 +887,18 @@ hand over 640 560
 picture formulas 3
 hand scroll 640 400 -500
 picture formulas-up
+
+# A session that has no folder yet, with the row to pick one over its composer. The
+# list reads anew only once in a while.
+session "No folder yet" /tmp
+unset_id=$(sqlite3 -cmd ".timeout 5000" "$FLEETIFY_HOME/fleet.db" "
+  UPDATE sessions SET project_path = '' WHERE title = 'No folder yet';
+  SELECT id FROM sessions WHERE title = 'No folder yet';")
+sleep 12
+hand key 4 cmd
+hand over 640 400
+picture unset-folder 3
+curl -fsS -X DELETE "$sessions/$unset_id" > /dev/null
 
 # What Fleet said last, for the pictures of its map.
 session "Staff Agent" ""
