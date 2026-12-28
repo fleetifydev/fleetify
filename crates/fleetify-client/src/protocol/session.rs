@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::docker::ContainerRecipe;
+
 /// Whether another backend runs the session, and this one only passes on what
 /// it says.
 pub fn is_display_only(session_id: &str) -> bool {
@@ -170,6 +172,9 @@ pub enum RunsAt {
         /// The folder there.
         remote_workdir: String,
     },
+    /// In a container that Fleetify starts, which has the session's folder.
+    #[serde(rename = "docker-run")]
+    Container(ContainerRecipe),
 }
 
 /// A repository that was cloned to this computer.

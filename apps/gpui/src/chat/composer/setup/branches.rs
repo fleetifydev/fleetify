@@ -265,7 +265,7 @@ impl Setup {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let shown = branches::chip(draft, self.branches.known(draft));
-        let can_have_worktree = self.branches.has_git && draft.is_ready();
+        let can_have_worktree = branches::can_have_worktree(draft, self.branches.has_git);
         let is_open = self.is_open(Open::Branches);
         let is = Is {
             open: is_open,
@@ -347,7 +347,7 @@ impl Setup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_on = draft.session().use_worktree;
+        let is_on = draft.gets_worktree();
         let quick = Duration::from_millis(120);
         let edge = if is_on { palette.high() } else { palette.dim() };
         let edge = faded("tick edge", edge, quick, window, cx);

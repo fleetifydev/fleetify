@@ -7,6 +7,7 @@
 mod agents;
 mod chat;
 mod command;
+mod docker;
 mod frames;
 mod ledger;
 mod library;
@@ -34,6 +35,11 @@ pub use chat::{
 pub use command::{
     Answer, Command, CommandFrame, FleetTurn, RosterSession, Send, SentImage, SessionElsewhere,
     CONTROL_TTL_MS, SEND_TTL_MS,
+};
+pub(crate) use docker::{AgentInside, DockerContainers, DockerImages};
+pub use docker::{
+    ComposeFile, ContainerFolder, ContainerRecipe, ContainerSource, DockerContainer, DockerImage,
+    DockerStatus,
 };
 pub use frames::{
     now_ms, Attach, Event, Frame, LogPos, RejectReason, RuntimeState, StreamFrame, TextDelta, Turn,

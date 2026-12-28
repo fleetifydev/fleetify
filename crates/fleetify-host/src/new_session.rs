@@ -43,7 +43,9 @@ pub async fn start(client: &Client, draft: &Draft) -> Result<Session, String> {
     };
     let session = client.create_session(&draft.body(&folder)).await;
     let session = session.map_err(said)?;
-    if !draft.attached().is_empty() {
+    // A session in a container takes none yet.
+    let takes_servers = matches!(&*draft.session().exec_mode, "host" | "ssh");
+    if takes_servers && !draft.attached().is_empty() {
         let attached = client.attach_servers(&session.id, draft.attached());
         if let Err(error) = attached.await {
             tracing::warn!(%error, "couldn't attach a new session's servers");

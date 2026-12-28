@@ -2,6 +2,7 @@
 //! (`chat/session-toolbar.tsx`).
 
 mod branches;
+mod container;
 mod history;
 mod parts;
 mod remote;
@@ -10,6 +11,7 @@ mod source;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use fleetify_host::containers::DockerContainers;
 use fleetify_viewmodel::draft::{self, Draft, Source};
 use fleetify_viewmodel::sessions::list::folder_name;
 use gpui::{
@@ -18,15 +20,17 @@ use gpui::{
 };
 
 use self::branches::BranchPart;
+use self::container::ContainerPart;
 use self::history::HistoryPart;
 use self::parts::{chip, mark, menu, words, Is};
 use self::remote::RemotePart;
 use self::source::GitPart;
 use crate::assets::Icon;
 use crate::settings::parts::{filled, line};
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::theme::{palette, Palette};
 use crate::ui::button::{faded, is_ringed, own_focus, pressable};
+use crate::ui::field::field;
 use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
 use crate::ui::text::{label, lettered};
@@ -51,6 +55,7 @@ pub struct Setup {
     tab: Source,
     git: GitPart,
     remote: RemotePart,
+    container: ContainerPart,
     branches: BranchPart,
     history: HistoryPart,
 }
@@ -78,6 +83,10 @@ impl Setup {
         })
         .detach();
         let folders = servers.read(cx).folders();
+        let docker = {
+            let state = state.read(cx);
+            DockerContainers::new(state.client.clone(), state.runtime.clone())
+        };
         let mut this = Self {
             draft: None,
             open: None,
@@ -85,6 +94,7 @@ impl Setup {
             tab: Source::Local,
             git: GitPart::new(window, cx),
             remote: RemotePart::new(folders, cx),
+            container: ContainerPart::new(docker, window, cx),
             branches: BranchPart::new(window, cx),
             history: HistoryPart::new(window, cx),
             state,
@@ -119,6 +129,7 @@ impl Setup {
         self.open = Some(Open::Source);
         self.read_repositories(cx);
         self.read_servers(cx);
+        self.read_containers(cx);
         cx.notify();
     }
 
@@ -148,6 +159,7 @@ impl Setup {
         if is_new_folder || before.map(tool) != Some(tool(&now)) {
             self.read_history(cx);
         }
+        self.follow_container(cx);
         if !self.branches.has_git && now.session().use_worktree {
             self.set(|draft| draft.use_worktree(false), cx);
         }
@@ -184,7 +196,11 @@ impl Setup {
     /// Where the session works, or is likely to: the kind of place the user
     /// looks at.
     fn source(&self, draft: &Draft) -> Source {
-        draft.source().unwrap_or(self.tab)
+        draft.source().unwrap_or(match self.tab {
+            // Until one is picked it works here.
+            Source::Container => Source::Local,
+            tab => tab,
+        })
     }
 
     fn source_chip(
@@ -248,6 +264,7 @@ impl Setup {
         let which = match source {
             Source::Git => Icon::Github,
             Source::Remote if is_picked => Icon::Server,
+            Source::Container => Icon::Box,
             _ => Icon::FolderOpen,
         };
         let name = place.unwrap_or_else(|| hint.to_owned());
@@ -260,7 +277,7 @@ impl Setup {
             .text_color(color)
             .child(label(name.clone()))
             .into_any_element();
-        let from_menu = matches!(source, Source::Git | Source::Remote);
+        let from_menu = source != Source::Local;
         let parts = vec![mark(which, palette.dim()), shown];
         let chip = chip("folder", name, None, Is::PLAIN, parts, window, cx).on_click(cx.listener(
             move |this, _, _, cx| {
@@ -378,12 +395,6 @@ impl Setup {
         self.state.read(cx).client.clone()
     }
 
-    /// Says that a kind of place can't be picked here yet.
-    fn not_here_yet(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(cx);
-        not_here_yet(&self.state, what, window, cx);
-    }
-
     /// Tells the user that something didn't work.
     fn tell(&self, title: &'static str, why: String, window: &mut Window, cx: &mut Context<Self>) {
         let overlays = self.state.read(cx).overlays.clone();
@@ -413,6 +424,7 @@ impl Render for Setup {
         // A folder on a server has no branches here.
         let is_here = draft.server().is_none();
         let branches = is_here.then(|| self.branch_chip(&draft, palette, window, cx));
+        let container = self.container_chip(&draft, palette, window, cx);
         let history = self.history_chip(&draft, palette, window, cx);
         let title = "Add another folder";
         let plus = vec![mark(Icon::Plus, palette.dim())];
@@ -429,6 +441,7 @@ impl Render for Setup {
         row.on_mouse_down_out(cx.listener(|this, event, _, cx| this.pressed_elsewhere(event, cx)))
             .child(source)
             .child(folder)
+            .children(container)
             .children(branches)
             .child(history)
             .child(add)

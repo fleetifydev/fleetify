@@ -58,6 +58,10 @@ pub use composer::{
 };
 pub use core::{Core, CoreError};
 pub use draft::{
+    container::{
+        ContainerBrowser, ContainerForm, ContainerImage, ContainerLeave, ContainerMenu,
+        ContainerPlaces, ContainerRow, ContainerSource,
+    },
     remote::{
         RemoteChoice, RemoteCrumb, RemoteDoing, RemoteEntry, RemoteFolder, RemoteListing,
         RemotePlaces,
