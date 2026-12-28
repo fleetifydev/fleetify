@@ -91,6 +91,7 @@ enum Glyph: String {
     case minus
     case monitor
     case moon
+    case mousePointer = "mouse-pointer-2"
     case network
     case package
     case palette
@@ -122,6 +123,7 @@ enum Glyph: String {
     case shieldCheck = "shield-check"
     case sparkles
     case square
+    case squareMousePointer = "square-mouse-pointer"
     case star
     case store
     case stickyNote = "sticky-note"
@@ -130,6 +132,7 @@ enum Glyph: String {
     case terminalFrame = "square-terminal"
     case trash
     case triangleAlert = "triangle-exclamation-point"
+    case type
     case undo = "undo-2"
     case upload
     case user

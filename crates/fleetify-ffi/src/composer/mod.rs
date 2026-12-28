@@ -23,6 +23,7 @@ use fleetify_viewmodel::agents::{AgentsVm, Lineup};
 use fleetify_viewmodel::chat::asking::Answering;
 use fleetify_viewmodel::chat::branches::Git;
 use fleetify_viewmodel::chat::composer::{voice, Does, File, Moment, Presence, Sent, Typing};
+use fleetify_viewmodel::chat::element::Element;
 use fleetify_viewmodel::chat::{ChatTranscriptVm, ChatsVm, EnhanceError, Transcript};
 use fleetify_viewmodel::mentions::marked;
 use fleetify_viewmodel::sessions::list::folder_name;
@@ -466,11 +467,22 @@ impl Composer {
         self.now().attach_image(media_type, bytes);
     }
 
+    /// Adds an image that has a name.
+    pub fn attach_picture(&self, name: String, media_type: String, bytes: Vec<u8>) {
+        self.now().attach_named(name, media_type, bytes);
+    }
+
+    /// The user picked an element of a web page, and wrote `words` about it.
+    /// Both wait for the user to send them.
+    pub fn attach_element(&self, element: Element, words: &str) {
+        self.now().add_element(element, words);
+    }
+
     /// The image `file`, as a `data:` URL.
     pub fn picture(&self, file: u64) -> Option<String> {
         let now = self.now();
         let added = now.files.iter().find(|added| added.number == file)?;
-        added.file.content.preview.clone()
+        added.file()?.content.preview.clone()
     }
 
     pub fn remove_file(&self, file: u64) {

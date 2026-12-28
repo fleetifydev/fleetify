@@ -157,7 +157,7 @@ extension AppModel {
                     if files.writer?.isFinding == true { return false }
                     if files.query.isEmpty { event.window?.makeFirstResponder(nil) } else { files.query = "" }
                 }
-                if workspace.now.front == .browser { event.window?.makeFirstResponder(nil) }
+                if workspace.now.front == .browser { workspace.browser?.leaveField(in: event.window) }
                 if workspace.now.front == .changes, let changes = workspace.changes, changes.isSearching {
                     changes.turnSearch()
                 }

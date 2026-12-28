@@ -61,6 +61,60 @@ impl Viewport {
     }
 }
 
+/// What a press on the page does while the user picks from it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "lowercase")]
+pub enum PickMode {
+    /// The user can write something about the element, which goes to the chat.
+    #[default]
+    Ask,
+    /// It copies what stands for the element, and the user goes on picking.
+    Css,
+    Xpath,
+    Component,
+    Html,
+    Text,
+}
+
+impl PickMode {
+    pub const ALL: [Self; 6] = [
+        Self::Ask,
+        Self::Css,
+        Self::Xpath,
+        Self::Component,
+        Self::Html,
+        Self::Text,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Css => "Copy (CSS)",
+            Self::Xpath => "Copy (XPath)",
+            Self::Component => "Copy (Component)",
+            Self::Html => "Copy (HTML)",
+            Self::Text => "Copy (Text)",
+        }
+    }
+
+    /// Has the picker in the page begin like that. It is true if there is one.
+    pub fn starts(self) -> String {
+        let mode = match self {
+            Self::Ask => "ask",
+            Self::Css => "copy:css",
+            Self::Xpath => "copy:xpath",
+            Self::Component => "copy:component",
+            Self::Html => "copy:html",
+            Self::Text => "copy:text",
+        };
+        format!("!!window.__fleetStartSelect && (window.__fleetStartSelect('{mode}'), true)")
+    }
+}
+
+/// Has the picker in the page end.
+pub const ENDS_PICKING: &str = "window.__fleetStopSelect && window.__fleetStopSelect()";
+
 /// What is remembered of the browser from one launch to the next.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -71,6 +125,7 @@ pub struct BrowserSettings {
     /// They show under the address.
     pub has_bar: bool,
     pub viewport: Viewport,
+    pub picks: PickMode,
 }
 
 impl BrowserSettings {

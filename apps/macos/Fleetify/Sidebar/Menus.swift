@@ -71,7 +71,8 @@ struct OpenMenu: View {
             }
         case .browser(let which, _, let bar):
             let width = BrowserMenu.width(of: which, model.workspace.browser)
-            let left = which == .history ? bar.minX + 90 : bar.maxX - (which == .servers ? 40 : 6) - width
+            let right: CGFloat = switch which { case .picks: 70; case .servers: 40; case .history, .more: 6 }
+            let left = which == .history ? bar.minX + 90 : bar.maxX - right - width
             context(at: CGPoint(x: max(left, 8), y: bar.minY + 40), width: width) {
                 BrowserMenu(app: model, which: which)
             }

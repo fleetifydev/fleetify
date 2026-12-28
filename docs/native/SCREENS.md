@@ -2368,8 +2368,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   was started in its folder (`Terminal::tells`), and that shows beside the browser's name
   in the lists too.
 - **Its page in the macOS app** is a `WKWebView` with a store of its own
-  (`Model/BrowserModel.swift`, `Workspace/BrowserPane.swift`). Nothing is put into a page
-  that it could call back with. Where it goes, also in its frames, is asked of the core
+  (`Model/BrowserModel.swift`, `Workspace/BrowserPane.swift`). A page has no way to the app's
+  code. Where it goes, also in its frames, is asked of the core
   first. An agent that reads or opens a page gets the one that shows (`OpenPage`), and
   the page that an agent opened where nobody sees it is shown here. The menus lie over the
   live page, where today a picture of it takes its place.
@@ -2377,7 +2377,8 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   [ADR-0008](adr/0008-webview-strategy.md) names for Linux: on Wayland nothing can put a web
   page into the window. Windows could have it, and doesn't yet. What needs the page is left
   out there: the way back and forward, the widths, its picture, WebKit's tools and clearing
-  what pages keep. Agents use the browser that nobody sees.
+  what pages keep, picking an element and marking the page up. Agents use the browser that
+  nobody sees.
 - **An agent's run** opens with a press on its step, and by itself when an agent begins to
   work. An agent that is a session of its own shows that session's chat.
 - **Another than today:** a view's key brings it to the front and leaves the others open,
@@ -2388,9 +2389,17 @@ right of the chat's head shows it, as Ctrl+Shift+. or ⇧⌘. do, and its arrow 
   asks for a window of its own opens in the same page, where today nothing happens; the
   developer tools open in a release too; and a page that the user opened isn't loaded a
   second time for the agents, who are given it anyway.
+- **Picking an element** of the page, in the macOS app: a press on one asks what the user wants
+  to say about it, or copies its selector, its XPath, its component, its HTML or its text. The
+  script that does so in the page is today's (`crates/fleetify-host/src/browser/picker.js`), and
+  it can only say what was picked by going to an address that never loads. That counts only while
+  the user picks, and only from the page itself, not from a frame in it (`browser::step`). The
+  element waits in the composer, up to eight of them, and goes out as a quote before the message
+  (`chat/element.rs`). Nothing is sent by itself.
+- **Marking the page up** takes a picture of it, and the user draws on that with a pen, boxes or
+  text (`Workspace/PageMarks.swift`). It is saved, or goes with the message.
 
-**Left out:** in the browser picking an element of the page for the chat, and marking the
-page up; folding code, and the arrows that do that beside the lines; how many lines the
+**Left out:** folding code, and the arrows that do that beside the lines; how many lines the
 branch changed and how many agents work beside a view's name; the workspace inside an
 agent on Fleet's map; and in the chat's head the session's details.
 
@@ -2412,7 +2421,8 @@ a file; writing, saving by itself and by hand, a save that fails and works later
 replacing and undoing, and lines that are named in the chat. The browser without today's:
 an address, a search, what is suggested, bookmarks and their bar, the menus, a server that
 is added and one that a terminal told of.
-The macOS app's models without a window, the browser's with a stand-in for WebKit.
+The macOS app's models without a window, the browser's with a stand-in for WebKit. The picker
+in Chrome, and what it said there with the macOS app's composer.
 
 **Not checked:** changes on a server; an agent's run, a side chat and tasks with a real
 agent, one that is a session of its own; an agent that reads or opens the browser's page;

@@ -11,15 +11,18 @@ use fleetify_backend::services::browser as agents;
 pub use fleetify_backend::services::browser::EmbeddedPage;
 use fleetify_backend::services::browser_url;
 use fleetify_desktop::screenshots;
+use fleetify_viewmodel::chat::element::Pick;
 use fleetify_viewmodel::chat::ChatsVm;
 use fleetify_viewmodel::sessions::SessionListVm;
 use fleetify_viewmodel::workspace::browser::{DevServer, DevServers, History, Pages, Visit};
 use fleetify_viewmodel::workspace::tasks::{folder_of, Heard};
+use percent_encoding::percent_decode_str;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
+use url::Url;
 
 use crate::ui_state::UiStateStore;
 
@@ -83,15 +86,50 @@ pub fn refusal(address: &str) -> Option<&'static str> {
     Some(REFUSED)
 }
 
-/// Whether a page may go to an address by itself, or load it in a frame.
-pub fn may_load(address: &str) -> bool {
-    let Ok(url) = address.parse() else {
-        return false;
+/// Has a page let the user pick one of its elements, once it is told to
+/// ([`PickMode::starts`](fleetify_viewmodel::workspace::browser::PickMode::starts)).
+pub const PICKER: &str = include_str!("browser/picker.js");
+
+/// Where the picker in a page goes to say something. There is no such host.
+const SAYS_TO: &str = "fleet.internal";
+const SAYS_PICK: &str = "/pick/";
+
+/// What becomes of a page that goes somewhere.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "it is handed on once, and never kept"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Load,
+    /// It stays where it is.
+    Stay,
+    /// It stays, and its picker says this.
+    Says(Pick),
+}
+
+/// Whether a page may go to an address by itself, or load it in a frame. What
+/// the picker says only counts while the user `is_picking`: a page can say the
+/// same.
+pub fn step(address: &str, is_picking: bool) -> Step {
+    let Ok(url) = address.parse::<Url>() else {
+        return Step::Stay;
     };
-    let refused = browser_url::check_page_navigation(&url);
-    refused
-        .inspect_err(|refused| tracing::warn!(%refused, "a page went to a refused address"))
-        .is_ok()
+    if url.host_str() == Some(SAYS_TO) {
+        let is_picker = url.scheme() == "https" && url.port().is_none() && is_picking;
+        let said = url.path().strip_prefix(SAYS_PICK);
+        let said = said.filter(|_| is_picker);
+        let said = said.and_then(|said| percent_decode_str(said).decode_utf8().ok());
+        let pick = said.and_then(|said| Pick::read(&said));
+        return pick.map_or(Step::Stay, Step::Says);
+    }
+    match browser_url::check_page_navigation(&url) {
+        Ok(()) => Step::Load,
+        Err(refused) => {
+            tracing::warn!(%refused, "a page went to a refused address");
+            Step::Stay
+        }
+    }
 }
 
 fn now() -> i64 {

@@ -5,11 +5,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fleetify_host::browser::{
-    may_load, refusal, save_picture, AgentPages, Browser, EmbeddedPage, OpenPage, ShownPage,
+    refusal, save_picture, step, AgentPages, Browser, EmbeddedPage, OpenPage, ShownPage, Step,
+    PICKER,
 };
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_viewmodel::chat::element::Pick;
 use fleetify_viewmodel::workspace::browser::{
-    host_of, is_address, target, Address, BrowserSettings, DevServer, Pages, Viewport, Visit,
+    host_of, is_address, target, Address, BrowserSettings, DevServer, Pages, PickMode, Viewport,
+    Visit, ENDS_PICKING,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, Notify};
@@ -246,10 +249,59 @@ pub fn page_refusal(address: &str) -> Option<String> {
     refusal(address).map(str::to_owned)
 }
 
+/// What becomes of a page that goes somewhere.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "it is handed on once, and never kept"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PageStep {
+    Load,
+    /// It stays where it is.
+    Stay,
+    /// It stays, and its picker says this.
+    Says {
+        pick: Pick,
+    },
+}
+
 /// Whether a page may go to an address by itself, or load it in a frame.
+/// `is_picking`: the user picks one of its elements.
 #[uniffi::export]
-pub fn page_may_load(address: &str) -> bool {
-    may_load(address)
+pub fn page_step(address: &str, is_picking: bool) -> PageStep {
+    match step(address, is_picking) {
+        Step::Load => PageStep::Load,
+        Step::Stay => PageStep::Stay,
+        Step::Says(pick) => PageStep::Says { pick },
+    }
+}
+
+/// What lets the user pick an element of a page: a script that each page gets.
+#[uniffi::export]
+pub fn page_picker() -> String {
+    PICKER.to_owned()
+}
+
+/// Has that begin, or end without a mode.
+#[uniffi::export]
+pub fn page_picks(mode: Option<PickMode>) -> String {
+    mode.map_or_else(|| ENDS_PICKING.to_owned(), PickMode::starts)
+}
+
+/// What a press on the page can do meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PickChoice {
+    pub mode: PickMode,
+    pub name: String,
+}
+
+#[uniffi::export]
+pub fn page_pick_modes() -> Vec<PickChoice> {
+    let choice = |mode: PickMode| PickChoice {
+        mode,
+        name: mode.name().to_owned(),
+    };
+    PickMode::ALL.into_iter().map(choice).collect()
 }
 
 #[uniffi::export]

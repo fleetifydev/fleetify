@@ -19,7 +19,11 @@ struct BrowserPane: View {
             if browser.page != nil, let why = browser.trouble { trouble(why) }
             if let notice = browser.notice { says(notice) }
             stage
+            if browser.isPicking || browser.marked != nil {
+                PageTools(app: app, browser: browser).frame(maxWidth: .infinity).clipped()
+            }
         }
+        .onAppear { app.takePicks(of: browser) }
         .task(id: Around(session: chat.session, isRunning: chat.status.running)) {
             browser.findServers(of: chat.session)
         }
@@ -102,7 +106,9 @@ struct BrowserPane: View {
         let card = look.theme.color.surface.card
         return Group {
             if let page = browser.page {
-                WebPageView(page: page)
+                WebPageView(page: page).overlay {
+                    if let marked = browser.marked { PageMarking(browser: browser, page: marked) }
+                }
             } else {
                 empty
             }
@@ -217,6 +223,7 @@ private struct BrowserBar: View {
             AddressField(app: app, browser: browser, bar: place)
                 .padding(.leading, 6)
                 .padding(.trailing, 8)
+            PickButton(app: app, browser: browser, bar: place).disabled(!hasPage)
             menu("Servers", .server, 1.75, .servers)
             menu("More", .ellipsis, 1.9, .more)
         }
@@ -276,6 +283,52 @@ private struct BrowserButton: View {
                 .frame(width: 30, height: 28)
                 .background(box(7).fill(look.ink(isLit ? 0.08 : 0)))
         }
+    }
+}
+
+/// Has the user pick an element of the page. What a press on one does is behind
+/// the arrow at its corner.
+private struct PickButton: View {
+    let app: AppModel
+    let browser: BrowserModel
+    let bar: CGRect
+
+    @State private var isHovered = false
+    @Environment(\.look) private var look
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var hint: String {
+        if browser.isPicking || browser.marked != nil { return "Cancel select" }
+        let mode = browser.settings.picks
+        if mode == .ask { return "Select an element → composer" }
+        let name = pagePickModes().first { $0.mode == mode }?.name ?? ""
+        return "Select: each click copies (\(name))"
+    }
+
+    var body: some View {
+        let isOn = browser.isPicking || browser.marked != nil
+        let blue = rgb(0x4c8dff)
+        Press("Select an element", radius: 7, hint: hint) { browser.turnPicking() } content: { isHovered in
+            let isLit = isEnabled && isHovered
+            Icon(.mousePointer, 15, stroke: 1.75)
+                .foregroundStyle(isOn ? blue : !isEnabled ? look.ghost : isLit ? look.high : look.med)
+                .frame(width: 30, height: 28)
+                .background(box(7).fill(isOn ? blue.opacity(0.18) : look.ink(isLit ? 0.08 : 0)))
+        }
+        .overlay(alignment: .bottomTrailing) {
+            MenuOpener(app: app, which: .picks, bar: bar) { isOpen, open in
+                Press("Select mode", radius: 4, hint: "Select mode", action: open) { isOver in
+                    Icon(.chevronDown, 9)
+                        .foregroundStyle(isOver || isOpen ? look.high : look.dim)
+                        .frame(width: 12, height: 12)
+                        .background(box(4).fill(look.theme.color.surface.card))
+                        .overlay(box(4).strokeBorder(look.line, lineWidth: 1))
+                }
+                .opacity(isEnabled && (isHovered || isOpen) ? 1 : 0)
+            }
+            .padding(.bottom, 2)
+        }
+        .hovers($isHovered)
     }
 }
 
@@ -501,7 +554,7 @@ private struct BrowserRow: View {
 /// What the browser knows, and what can be done with its page.
 struct BrowserMenu: View {
     enum Which: Equatable {
-        case history, servers, more
+        case history, picks, servers, more
     }
 
     let app: AppModel
@@ -517,7 +570,7 @@ struct BrowserMenu: View {
         case .history: 300
         // Its note, or the servers.
         case .servers: browser?.servers.isEmpty == false ? 300 : 400
-        case .more: 248
+        case .picks, .more: 248
         }
     }
 
@@ -527,6 +580,7 @@ struct BrowserMenu: View {
                 VStack(alignment: .leading, spacing: 0) {
                     switch which {
                     case .history: history(browser)
+                    case .picks: picks(browser)
                     case .servers: servers(browser)
                     case .more: more(browser)
                     }
@@ -602,6 +656,15 @@ struct BrowserMenu: View {
 
     private func note(_ text: String) -> some View {
         Paragraph(text, 12.5).foregroundStyle(look.dim).padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func picks(_ browser: BrowserModel) -> some View {
+        ForEach(pagePickModes(), id: \.name) { choice in
+            MenuRow(choice.name, ends: choice.mode == browser.settings.picks ? [.tick] : []) {
+                app.closeMenu()
+                browser.pick(by: choice.mode)
+            }
+        }
     }
 
     // MARK: What can be done
