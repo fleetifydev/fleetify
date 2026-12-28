@@ -76,7 +76,8 @@ struct ComposerView: View {
                 ))
         }
         .padding(1)
-        .frame(width: width)
+        // In a very narrow pane it is cut at its end, not at both.
+        .frame(width: width, alignment: .leading)
         .background(box(12).fill(hasStroke ? look.theme.color.surface.sidebar : edge))
         .overlay {
             box(12)

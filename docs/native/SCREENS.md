@@ -303,7 +303,6 @@ These say that they aren't here yet where the user can reach them.
 - **SVG images** in an answer or a message don't show, and a file's chip has its
   icon. GPUI reads the files that an SVG names, and an agent's text must not make
   the app open any.
-- **A footnote's number** doesn't scroll to its note.
 - **Motion:** the light that runs over a line's words while an agent is at it, and
   how a row for an agent comes in.
 

@@ -8,13 +8,73 @@ import SwiftUI
 func markdown(_ text: String, _ look: Look, _ type: ChatType = .clean, isKept: Bool = true) -> Flow {
     let nodes = isKept ? ReadMarkdown.kept(text) : ReadMarkdown.read(text)
     let stacked = Stacked(flows: Writer(look: look, type: type).blocks(nodes, .page))
-    return Flow(top: stacked.top, bottom: stacked.bottom) { stacked }
+    return Flow(top: stacked.top, bottom: stacked.bottom) {
+        if nodes.contains(where: \.hasNotes) { stacked.modifier(FollowsNotes()) } else { stacked }
+    }
 }
 
 /// Markdown as a tree.
 struct Marked {
     let kind: MarkdownKind
     let inside: [Marked]
+    /// The anchors by which footnotes lead here.
+    let anchors: [String]
+    /// Whether footnotes lead here, or to something in it.
+    let hasNotes: Bool
+
+    init(_ node: MarkdownNode, inside: [Marked]) {
+        (kind, anchors) = (node.kind, node.anchors)
+        self.inside = inside
+        hasNotes = !node.anchors.isEmpty || inside.contains(where: \.hasNotes)
+    }
+}
+
+/// Where on the page the notes of one text are, and what refers to them.
+@MainActor
+private final class NotePlaces {
+    var frames: [String: CGRect] = [:]
+}
+
+private struct NotePlacesKey: EnvironmentKey {
+    static let defaultValue: NotePlaces? = nil
+}
+
+extension EnvironmentValues {
+    fileprivate var notePlaces: NotePlaces? {
+        get { self[NotePlacesKey.self] }
+        set { self[NotePlacesKey.self] = newValue }
+    }
+}
+
+/// Has the numbers of a text's footnotes lead to these, and their arrows back.
+private struct FollowsNotes: ViewModifier {
+    @State private var places = NotePlaces()
+    /// None where the page isn't a chat's.
+    @Environment(ChatModel.self) private var chat: ChatModel?
+    @Environment(\.followLink) private var follow
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.notePlaces, places)
+            .environment(\.followLink) { [places, chat, follow] link in
+                guard case .anchor(let name) = link else { return follow?(link) ?? () }
+                // Below the header.
+                if let frame = places.frames[name] { chat?.scroll.leave(to: frame.minY - 84) }
+            }
+    }
+}
+
+/// Tells where a block is that footnotes lead to.
+private struct NotePlace: ViewModifier {
+    let anchors: [String]
+
+    @Environment(\.notePlaces) private var places
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PageScroll.space)) } action: { frame in
+            for name in anchors { places?.frames[name] = frame }
+        }
+    }
 }
 
 /// Reads markdown, each text once: a page is drawn more often than it changes.
@@ -52,7 +112,7 @@ enum ReadMarkdown {
         var at = nodes.startIndex
         while at < nodes.endIndex {
             let end = at + 1 + nodes[at].inside
-            trees.append(Marked(kind: nodes[at].kind, inside: tree(nodes[at + 1..<end])))
+            trees.append(Marked(nodes[at], inside: tree(nodes[at + 1..<end])))
             at = end
         }
         return trees
@@ -77,7 +137,7 @@ private struct Writer {
         while let first = rest.first {
             let inline = rest.prefix { $0.kind.isInline }
             if inline.isEmpty {
-                if let flow = block(first) { flows.append(flow) }
+                if let flow = block(first) { flows.append(noted(flow, first)) }
                 rest = rest.dropFirst()
             } else {
                 // Text that stands in no paragraph has no space around it.
@@ -87,6 +147,12 @@ private struct Writer {
             }
         }
         return flows
+    }
+
+    /// Has the page find a block that footnotes lead to.
+    private func noted(_ flow: Flow, _ node: Marked) -> Flow {
+        guard !node.anchors.isEmpty else { return flow }
+        return Flow(top: flow.top, bottom: flow.bottom) { flow.view.modifier(NotePlace(anchors: node.anchors)) }
     }
 
     private func block(_ node: Marked) -> Flow? {
@@ -161,11 +227,12 @@ private struct Writer {
                 inside.append(Flow { task(checked, text) })
             }
             let whole = Stacked(flows: inside + blocks(nodes, .item))
-            return Flow(top: whole.top, bottom: max(whole.bottom, 5)) {
+            let flow = Flow(top: whole.top, bottom: max(whole.bottom, 5)) {
                 whole
                     .padding(.leading, Self.indent)
                     .overlay(alignment: .topLeading) { marker(start.map { Int($0) + nth }) }
             }
+            return noted(flow, item)
         }
         let all = Stacked(flows: flows)
         return Flow(top: all.top, bottom: max(all.bottom, type.gap)) { all }
