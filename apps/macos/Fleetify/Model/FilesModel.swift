@@ -20,6 +20,8 @@ final class FilesModel {
     /// Another number means other colours.
     private(set) var colorStamp = 0
     /// What finds in the text that shows.
+    /// The keyboard is on the rows of the tree.
+    @ObservationIgnored var isOnRows = false
     @ObservationIgnored weak var writer: FileTextView?
     /// The Markdown file whose text shows, and not its page.
     private(set) var asText: String?
@@ -227,7 +229,7 @@ extension AppModel {
     /// Shows a file that belongs to the session that is open, beside its chat.
     func openFile(_ path: String, line: UInt32? = nil) {
         // Fleet's map and a routine's run have nothing beside them.
-        guard let session = chat?.session, !showsFleet else { return notHereYet("Opening files from here") }
+        guard let session = beside?.session else { return notHereYet("Opening files from here") }
         core.openFile(sessionId: session, path: path, line: line)
         workspace.needFiles(of: session)
         workspace.open(.files)

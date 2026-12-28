@@ -374,6 +374,8 @@ final class AppModel {
     /// on them.
     private func followPages() {
         let page = here.session == nil && start == .up ? here.page : nil
+        // Whoever goes elsewhere is inside of no agent on Fleet's map any more.
+        if here.session != nil || page != .fleet { workspace.follow(nil, isThere: false) }
         // The pages of these have nothing beside them.
         if page == .plugins || page == .routines { workspace.change { $0.close() } }
         if (page == .plugins) != (plugins != nil) {

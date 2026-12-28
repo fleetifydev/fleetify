@@ -176,7 +176,11 @@ extension AppModel {
             return true
         }
         if let composer, !writes, !isInChat, composer.takes(event, key, held, typedIn: field) { return true }
-        if showsMap, menu == nil, let fleetMap, field == nil, takes(event, held, on: fleetMap) { return true }
+        // The rows of the files beside an agent's page have keys of their own.
+        let isOnFiles = showsWorkspace && workspace.now.front == .files && workspace.files?.isOnRows == true
+        if showsMap, menu == nil, let fleetMap, field == nil, !isOnFiles || isEscape || key == "i",
+            takes(event, held, on: fleetMap)
+        { return true }
         if isEscape, held.isEmpty, showsFleet, !isInChat, field != nil {
             // The keyboard goes back to the map from a field on it, or under it.
             event.window?.makeFirstResponder(fleetMap?.surface)

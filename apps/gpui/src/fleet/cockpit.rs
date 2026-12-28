@@ -26,7 +26,6 @@ use crate::assets::Icon;
 use crate::chat::ChatPage;
 use crate::settings::parts::filled;
 use crate::shell::Cancel;
-use crate::state::not_here_yet;
 use crate::theme::{cast, curve, hsla, palette, Palette};
 use crate::ui::button::{faded, fading, pressable, ringed, Fades};
 use crate::ui::field::{field, show};
@@ -34,6 +33,7 @@ use crate::ui::icon::icon;
 use crate::ui::motion::Hover;
 use crate::ui::text::label;
 use crate::ui::tooltip::titled;
+use crate::workspace::{self, PanelButtons};
 
 const QUICK: Duration = Duration::from_millis(120);
 const FADES: Duration = Duration::from_millis(150);
@@ -53,6 +53,8 @@ pub struct Cockpit {
     more: Rc<Cell<Bounds<Pixels>>>,
     /// That menu, while it is open.
     menu: Option<WeakEntity<More>>,
+    /// They show what is open beside its page.
+    panel: Entity<PanelButtons>,
     /// What was pressed last in the header, until it is done.
     underway: Weak<()>,
 }
@@ -68,6 +70,8 @@ impl Cockpit {
         cx.observe(&scene, |_, _, cx| cx.notify()).detach();
         let facts = cx.new(|cx| Facts::new(scene.clone(), cx));
         facts.update(cx, |facts, cx| facts.tell_of(Some(id.to_owned()), cx));
+        let state = scene.read(cx).state.clone();
+        let panel = cx.new(|cx| PanelButtons::new(state, cx));
         Self {
             scene,
             id: id.to_owned(),
@@ -76,6 +80,7 @@ impl Cockpit {
             renaming: None,
             more: Rc::default(),
             menu: None,
+            panel,
             underway: Weak::new(),
         }
     }
@@ -122,6 +127,8 @@ impl Cockpit {
             .is_some()
             .then(|| self.name_field(palette, window, cx));
         let scene = self.scene.read(cx);
+        let is_open = scene.state.read(cx).workspaces.is_open();
+        let panel = (!is_open).then(|| self.panel.clone());
         let is_working = scene.stage.works(&self.id);
         let is_pinned = scene
             .stage
@@ -176,6 +183,7 @@ impl Cockpit {
                     .child(pin)
                     .child(more),
             )
+            .children(panel)
     }
 
     fn order(&mut self, order: SessionOrder, click: &ClickEvent, cx: &mut Context<Self>) {
@@ -393,9 +401,11 @@ impl Cockpit {
                     .child(label(word(state))),
             )
             .children(parts)
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
                 let state = this.scene.read(cx).state.clone();
-                not_here_yet(&state, "The workspace", window, cx);
+                if !state.read(cx).workspaces.is_open() {
+                    workspace::toggle(&state, cx);
+                }
             }));
         div()
             .flex_none()

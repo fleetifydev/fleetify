@@ -2,6 +2,7 @@
 
 mod agent;
 mod browser;
+mod buttons;
 mod changes;
 mod files;
 mod launch;
@@ -27,7 +28,8 @@ use gpui::{
     SharedString, Stateful, Window,
 };
 
-pub use menu::{open_menu, ViewMenu};
+pub use buttons::PanelButtons;
+use menu::{open_menu, ViewMenu};
 
 use self::agent::AgentView;
 use self::browser::BrowserView;
@@ -78,14 +80,16 @@ pub fn key_of(view: View) -> Option<&'static str> {
 
 /// The views that a session has: one that isn't started yet has no folder.
 pub fn listed(state: &AppState) -> Vec<View> {
-    let is_started = state.open().is_some_and(|session| session.id != draft::ID);
+    let is_started = state
+        .beside()
+        .is_some_and(|session| session.id != draft::ID);
     let has = |view: &View| is_started || *view == View::Browser;
     View::LISTED.into_iter().filter(has).collect()
 }
 
 /// What is said beside a view in a list.
 pub fn note_of(view: View, state: &AppState) -> Option<String> {
-    let open = state.open()?;
+    let open = state.beside()?;
     let server = state.browser.server_at(&open.id);
     fleetify_viewmodel::workspace::note(view, &open.project_path, server.as_deref())
 }
@@ -319,21 +323,22 @@ impl WorkspacePanel {
     /// Ends the terminals that nobody can get to any more.
     fn let_go(&mut self, cx: &mut App) {
         let state = self.state.read(cx);
-        if !state.workspace.views().contains(&View::Terminal) {
-            self.terminals.clear();
-        }
-        if !state.workspace.views().contains(&View::Browser) {
+        let workspaces = &state.workspaces;
+        self.terminals
+            .retain(|session, _| workspaces.keeps(View::Terminal, session));
+        if !workspaces.has(View::Browser) {
             self.browser = None;
         }
         // It is still drawn while it slides away.
-        let is_there = state.workspace.is_open() || state.workspace_takes > 0.0;
-        if !is_there || state.workspace.front().is_none() {
+        let front = workspaces.now().front();
+        let is_there = workspaces.is_open() || state.workspace_takes > 0.0;
+        if !is_there || front.is_none() {
             self.shown = None;
         }
-        if !is_there || state.workspace.front() != Some(View::Tasks) {
+        if !is_there || front != Some(View::Tasks) {
             self.tasks = None;
         }
-        let follows_files = is_there && state.workspace.front() == Some(View::Files);
+        let follows_files = is_there && front == Some(View::Files);
         self.terminals
             .retain(|session, _| state.session(session).is_some());
         if let Some(files) = self.files.as_ref().filter(|_| !follows_files) {
@@ -346,7 +351,7 @@ impl WorkspacePanel {
             menu.update(cx, |_, cx| cx.emit(DismissEvent));
             return;
         }
-        let menu = open_menu(&self.state, self.more_at.clone(), 4.0, window, cx);
+        let menu = open_menu(&self.state, self.more_at.clone(), 4.0, false, window, cx);
         cx.subscribe(&menu, |this, closed, _: &DismissEvent, cx| {
             this.menu.take_if(|menu| *menu == closed);
             cx.notify();
@@ -457,7 +462,7 @@ impl WorkspacePanel {
     }
 
     fn bar(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let workspace = self.state.read(cx).workspace.clone();
+        let workspace = self.state.read(cx).workspaces.now().clone();
         let front = workspace.front();
         if self.tab_in_sight != front {
             self.tab_in_sight = front;
@@ -529,6 +534,7 @@ impl WorkspacePanel {
             }
             _ => None,
         };
+        let is_beside_chat = self.state.read(cx).workspaces.inside().is_none();
         let is_wide = workspace.is_wide();
         let (name, which) = if is_wide {
             ("Back to the side", Icon::Minimize)
@@ -566,7 +572,8 @@ impl WorkspacePanel {
             .children(more)
             .child(div().flex_1())
             .children(options)
-            .child(wide)
+            // Inside of an agent on Fleet's map there is no more room.
+            .children(is_beside_chat.then_some(wide))
             .child(hide)
     }
 
@@ -576,7 +583,7 @@ impl WorkspacePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(view) = self.state.read(cx).workspace.front() else {
+        let Some(view) = self.state.read(cx).workspaces.now().front() else {
             return launch::list(&self.state, palette, window, cx).into_any_element();
         };
         if self.shown.replace(view) != Some(view) {

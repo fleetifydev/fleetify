@@ -30,15 +30,21 @@ pub struct ViewMenu {
     below: f32,
 }
 
-/// Opens the menu under the button that is `at`.
+/// Opens the menu under the button that is `at`. One that `has_agent` also has
+/// what the agents do that the one started which the user is inside of.
 pub fn open_menu(
     state: &Entity<AppState>,
     at: Rc<Cell<Bounds<Pixels>>>,
     below: f32,
+    has_agent: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ViewMenu> {
-    let views = listed(state.read(cx));
+    let own = state.read(cx);
+    let mut views = listed(own);
+    if has_agent && own.workspaces.inside().is_some() {
+        views.push(View::Agent);
+    }
     let menu = cx.new(|cx| ViewMenu {
         state: state.clone(),
         rows: views
@@ -73,7 +79,7 @@ impl ViewMenu {
 impl Render for ViewMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(window, cx);
-        let workspace = self.state.read(cx).workspace.clone();
+        let workspace = self.state.read(cx).workspaces.now().clone();
         let mut rows = Vec::with_capacity(self.rows.len());
         for (view, focus) in &self.rows {
             let view = *view;

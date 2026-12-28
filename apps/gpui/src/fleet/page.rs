@@ -315,6 +315,10 @@ impl FleetPage {
             (Some(cockpit), Some(id)) => cockpit.read(cx).is_of(id),
             (cockpit, agent) => cockpit.is_none() && agent.is_none(),
         };
+        let is_there = is_dived && has_landed;
+        self.state.update(cx, |state, cx| {
+            state.follow_inside(agent.as_deref(), is_there, cx);
+        });
         if !is_same {
             self.cockpit = agent.map(|id| {
                 self.dives += 1;
@@ -838,7 +842,11 @@ impl FleetPage {
         } else {
             0.0
         };
-        f32::from(window.viewport_size().width) - sidebar - PAGE_GAP - state.panel_takes
+        f32::from(window.viewport_size().width)
+            - sidebar
+            - PAGE_GAP
+            - state.panel_takes
+            - state.workspace_takes
     }
 
     /// Fleet's composer where it belongs, with what is over and under it.

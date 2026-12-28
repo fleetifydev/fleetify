@@ -93,7 +93,7 @@ struct AgentRow: View {
     @MainActor private func open() {
         guard let run else { return }
         // Only a chat's own page has a place for it.
-        guard app.chat != nil, !app.showsFleet else { return app.notHereYet("The agent's run") }
+        guard app.beside != nil else { return app.notHereYet("The agent's run") }
         app.workspace.openRun(of: run, in: chat.session)
     }
 

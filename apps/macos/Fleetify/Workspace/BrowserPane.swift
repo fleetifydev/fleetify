@@ -634,7 +634,7 @@ struct BrowserMenu: View {
         MenuLine()
         if isAdding {
             MenuField(icon: .server, hint: "localhost:3000", text: $added) {
-                guard let session = app.chat?.session, !added.trimmingCharacters(in: .whitespaces).isEmpty else {
+                guard let session = app.beside?.session, !added.trimmingCharacters(in: .whitespaces).isEmpty else {
                     return
                 }
                 app.closeMenu()

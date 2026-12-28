@@ -80,7 +80,7 @@ private struct RunLine: View {
 
     var body: some View {
         Press(agent.hint, radius: 14, hint: agent.hint) {
-            app.notHereYet("The workspace")
+            if !app.showsWorkspace { app.workspace.change { $0.toggle() } }
         } content: { isHovered in
             HStack(spacing: 10) {
                 DeskState(standing: agent.standing, across: 11)
@@ -158,6 +158,7 @@ struct FleetInsideHeader<Panel: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let cockpit = map.cockpit, let agent = map.front.agent {
                 AgentActs(app: app, cockpit: cockpit, agent: agent)
+                if app.beside != nil, !app.showsWorkspace { WorkspaceButtons(app: app) }
             } else {
                 panel
             }

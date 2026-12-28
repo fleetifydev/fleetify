@@ -35,8 +35,9 @@ use super::talk::Writes;
 use crate::assets::system_ui;
 use crate::chat::Composer;
 use crate::launch::way_in::WayIn;
-use crate::state::{not_here_yet, AppState};
+use crate::state::AppState;
 use crate::ui::text::wide_in;
+use crate::workspace;
 
 /// Of a wheel's notch of three lines, a browser makes 100 px.
 const LINE: f32 = 100.0 / 3.0;
@@ -822,7 +823,7 @@ impl Scene {
             Does::Done => {}
             Does::Finds => self.search(cx),
             Does::Answers { id, allows } => self.permit_waiting(id, allows, false, window, cx),
-            Does::Workspace => not_here_yet(&self.state, "The workspace", window, cx),
+            Does::Workspace => workspace::toggle(&self.state, cx),
             Does::Writes => cx.emit(Writes),
         }
         self.stir(window, cx);

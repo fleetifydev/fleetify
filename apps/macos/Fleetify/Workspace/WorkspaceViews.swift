@@ -74,7 +74,9 @@ struct ViewsMenu: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(app.workspaceViews, id: \.view) { row($0) }
+            // Only the menu of a header, while nothing shows yet, has the agents'.
+            let hasAgent = app.workspace.now.inside != nil && !app.workspace.now.isOpen
+            ForEach(app.workspaceViews(hasAgent: hasAgent), id: \.view) { row($0) }
         }
     }
 

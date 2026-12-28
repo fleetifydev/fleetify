@@ -34,7 +34,7 @@ use fleetify_viewmodel::sessions::list::{folder_name, is_studio_tool};
 use fleetify_viewmodel::sessions::{SessionList, SessionListVm, Sessions};
 use fleetify_viewmodel::settings::routers::Routers;
 use fleetify_viewmodel::usage::Usage;
-use fleetify_viewmodel::workspace::{View, Workspace};
+use fleetify_viewmodel::workspace::{View, Workspace, Workspaces};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use serde_json::Value;
 use tokio::runtime::Handle;
@@ -131,7 +131,7 @@ pub struct AppState {
     pub panel_open: bool,
     /// What is open beside a chat, and how much of the window it takes in this
     /// frame. It is as wide as Fleet's panel.
-    pub workspace: Workspace,
+    pub workspaces: Workspaces,
     /// What goes into the message that is being written to this session.
     pub for_composer: Option<(String, String)>,
     pub workspace_takes: f32,
@@ -306,7 +306,7 @@ impl AppState {
             sidebar_open: true,
             sidebar_width: SIDEBAR_WIDTH,
             panel_open: false,
-            workspace: Workspace::default(),
+            workspaces: Workspaces::new(kept.is_shut_inside),
             for_composer: None,
             workspace_takes: 0.0,
             panel_width: None,
@@ -598,10 +598,14 @@ impl AppState {
     pub(crate) fn moved(&mut self, cx: &mut Context<Self>) {
         self.drop_draft();
         let here = self.history.here();
+        // Whoever goes elsewhere is inside of no agent on Fleet's map any more.
+        if here.session.is_some() || here.page != Page::Fleet {
+            self.workspaces.follow(None, false);
+        }
         // The other pages have no panel.
         self.panel_open &= here.page == Page::Fleet;
         if here.session.is_none() && here.page != Page::Fleet {
-            self.workspace.close();
+            self.workspaces.change(Workspace::close);
         }
         let open = here.session.clone();
         self.vm.set_open(open.into_iter().collect());
@@ -619,22 +623,44 @@ impl AppState {
         change: impl FnOnce(&mut Workspace),
         cx: &mut Context<Self>,
     ) {
-        let before = self.workspace.clone();
-        change(&mut self.workspace);
-        if self.workspace != before {
+        let was_shut = self.workspaces.is_shut_inside();
+        if self.workspaces.change(change) {
+            cx.notify();
+        }
+        let is_shut = self.workspaces.is_shut_inside();
+        if is_shut != was_shut {
+            self.remembered.update(|kept| kept.is_shut_inside = is_shut);
+        }
+    }
+
+    /// The user is inside of the agent that works in this session, or of none.
+    pub fn follow_inside(&mut self, session: Option<&str>, is_there: bool, cx: &mut Context<Self>) {
+        // Fleet's page tells it once more as it goes.
+        let is_on_map = self.open().is_none() && self.history.here().page == Page::Fleet;
+        if self
+            .workspaces
+            .follow(session.filter(|_| is_on_map), is_there)
+        {
             cx.notify();
         }
     }
 
+    /// The session that something can be open beside: the one whose chat shows,
+    /// or that of the agent that the user is inside of on Fleet's map.
+    pub fn beside(&self) -> Option<&Session> {
+        let inside = self.workspaces.inside();
+        inside.map_or_else(|| self.open(), |id| self.session(id))
+    }
+
     /// Whether what is open beside the chat has the sidebar's room too.
     pub fn has_wide_workspace(&self) -> bool {
-        self.workspace.is_wide() && self.open().is_some()
+        self.workspaces.now().is_wide() && self.open().is_some()
     }
 
     /// Shows the run of the agent `agent` that the one of `session` started.
     /// Only a chat's own page has a place for it: whether this one has.
     pub fn open_run(&mut self, session: &str, agent: &str, cx: &mut Context<Self>) -> bool {
-        if self.open().is_none() {
+        if self.beside().is_none() {
             return false;
         }
         self.chats.look_at(session, agent);
@@ -782,7 +808,7 @@ pub fn open_file(
     cx: &mut App,
 ) {
     // Fleet's map and a routine's run have nothing beside them.
-    if state.read(cx).open().is_none() {
+    if state.read(cx).beside().is_none() {
         return not_here_yet(state, "Opening files from here", window, cx);
     }
     state.update(cx, |state, cx| {

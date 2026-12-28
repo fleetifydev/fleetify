@@ -188,13 +188,16 @@ if [ "$theme" = map ]; then
   picture map-mention
   hand key escape
   hand key 51
-  # Into the first agent: on the way, there, its menu, and out again.
+  # Into the first agent: on the way, there with its workspace, without that and
+  # with its menu, and out again.
   hand key escape
   hand key 1
   hand key 36
   picture map-dive 0
-  picture map-inside 3
-  hand click 993 53
+  picture map-inside 4
+  hand key 34
+  sleep 1
+  hand click 937 53
   picture map-inside-menu
   hand key escape
   hand key escape

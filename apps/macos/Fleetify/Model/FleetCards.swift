@@ -198,7 +198,7 @@ extension AppModel {
         case .finds: map.dock.search()
         case .opens(let id): open(id)
         case .writes: map.composer?.focus()
-        case .works: notHereYet("The workspace")
+        case .works: workspace.change { $0.toggle() }
         case .starts: newSession()
         }
         return true
