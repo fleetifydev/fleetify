@@ -153,7 +153,8 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file
           APPIMAGE_EXTRACT_AND_RUN=1 PATH="$RUNNER_TEMP:$PATH" node scripts/native/package.mjs appimage --debug --runtime "$RUNNER_TEMP/runtime"
           export DISPLAY=:99 FLEETIFY_HOME="$RUNNER_TEMP/appimage-home"
-          target/native-packages/*.AppImage --appimage-extract-and-run &
+          images=(target/native-packages/*.AppImage)
+          "${images[0]}" --appimage-extract-and-run &
           app=$!
           curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$FLEETIFY_BACKEND_PORT/healthz"
           tr '\0' '\n' < "/proc/$(pgrep -f lib/fleetify/fleetify | head -1)/environ" | grep '^APPIMAGE=/.*\.AppImage$'
