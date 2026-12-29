@@ -199,11 +199,15 @@ jobs:
       - name: The installer installs, updates and uninstalls
         shell: pwsh
         run: |
-          $nsis = "${env:ProgramFiles(x86)}\NSIS"
-          if (-not (Test-Path "$nsis\makensis.exe")) {
-            Write-Output '::warning::This machine has no NSIS, so the installer was not built.'
-            exit 0
+          # The machine has no NSIS. This one is checked against its checksum.
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          curl.exe -fsSL --retry 3 -o $zip https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS could not be downloaded.' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1') {
+            throw 'This is not the NSIS that was expected.'
           }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          $nsis = Join-Path $env:RUNNER_TEMP 'nsis-3.11'
           $env:PATH = "$nsis;$env:PATH"
           node scripts/native/package.mjs nsis --debug
           if ($LASTEXITCODE -ne 0) { throw 'The installer was not built.' }
