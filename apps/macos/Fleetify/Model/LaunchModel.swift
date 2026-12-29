@@ -50,6 +50,8 @@ final class LaunchModel {
     private(set) var hasLight = true
     /// The keychain didn't take the sign-in, and the user hasn't read that yet.
     private(set) var isNotKept = false
+    /// How the app's own updates stand.
+    private(set) var updates: AppUpdatesLook
 
     let core: FleetifyCore.Launch
     /// Opens the window, or brings the open one to the front. The first view sets
@@ -61,12 +63,16 @@ final class LaunchModel {
         app?.wayIn == nil ? Self.restsAlone : max(0, Self.restsAlone - (SetUpView.centres - Self.leaves))
     }
 
+    @ObservationIgnored private let updater: AppUpdates
     @ObservationIgnored private var starting: Task<Void, Never>?
     @ObservationIgnored private var entering: Task<Void, Never>?
 
     init(core: FleetifyCore.Launch) {
         self.core = core
         isLarge = core.isKnown()
+        let updater = core.updates()
+        self.updater = updater
+        updates = updater.look()
     }
 
     /// Finds out who is signed in, and follows the sign-in from then on.
@@ -82,6 +88,13 @@ final class LaunchModel {
         }
         Task {
             while await core.nextStart() { comeForward() }
+        }
+        Task {
+            while let look = await updater.next() {
+                updates = look
+                // The core starts the new version as the last thing.
+                if look.isLeaving { NSApplication.shared.terminate(nil) }
+            }
         }
         starting = Task {
             let waits = Task {
@@ -212,6 +225,13 @@ final class LaunchModel {
     }
 
     func readNotKept() { isNotKept = false }
+
+    // MARK: The app's updates
+
+    func checkForUpdates() { updater.check() }
+    /// Puts the update in that is ready, and starts the app anew.
+    func restartToUpdate() { updater.restart() }
+    func putOffUpdate() { updater.putOff() }
 
     // MARK: How it looks
 

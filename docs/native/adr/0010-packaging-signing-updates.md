@@ -2,6 +2,8 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-07
+- **Amended:** [2026-12-29](#amendment-2026-12-29-one-updater-for-all-three): the Mac app updates
+  without Sparkle, and the first releases have no paid certificates
 - **Related:** [0003](0003-process-model.md), [0005](0005-swift-bridge.md), [0013](0013-minimum-os.md)
 
 ## Context
@@ -125,7 +127,8 @@ The names in `latest.json` are today's (`linux-x86_64-deb` and so on), so whiche
 release has under them is what users get. Pointing them at the native packages is the switch
 of the release workflows, which is a later step.
 
-On macOS nothing of this runs. Sparkle does its part there, once there is a key for it.
+On macOS it is the same updater
+([amendment](#amendment-2026-12-29-one-updater-for-all-three)).
 
 ## The packages
 
@@ -182,5 +185,36 @@ together with the native app (`updater::package::install_with_manager`).
 
 What a release still needs, which is the switch of the release workflows: building on Ubuntu
 22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures
-of the updates, and on macOS the Developer ID, notarization and Sparkle.
+of the updates, and on macOS each kind of Mac's own files, signed with the certificate that
+the releases have (`--kind`, `--sign`).
 
+## Amendment 2026-12-29: one updater for all three
+
+**Decision:** the Mac app is updated by `fleetify_desktop::updater`, as the others are, and not
+by Sparkle.
+
+- **The step from the Tauri app needs the same file anyway.** That app takes
+  `Fleetify_<version>_<kind>.app.tar.gz`, signed with the release key, from `latest.json`. With
+  Sparkle a release would have the app a second time, in a feed of its own.
+- **There is no second key** to keep, to rotate and to lose.
+- **Sparkle is a framework inside the app.** Under the hardened runtime an app loads only
+  frameworks with its own team's signature. Without a Developer ID there is no team, and the app
+  would have to turn that check off.
+
+**How an update gets in:** the archive is unpacked in a hidden folder beside the app, `codesign`
+has to find the new app whole, and then the two change places. If the second move fails, the old
+app is put back. Where the user may not write, macOS asks for an administrator, and Fleetify sees
+no password. An app that macOS runs from a place of its own (App Translocation) can't be
+replaced, and says so in the log.
+
+**An update that this macOS is too old for isn't offered.** Both apps read `LSMinimumSystemVersion`
+from the downloaded and verified app. The native app needs macOS 14 and the Tauri app runs from 11
+on, so a Tauri release that knows this has to be out before the first native one. Who skips it on
+an older macOS gets an app that doesn't open.
+
+**No paid certificates for now.** The first native releases are signed as the Tauri app's are: the
+Mac app with Fleetify's own certificate, so macOS sees the same app and keeps its permissions and
+its keychain items, and the Windows installer not at all. Both systems warn before the first start,
+as today. `package.mjs dmg --sign` takes a Developer ID as well, once there is one.
+
+**Not tried yet:** replacing an installed app on a real Mac, and the administrator's question.

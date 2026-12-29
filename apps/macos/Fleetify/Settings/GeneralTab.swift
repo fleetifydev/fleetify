@@ -136,10 +136,28 @@ struct GeneralTab: View {
                 Check for updates when Fleetify starts and every six hours, and download them in the background.
                 """
             )
-            SettingRow("Check for updates", "Updates are off in development builds.", isLast: true) {
-                SettingButton("Check now", .primary(look), beside: 14) {} content: { Line("Check now", 12, .semibold) }
-                    .disabled(true)
-                    .opacity(0.55)
+            if let launch = app.launch { checks(launch) }
+        }
+    }
+
+    private func checks(_ launch: LaunchModel) -> some View {
+        let now = launch.updates
+        return SettingRow("Check for updates", now.says, error: now.error, isLast: true) {
+            HStack(spacing: 8) {
+                if now.isReady {
+                    SettingButton("Restart to update", .primary(look), beside: 14) {
+                        launch.restartToUpdate()
+                    } content: {
+                        Line("Restart to update", 12, .semibold)
+                    }
+                }
+                SettingButton("Check now", now.isReady ? .plain(look) : .primary(look), beside: 14) {
+                    launch.checkForUpdates()
+                } content: {
+                    Line("Check now", 12, .semibold)
+                }
+                .disabled(!now.canCheck)
+                .opacity(now.canCheck ? 1 : 0.55)
             }
         }
     }

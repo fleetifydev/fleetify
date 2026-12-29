@@ -1987,7 +1987,7 @@ screen, and "Sign out of all" asks first.
 
 ### What it leaves out
 
-- **The bar about an update.** It comes with Sparkle, which updates this app.
+Nothing that today's page has.
 
 ### What differs on purpose
 
@@ -2353,8 +2353,8 @@ back, and the row says why.
 
 - **Remote:** the hosts of a much older version, as in
   [the GPUI app](#what-they-leave-out).
-- **Updates,** which come with Sparkle. "Check now" is disabled and says that they are off.
-  The app has General's Window section, which [the GPUI app](#what-they-leave-out) doesn't.
+
+The app has General's Window section, which [the GPUI app](#what-they-leave-out) doesn't.
 
 ### What differs on purpose
 

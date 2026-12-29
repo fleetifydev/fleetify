@@ -80,6 +80,8 @@ enum Kind {
     Rpm,
     AppImage,
     Nsis,
+    /// A Mac app, whatever it was put in place from.
+    App,
 }
 
 /// The package this app came from.
@@ -100,6 +102,7 @@ impl Package {
             "rpm" if cfg!(target_os = "linux") => Kind::Rpm,
             "appimage" if cfg!(target_os = "linux") => Kind::AppImage,
             "nsis" if cfg!(windows) => Kind::Nsis,
+            "app" if cfg!(target_os = "macos") => Kind::App,
             other => {
                 tracing::warn!(kind = other, "no updates: an unknown kind of package");
                 return None;
@@ -120,6 +123,7 @@ impl Package {
             Kind::Rpm => "rpm",
             Kind::AppImage => "appimage",
             Kind::Nsis => "nsis",
+            Kind::App => "app",
         }
     }
 
@@ -128,12 +132,13 @@ impl Package {
         match self.kind {
             Kind::Deb | Kind::Rpm | Kind::AppImage => "linux",
             Kind::Nsis => "windows",
+            Kind::App => "darwin",
         }
     }
 
     /// Whether the releases also have it without its kind.
     pub(super) fn is_plain(&self) -> bool {
-        matches!(self.kind, Kind::AppImage | Kind::Nsis)
+        matches!(self.kind, Kind::AppImage | Kind::Nsis | Kind::App)
     }
 
     /// Puts `file`, the package of `version`, in this one's place.
@@ -146,6 +151,15 @@ impl Package {
             Kind::Nsis => {
                 let next = installer(version, file)?;
                 return Ok(next.or_else(self.program.clone()));
+            }
+            Kind::App => {
+                #[cfg(target_os = "macos")]
+                return Ok(Next::new(
+                    super::mac::replace(&self.program, file)?,
+                    own_args(),
+                ));
+                #[cfg(not(target_os = "macos"))]
+                anyhow::bail!("this is no Mac");
             }
         }
         Ok(Next::new(self.program.clone(), own_args()))
@@ -160,6 +174,8 @@ impl Kind {
             Self::Rpm => file.starts_with(&[0xed, 0xab, 0xee, 0xdb]),
             Self::AppImage => file.starts_with(b"\x7fELF") && file.get(8..11) == Some(b"AI\x02"),
             Self::Nsis => file.starts_with(b"MZ"),
+            // A gzip file.
+            Self::App => file.starts_with(&[0x1f, 0x8b]),
         }
     }
 }
@@ -170,7 +186,7 @@ fn own_args() -> Vec<OsString> {
 
 /// A new folder that only the user gets into: nobody else may change what is in
 /// there before it is put in, with more rights than theirs.
-fn own_folder() -> std::io::Result<tempfile::TempDir> {
+pub(super) fn own_folder() -> std::io::Result<tempfile::TempDir> {
     let mut folder = tempfile::Builder::new();
     folder.prefix("fleetify-update-");
     #[cfg(unix)]

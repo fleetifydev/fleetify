@@ -304,6 +304,11 @@ struct Tones {
         Tones(Tone(text: look.med, fill: .clear, edge: look.line))
     }
 
+    /// An outline that stays as it is, around what is to be read as well as the rest.
+    static func plain(_ look: Look) -> Tones {
+        Tones(Tone(text: look.high, fill: .clear, edge: look.line))
+    }
+
     /// For what can't be taken back.
     static let danger = Tones(
         Tone(text: settingsRed, fill: rgb(0xf87171, 0.1), edge: rgb(0xf87171, 0.3)),

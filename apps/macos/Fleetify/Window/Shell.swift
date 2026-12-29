@@ -38,6 +38,8 @@ struct Shell: View {
                         // The keyboard stays in the form.
                         .disabled(model.pageForm != nil || model.palette != nil)
                 }
+                // What takes the whole window lies over the page's own bar.
+                if model.isAway, let launch = model.launch { UpdateBar.afloat(launch) }
                 if let form = model.remote?.form {
                     ServerFormView(app: model, form: form, window: window.size.height)
                         .id(ObjectIdentifier(form))
@@ -182,7 +184,10 @@ private struct PageArea: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let launch = model.launch, launch.isNotKept { NotKeptBar(launch: launch) }
+            if let launch = model.launch {
+                if launch.isNotKept { NotKeptBar(launch: launch) }
+                UpdateBar(launch: launch)
+            }
             FleetBeside(app: model, window: window) {
                 WorkspaceBeside(app: model, window: window) { page }
             }
