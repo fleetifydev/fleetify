@@ -162,10 +162,23 @@ key, installs nothing and downloads nothing, and says which tool is missing.
   starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
   an update in between. It also builds the `.rpm`. Nothing of it is kept.
 
-**The step from the Tauri app** is made by that app's updater, with `dpkg -i` or `rpm -U`.
-Where a library is missing that only the native app needs (`libxkbcommon-x11-0` is the likely
-one, though GNOME and KDE have it), `dpkg` would leave the app half installed, and `rpm` would
-refuse. So a Tauri release before the switch has to depend on what the native packages need.
+**The step from the Tauri app** is made by that app's updater. Up to 0.4.0 it runs `dpkg -i`
+or `rpm -U`. Where a library is missing that only the native app needs
+(`libxkbcommon-x11-0` is the likely one, though GNOME and KDE have it), `dpkg` would leave the
+app half installed, and `rpm` would refuse. So a Tauri release has to come before the switch
+whose updater takes the package manager, as the native one does: it then brings the library
+together with the native app (`updater::package::install_with_manager`).
+
+- **That release must not depend on those libraries itself,** as this decision had it before
+  28 December 2026. It is put in by the updater before it, which would fail on them just the
+  same, one release earlier.
+- **Where there is no such package manager,** it can't do it, or `pkexec` can't ask for the
+  password, that release installs as before. `apt-get` puts nothing in while any other
+  package lacks something, which `dpkg` doesn't mind, so it is asked first (`--simulate`).
+- **Whoever skips that release** and goes from 0.4.0 to a native one still depends on the
+  library being there. The install script gets them out of it.
+- **The Tauri app starts itself again** as `/usr/bin/fleetify-app`. The native packages have a
+  link of that name, or the app would end after the update and not come back.
 
 What a release still needs, which is the switch of the release workflows: building on Ubuntu
 22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures

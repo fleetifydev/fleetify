@@ -12,11 +12,14 @@
 //!
 //! Every status change goes to the renderer as [`UPDATE_EVENT`], and
 //! `updater_status` answers with the current one. `tauri-plugin-updater` makes
-//! the requests, checks the signature and installs; the renderer can't call
-//! its own commands, as no capability grants them.
+//! the requests, checks the signature and installs, but for a `.deb` or an
+//! `.rpm`, which the system's package manager puts in where it can
+//! ([`install_with_manager`]); the renderer can't call the plugin's own
+//! commands, as no capability grants them.
 
 use std::time::Instant;
 
+use fleetify_desktop::updater::package::install_with_manager;
 #[cfg(test)]
 use fleetify_desktop::updater::ready_update;
 #[cfg(target_os = "linux")]
@@ -116,10 +119,16 @@ pub async fn updater_restart(
         // install returns, and the app records it again when it exits.
         #[cfg(windows)]
         crate::shell::logging::mark_clean_shutdown();
-        match update.install(&bytes) {
+        // The plugin's own way with a `.deb` or an `.rpm` brings no library that
+        // the new version needs besides.
+        let installed = match install_with_manager(&bytes) {
+            Some(installed) => installed.map_err(|error| format!("{error:#}")),
+            None => update.install(&bytes).map_err(|error| error.to_string()),
+        };
+        match installed {
             Ok(()) => Installed::Done,
             Err(error) => Installed::Failed {
-                error: error.to_string(),
+                error,
                 update: (update, bytes),
             },
         }
