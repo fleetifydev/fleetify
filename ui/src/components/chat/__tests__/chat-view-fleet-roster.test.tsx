@@ -16,16 +16,17 @@ vi.mock("../chat-input", () => ({
 }));
 vi.mock("../session-toolbar", () => ({ SessionToolbar: () => null }));
 vi.mock("@/lib/posthog", () => ({ capture: vi.fn(), optIn: vi.fn(), optOut: vi.fn() }));
-// Every backend read answers an empty object, but the hub's session cards
-// read the fleet's figures (`GET /api/metrics`), and an empty object is no
-// report: the backend always sends one whole. The figures aren't under test
-// here, so that read finds nothing, as on a backend without them, and the
-// cards show none.
+// Every backend read answers an empty object, but for two that the hub's
+// session cards make. An empty object is no report of the fleet's figures
+// (`GET /api/metrics`): the backend always sends one whole. The figures
+// aren't under test here, so that read finds nothing, as on a backend without
+// them, and the cards show none. The servers attached to a session
+// (`GET /api/sessions/{id}/remote-attachments`) are a list: here, an empty one.
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   apiFetch: vi.fn(async (url: string) => url.startsWith("/api/metrics")
     ? new Response("{}", { status: 404 })
-    : new Response("{}", { status: 200 })),
+    : new Response(url.endsWith("/remote-attachments") ? "[]" : "{}", { status: 200 })),
   fetchMessages: vi.fn(async () => []),
   fetchClaudeHistory: vi.fn(async () => []),
 }));

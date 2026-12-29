@@ -534,7 +534,8 @@ impl Composer {
         self.now().skip_questions();
     }
 
-    /// Lets the agent go on. False when that can't be done `always`.
+    /// Lets the agent go on, once where that can't be done `always`. False when it
+    /// doesn't ask.
     pub fn allow(&self, always: bool) -> bool {
         self.now().allow(always)
     }
