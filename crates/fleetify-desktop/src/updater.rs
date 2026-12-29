@@ -2,6 +2,8 @@
 //! timing, its status and the rules for a check, the update kept until the
 //! user restarts, and on Linux the certificate paths.
 
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod package;
 pub mod release;
 mod runner;
@@ -82,6 +84,9 @@ pub struct UpdaterState<R> {
     status: Mutex<UpdateStatus>,
     /// Kept once a download has verified, taken by `updater_restart`.
     ready: Mutex<Option<R>>,
+    /// The version that can't run on this system, and why. It would only be
+    /// downloaded again on each check.
+    unfit: Mutex<Option<(String, String)>>,
 }
 
 impl<R> UpdaterState<R> {
@@ -96,6 +101,7 @@ impl<R> UpdaterState<R> {
         Self {
             status: Mutex::new(status),
             ready: Mutex::new(None),
+            unfit: Mutex::new(None),
         }
     }
 
@@ -141,6 +147,19 @@ impl<R> UpdaterState<R> {
         *self.ready() = Some(update);
     }
 
+    /// Why `version` can't run on this system, once it was downloaded and
+    /// [`why_unfit`] said so.
+    pub fn unfit(&self, version: &str) -> Option<String> {
+        let unfit = lock(&self.unfit);
+        let (of, why) = unfit.as_ref()?;
+        (of == version).then(|| why.clone())
+    }
+
+    /// Remembers that `version` can't run on this system.
+    pub fn keep_unfit(&self, version: &str, why: &str) {
+        *lock(&self.unfit) = Some((version.to_owned(), why.to_owned()));
+    }
+
     /// The update that is ready, for an install that puts it back when it
     /// fails.
     pub fn ready(&self) -> MutexGuard<'_, Option<R>> {
@@ -150,6 +169,29 @@ impl<R> UpdaterState<R> {
     /// Takes the update that is ready to install, as [`ready_update`] does.
     pub fn take_ready(&self) -> Result<R, String> {
         ready_update(&mut lock(&self.ready))
+    }
+}
+
+/// Why `update`, the verified file of `version`, can't run on this system, in the
+/// words for the user. Only a Mac app says what it needs. To be asked before the
+/// update is offered: put in, it would leave the user with an app that doesn't open.
+pub fn why_unfit(version: &str, update: &[u8]) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    match mac::newer_system(update) {
+        Ok(None) => None,
+        Ok(Some((needed, own))) => Some(format!(
+            "Fleetify {version} needs macOS {needed} or newer. This Mac has {own}."
+        )),
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(target: "fleetify.updater", %error, "couldn't tell which macOS an update needs");
+            None
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (version, update);
+        None
     }
 }
 

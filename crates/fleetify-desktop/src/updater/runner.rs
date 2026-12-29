@@ -12,8 +12,8 @@ use tokio::sync::watch;
 
 use super::package::Next;
 use super::{
-    auto_updates_enabled, Throttle, UpdateStatus, UpdaterState, CHECK_FAILED, CHECK_INTERVAL,
-    DOWNLOAD_FAILED, FIRST_CHECK_DELAY, INSTALL_FAILED,
+    auto_updates_enabled, why_unfit, Throttle, UpdateStatus, UpdaterState, CHECK_FAILED,
+    CHECK_INTERVAL, DOWNLOAD_FAILED, FIRST_CHECK_DELAY, INSTALL_FAILED,
 };
 use crate::config::load_config_from;
 
@@ -119,6 +119,9 @@ impl Updater {
             }
         };
         let version = found.version.clone();
+        if let Some(why) = self.state.unfit(&version) {
+            return failed(&why);
+        }
         let downloading = {
             let version = version.clone();
             move |downloaded, total| UpdateStatus::Downloading {
@@ -137,6 +140,11 @@ impl Updater {
         });
         match source.download(&found, progress).await {
             Ok(file) => {
+                if let Some(why) = why_unfit(&version, &file) {
+                    tracing::info!(target: LOG_TARGET, %version, "the update can't run here");
+                    self.state.keep_unfit(&version, &why);
+                    return failed(&why);
+                }
                 tracing::info!(target: LOG_TARGET, %version, "update ready");
                 self.state.keep_ready((found, file));
                 UpdateStatus::Ready { version }

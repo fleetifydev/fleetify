@@ -67,6 +67,13 @@ hound = { version = "3.5.1", optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# What an update of the Mac app says of itself. All three come with Tauri and its
+# updater already.
+[target.'cfg(target_os = "macos")'.dependencies]
+flate2 = "1"
+plist = "1"
+tar = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 # Lets the app that runs come to the front when it is started again.
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
