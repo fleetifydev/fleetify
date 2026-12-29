@@ -130,15 +130,16 @@ describe("RemotePromptDialog", () => {
   });
 
   const WINDOWS_NOTICE = "On Windows, Fleetify can't keep a password sign-in open. Add this server's key to ssh-agent to stay connected.";
+  const WINDOWS_PASSPHRASE_NOTICE = "On Windows, every command signs in again. Fleetify keeps this passphrase in memory until you disconnect; add the key to ssh-agent to skip this.";
 
   it.each([
-    ["password", PASSWORD],
-    ["passphrase", { ...PASSWORD, kind: { kind: "passphrase" }, text: "Enter passphrase for key '/home/me/.ssh/id_ed25519': " }],
-  ] as const)("says a %s on a connection without a master will be asked again", (_, prompt) => {
+    ["password", PASSWORD, WINDOWS_NOTICE],
+    ["passphrase", { ...PASSWORD, kind: { kind: "passphrase" }, text: "Enter passphrase for key '/home/me/.ssh/id_ed25519': " }, WINDOWS_PASSPHRASE_NOTICE],
+  ] as const)("says what a %s on a connection without a master is good for", (_, prompt, notice) => {
     showing([{ ...prompt, direct: true }]);
     render(<RemotePromptDialog />);
 
-    expect(screen.getByText(WINDOWS_NOTICE)).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
   });
 
   it("leaves the notice out where the sign-in is kept, or for another question", () => {

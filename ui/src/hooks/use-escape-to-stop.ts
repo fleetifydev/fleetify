@@ -92,10 +92,12 @@ export type CardShortcut = "deny" | "allow" | "allowAlways";
  *  Mod+Enter allows and Mod+Shift+Enter always allows. Mod is the key the
  *  cards' labels show (`formatShortcut(["Mod", …])`, also from
  *  `getPlatform`): ⌘ on macOS, Ctrl on Windows and Linux. So Ctrl+Enter on
- *  macOS, and the Windows or Super key elsewhere, is not a shortcut. */
+ *  macOS, and the Windows or Super key elsewhere, is not a shortcut. Nor is
+ *  Enter that only repeats because it is held: the card it would allow has
+ *  just taken the answered one's place, and nobody has read it. */
 export function cardShortcut(e: KeyboardEvent, platform: Platform): CardShortcut | null {
   if (e.key === "Escape") return "deny";
-  if (e.key !== "Enter" || !(platform === "mac" ? e.metaKey : e.ctrlKey)) return null;
+  if (e.key !== "Enter" || e.repeat || !(platform === "mac" ? e.metaKey : e.ctrlKey)) return null;
   return e.shiftKey ? "allowAlways" : "allow";
 }
 
