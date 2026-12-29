@@ -37,6 +37,9 @@ pub struct Channel {
     /// The release key: a minisign public key file in base64, as Tauri's
     /// `plugins.updater.pubkey` is.
     pub key: String,
+    /// Whether an update may come over plain HTTP. For the rehearsal of a release,
+    /// whose server is on the same computer; no build that leaves it has this.
+    pub allows_plain_http: bool,
 }
 
 /// The releases of a [`Channel`] for a package.
@@ -93,6 +96,17 @@ impl Release {
 }
 
 impl Releases {
+    fn client(&self) -> reqwest::Result<Client> {
+        // A debug build may try it with a server of its own.
+        let is_plain = self.channel.allows_plain_http || cfg!(debug_assertions);
+        fleetify_core::tls::http_client_builder()
+            .https_only(!is_plain)
+            .user_agent("fleetify-updater")
+            .connect_timeout(REQUEST_TIMEOUT)
+            .read_timeout(DOWNLOAD_IDLE_TIMEOUT)
+            .build()
+    }
+
     async fn newest(&self) -> anyhow::Result<Option<Found>> {
         let mut last = None;
         for endpoint in &self.channel.endpoints {
@@ -130,7 +144,8 @@ impl Releases {
             .replace("{{target}}", self.package.system())
             .replace("{{arch}}", std::env::consts::ARCH)
             .replace("{{bundle_type}}", self.package.name());
-        let asks = client()?
+        let asks = self
+            .client()?
             .get(url)
             .header(ACCEPT, "application/json")
             .timeout(REQUEST_TIMEOUT);
@@ -153,7 +168,7 @@ impl Source for Releases {
         progress: Progress,
     ) -> super::runner::Answer<'a, Vec<u8>> {
         Box::pin(async move {
-            let client = client()?;
+            let client = self.client()?;
             let answer = client.get(found.url.clone()).send().await?;
             let file = read(answer.error_for_status()?, progress).await?;
             verify(&file, &found.signature, &self.channel.key, &found.version)?;
@@ -169,16 +184,6 @@ impl Source for Releases {
     fn install(&self, found: &Found, file: &[u8]) -> anyhow::Result<Next> {
         self.package.install(&found.version, file)
     }
-}
-
-fn client() -> reqwest::Result<Client> {
-    // A debug build may try it with a server of its own.
-    fleetify_core::tls::http_client_builder()
-        .https_only(!cfg!(debug_assertions))
-        .user_agent("fleetify-updater")
-        .connect_timeout(REQUEST_TIMEOUT)
-        .read_timeout(DOWNLOAD_IDLE_TIMEOUT)
-        .build()
 }
 
 async fn read(mut answer: Response, mut progress: Progress) -> anyhow::Result<Vec<u8>> {
