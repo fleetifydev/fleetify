@@ -28,7 +28,9 @@ pub use fleetify_desktop::updater::{
     auto_updates_enabled, UpdateStatus, CHECK_INTERVAL, DOWNLOAD_IDLE_TIMEOUT, FIRST_CHECK_DELAY,
     REQUEST_TIMEOUT,
 };
-use fleetify_desktop::updater::{Throttle, CHECK_FAILED, DOWNLOAD_FAILED, INSTALL_FAILED};
+use fleetify_desktop::updater::{
+    why_unfit, Throttle, CHECK_FAILED, DOWNLOAD_FAILED, INSTALL_FAILED,
+};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -220,6 +222,9 @@ async fn check_and_download(app: &AppHandle, state: &UpdaterState) -> UpdateStat
         }
     };
     let version = update.version.clone();
+    if let Some(message) = state.unfit(&version) {
+        return publish(app, state, UpdateStatus::Failed { message });
+    }
     publish(
         app,
         state,
@@ -253,6 +258,11 @@ async fn check_and_download(app: &AppHandle, state: &UpdaterState) -> UpdateStat
         .await;
     match download {
         Ok(bytes) => {
+            if let Some(message) = why_unfit(&version, &bytes) {
+                tracing::info!(target: LOG_TARGET, version = %version, "the update can't run here");
+                state.keep_unfit(&version, &message);
+                return publish(app, state, UpdateStatus::Failed { message });
+            }
             tracing::info!(target: LOG_TARGET, version = %version, "update ready");
             state.keep_ready((update, bytes));
             publish(app, state, UpdateStatus::Ready { version })
