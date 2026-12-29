@@ -283,9 +283,13 @@ function dmg({ app: own, notices, sign = "-", kind }) {
 }
 
 /**
- * Signs `app` as `identity` has it: what was added isn't covered by the signature
- * that Xcode made. The programs inside come first, since the app's signature is
- * over theirs.
+ * Signs `app` with `identity`: what was added isn't covered by the signature that
+ * Xcode made. The programs inside come first, since the app's signature is over
+ * theirs.
+ *
+ * Signing for this Mac alone (`-`) keeps what Xcode chose. For others the app gets
+ * the hardened runtime, which Xcode leaves out without a certificate, and its own
+ * entitlements alone: Xcode adds one that lets a debugger in.
  */
 function signApp(app, identity) {
   // Apple's own certificates want the time in there too, and notarization asks for it.
@@ -293,7 +297,9 @@ function signApp(app, identity) {
   const programs = path.join(app, "Contents/MacOS");
   const always = ["--force", "--sign", identity, time];
   for (const { bin } of SIDECARS) run("codesign", [...always, "--options", "runtime", path.join(programs, bin)]);
-  run("codesign", [...always, "--preserve-metadata=identifier,entitlements,flags,runtime", app]);
+  const kept = ["--preserve-metadata=identifier,entitlements,flags,runtime"];
+  const hardened = ["--options", "runtime", "--entitlements", path.join(repo, "apps/macos/Fleetify/Fleetify.entitlements")];
+  run("codesign", [...always, ...(identity === "-" ? kept : hardened), app]);
   run("codesign", ["--verify", "--deep", "--strict", app]);
 }
 
