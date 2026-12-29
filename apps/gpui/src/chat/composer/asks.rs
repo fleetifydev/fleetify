@@ -338,7 +338,12 @@ impl Composer {
                     // answer say, has its own use for these keys.
                     let is_here = this.field.focus_handle(cx).is_focused(window);
                     let is_elsewhere = in_field && !is_here;
-                    if !is_busy && !is_elsewhere && this.allow(always) {
+                    if is_busy || is_elsewhere {
+                        return;
+                    }
+                    // Held, it would allow the next prompt, which nobody has read.
+                    let is_held = this.state.read(cx).held.was_down();
+                    if is_held || this.allow(always) {
                         cx.stop_propagation();
                     }
                 });
@@ -347,15 +352,14 @@ impl Composer {
         cx.notify();
     }
 
-    /// Lets the agent go on. False when that can't be done `always`.
+    /// Lets the agent go on, once where that can't be done `always`. False when it
+    /// doesn't ask.
     fn allow(&self, always: bool) -> bool {
         let Some(asking) = &self.asking else {
             return false;
         };
         let request = &asking.request;
-        if always && !request.can_always_allow {
-            return false;
-        }
+        let always = always && request.can_always_allow;
         self.chat.answer_permission(&request.id, true, always, None);
         true
     }

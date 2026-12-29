@@ -158,9 +158,7 @@ impl Now {
         let Some(Asking { request, .. }) = &self.asking else {
             return false;
         };
-        if always && !request.can_always_allow {
-            return false;
-        }
+        let always = always && request.can_always_allow;
         let chat = &self.links.chat;
         chat.answer_permission(&request.id, true, always, None);
         true

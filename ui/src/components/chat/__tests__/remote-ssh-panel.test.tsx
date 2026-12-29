@@ -313,17 +313,17 @@ describe("RemoteSshPanel", () => {
     expect(screen.queryByRole("button", { name: "src" })).not.toBeInTheDocument();
   });
 
-  it("shows Use this folder disabled until sessions can run on servers", async () => {
+  it("shows Run in this folder disabled, with the reason, for a session that can't run on servers", async () => {
     showServers(view({ id: "c1", name: "staging", state: CONNECTED }));
     serverFolders({ "(default)": APP });
     const onPick = vi.fn();
-    render(<RemoteSshPanel onPick={onPick} />);
+    render(<RemoteSshPanel onPick={onPick} runRefusal="This session has already started here." />);
     fireEvent.click(server("staging"));
     await screen.findByRole("button", { name: "src" });
 
-    const use = screen.getByRole("button", { name: "Use this folder" });
+    const use = screen.getByRole("button", { name: "Run in this folder" });
     expect(use).toBeDisabled();
-    expect(use).toHaveAttribute("title", "Running sessions on servers comes in the next update.");
+    expect(use).toHaveAttribute("title", "This session has already started here.");
     fireEvent.click(use);
     expect(onPick).not.toHaveBeenCalled();
   });
