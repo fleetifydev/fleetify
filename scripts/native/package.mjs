@@ -6,6 +6,7 @@
 //   node scripts/native/package.mjs rpm | appimage      # Linux
 //   node scripts/native/package.mjs nsis                # Windows
 //   node scripts/native/package.mjs dmg                 # macOS
+//   node scripts/native/package.mjs dmg --kind aarch64 | x64
 //
 // It builds the app and its MCP servers as a release first, and writes to
 // target/native-packages, with the names that the releases have. What it makes is
@@ -25,6 +26,12 @@
 //   --program <file>    instead of building apps/gpui
 //   --app <Fleetify.app>  instead of building apps/macos
 //   --notices <file>    THIRD-PARTY-NOTICES, which a release makes
+//
+// On macOS, for a release:
+//
+//   --kind <aarch64|x64>  for one kind of Mac, as a disk image and as the .app.tar.gz
+//                       that the updates take
+//   --sign <identity>   the certificate in the keychain to sign with
 //
 // --debug packs a debug build of the GPUI app, to try the definitions with.
 
@@ -243,7 +250,15 @@ function nsis(options) {
   return file;
 }
 
-function dmg({ app: own, notices, sign = "-" }) {
+/** The kinds of Mac, by the names that the releases have for them. */
+const MACS = { aarch64: "arm64", x64: "x86_64" };
+
+/**
+ * The app in a disk image, and with `kind` for that kind of Mac alone, and then
+ * also as its updates have it.
+ */
+function dmg({ app: own, notices, sign = "-", kind }) {
+  if (kind !== undefined && !Object.hasOwn(MACS, kind)) throw new Error(`the kind of Mac is ${Object.keys(MACS).join(" or ")}`);
   needs("hdiutil", "help");
   if (!own) run("node", [path.join(import.meta.dirname, "macos-app.mjs"), "--build-only", "--release"]);
   const built = own ?? path.join(repo, "apps/macos/build/xcode/Build/Products/Release/Fleetify.app");
@@ -251,17 +266,35 @@ function dmg({ app: own, notices, sign = "-" }) {
   fs.rmSync(staged, { recursive: true, force: true });
   fs.mkdirSync(staged, { recursive: true });
   const app = path.join(staged, "Fleetify.app");
-  run("ditto", [built, app]);
+  run("ditto", [...(kind ? ["--arch", MACS[kind]] : []), built, app]);
   write(path.join(app, "Contents/Resources/package-format"), "app\n");
   if (notices) copy(notices, path.join(app, "Contents/Resources/legal/THIRD-PARTY-NOTICES"));
-  // What was added isn't covered by the signature that Xcode made. The programs
-  // inside keep theirs.
-  run("codesign", ["--force", "--sign", sign, "--preserve-metadata=identifier,entitlements,flags,runtime", app]);
-  run("codesign", ["--verify", "--deep", "--strict", app]);
+  signApp(app, sign);
+  const named = path.join(out, `Fleetify_${version()}_${kind ?? "universal"}`);
+  const made = [`${named}.dmg`];
+  if (kind) {
+    // Without what macOS notes beside a file, which would be files of their own.
+    run("tar", ["--no-mac-metadata", "--no-xattrs", "-czf", `${named}.app.tar.gz`, "-C", staged, "Fleetify.app"]);
+    made.push(`${named}.app.tar.gz`);
+  }
   fs.symlinkSync("/Applications", path.join(staged, "Applications"));
-  const file = path.join(out, `Fleetify_${version()}_universal.dmg`);
-  run("hdiutil", ["create", "-volname", "Fleetify", "-srcfolder", staged, "-format", "UDZO", "-ov", file]);
-  return file;
+  run("hdiutil", ["create", "-volname", "Fleetify", "-srcfolder", staged, "-format", "UDZO", "-ov", made[0]]);
+  return made.join(" and ");
+}
+
+/**
+ * Signs `app` as `identity` has it: what was added isn't covered by the signature
+ * that Xcode made. The programs inside come first, since the app's signature is
+ * over theirs.
+ */
+function signApp(app, identity) {
+  // Apple's own certificates want the time in there too, and notarization asks for it.
+  const time = identity.startsWith("Developer ID") ? "--timestamp" : "--timestamp=none";
+  const programs = path.join(app, "Contents/MacOS");
+  const always = ["--force", "--sign", identity, time];
+  for (const { bin } of SIDECARS) run("codesign", [...always, "--options", "runtime", path.join(programs, bin)]);
+  run("codesign", [...always, "--preserve-metadata=identifier,entitlements,flags,runtime", app]);
+  run("codesign", ["--verify", "--deep", "--strict", app]);
 }
 
 const FORMATS = { deb: ["linux", deb], rpm: ["linux", rpm], appimage: ["linux", appimage], nsis: ["win32", nsis], dmg: ["darwin", dmg] };
@@ -275,6 +308,7 @@ try {
       notices: { type: "string" },
       runtime: { type: "string" },
       sign: { type: "string" },
+      kind: { type: "string" },
       debug: { type: "boolean" },
     },
   });

@@ -90,6 +90,20 @@ jobs:
             test -x "$app/Contents/MacOS/fleet-$server-mcp"
           done
           codesign --verify --deep --strict --verbose=2 "$app"
+      # As a release has it for one kind of Mac, but signed for this Mac alone.
+      - name: The disk image and the archive for updates hold the app, whole
+        run: |
+          built=apps/macos/build/xcode/Build/Products/Debug/Fleetify.app
+          node scripts/native/package.mjs dmg --kind aarch64 --app "$built"
+          mkdir "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/image"
+          tar -xzf target/native-packages/Fleetify_*_aarch64.app.tar.gz -C "$RUNNER_TEMP/unpacked"
+          hdiutil attach target/native-packages/Fleetify_*_aarch64.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image"
+          for app in "$RUNNER_TEMP/unpacked/Fleetify.app" "$RUNNER_TEMP/image/Fleetify.app"; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            test "$(cat "$app/Contents/Resources/package-format")" = app
+            test "$(lipo -archs "$app/Contents/MacOS/Fleetify")" = arm64
+          done
+          hdiutil detach "$RUNNER_TEMP/image"
       # In a home of its own, without a sign-in, until its backend answers.
       - name: The app starts and boots the core
         env:
