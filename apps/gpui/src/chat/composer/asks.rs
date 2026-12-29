@@ -347,15 +347,14 @@ impl Composer {
         cx.notify();
     }
 
-    /// Lets the agent go on. False when that can't be done `always`.
+    /// Lets the agent go on, once where that can't be done `always`. False when it
+    /// doesn't ask.
     fn allow(&self, always: bool) -> bool {
         let Some(asking) = &self.asking else {
             return false;
         };
         let request = &asking.request;
-        if always && !request.can_always_allow {
-            return false;
-        }
+        let always = always && request.can_always_allow;
         self.chat.answer_permission(&request.id, true, always, None);
         true
     }

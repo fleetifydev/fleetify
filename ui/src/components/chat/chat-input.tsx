@@ -1095,7 +1095,6 @@ export function ChatInput({
       // Other keys return first, so typing never pays for the style walk.
       const shortcut = cardShortcut(e, platform);
       if (!shortcut) return;
-      if (shortcut === "allowAlways" && permissionRequest.can_always_allow === false) return;
       if (cardShortcutOwnedElsewhere(e, shortcut, wrapperRef.current)) return;
       if (!paneOwnsInput(paneIdx, useAppStore.getState().focusedPaneIdx)) return;
       if (!isOnScreen(wrapperRef.current)) return;
