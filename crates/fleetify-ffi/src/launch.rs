@@ -11,6 +11,7 @@ use fleetify_desktop::ollama;
 use fleetify_host::account::{SignInEvent as Told, Standing};
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
+use fleetify_host::updates::UpdatesFrom;
 use fleetify_host::{environment, paths, BootError, Host, HostOptions, Link};
 use fleetify_viewmodel::account::{
     self, Account, ACCEPTS, PROMISE, SIGNING_IN, SIGN_IN, WHAT_IT_DOES, WORKS_WITH,
@@ -19,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::AbortHandle;
 
+use crate::app_updates::AppUpdates;
 use crate::core::{enter, Core, CoreError};
 use crate::settings::ThemeMode;
 
@@ -69,8 +71,8 @@ pub(crate) struct Boot {
     pub locale: String,
 }
 
-/// Boots the core with what the binary picked. `locale` (`tr-TR`) is the one
-/// names are sorted for. It returns without waiting for the backend, which
+/// Boots the core with what the binary picked, `updates` among it: where the app's
+/// own come from. `locale` (`tr-TR`) is the one names are sorted for. It returns without waiting for the backend, which
 /// [`Core::ready`] does.
 ///
 /// Swift doesn't see this one: the crate it links has a `boot` of its own that
@@ -82,7 +84,7 @@ pub(crate) struct Boot {
 /// boot: another app runs on that home, or the home can't be used.
 /// [`CoreError::HandedOver`] is none: the app that runs shows itself, and this
 /// process is to end.
-pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
+pub fn boot(parts: AppParts, updates: UpdatesFrom, locale: &str) -> Result<Arc<Launch>, CoreError> {
     let not_booted = |reason| CoreError::NotBooted { reason };
     let folders = paths::folders().map_err(|why| not_booted(why.to_owned()))?;
     let pulls = broadcast::Sender::new(PULL_EVENTS);
@@ -94,6 +96,7 @@ pub fn boot(parts: AppParts, locale: &str) -> Result<Arc<Launch>, CoreError> {
     let mut options = HostOptions::new(parts, Arc::new(events));
     options.data_dir = Some(folders.data.clone());
     options.log_dir = folders.log;
+    options.updates = updates;
     let mut host = Host::boot(options).map_err(|error| match error {
         BootError::HandedOver => CoreError::HandedOver,
         error => not_booted(error.to_string()),
@@ -220,6 +223,11 @@ impl Launch {
         config::switch_from(&settings, Switch::KeepRunning)
     }
 
+    /// The app's own updates.
+    pub fn updates(&self) -> Arc<AppUpdates> {
+        Arc::new(AppUpdates::new(self.boot.link.updates().clone()))
+    }
+
     /// Finds out who is signed in, which can take as long as the server does. The
     /// app can be entered where somebody is.
     pub async fn find_out(&self) -> LaunchFound {
@@ -331,7 +339,8 @@ impl Launch {
         self.closed.notify_one();
     }
 
-    /// Ends the core as the app quits. It blocks, for 10 s at most, so it
+    /// Ends the core as the app quits, and starts the version that an update has
+    /// put in. It blocks, for 10 s at most, so it
     /// doesn't belong on the main thread. A second call does nothing.
     pub fn shutdown(&self) {
         // No routine begins while the backend ends.

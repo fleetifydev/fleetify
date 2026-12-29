@@ -7,6 +7,9 @@ import SwiftUI
 struct MainWindow: NSViewRepresentable {
     static let id = "main"
 
+    /// How high the row is that has the window's buttons.
+    static let topRow: CGFloat = 44
+
     /// `MAIN_SIZE` in ui/src/App.tsx.
     static let size = CGSize(width: 1500, height: 960)
 

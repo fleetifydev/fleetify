@@ -30,6 +30,7 @@ enum Glyph: String {
     case circle
     case circleCheck = "circle-check"
     case circleAlert = "circle-exclamation-point"
+    case circleArrowDown = "circle-arrow-down"
     case circleDot = "circle-dot"
     case circleCheckBig = "circle-check-big"
     case circleHelp = "circle-question-mark"

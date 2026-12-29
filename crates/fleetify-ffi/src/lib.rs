@@ -6,6 +6,7 @@
 //! is the only one: a window that falls behind gets a fresh whole instead of
 //! everything it missed.
 
+mod app_updates;
 mod browser;
 mod changes;
 mod chat;
@@ -41,6 +42,7 @@ mod updates;
 mod waiting;
 mod workspace;
 
+pub use app_updates::{AppUpdates, AppUpdatesLook};
 pub use browser::{
     is_page_address, page_address, page_host, page_pick_modes, page_picker, page_picks,
     page_refusal, page_step, page_target, page_widths, AgentPath, BrowserBook, BrowserPage,

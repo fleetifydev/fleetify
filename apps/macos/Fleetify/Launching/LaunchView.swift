@@ -23,6 +23,7 @@ struct LaunchView: View {
             if let isLaunch = launch.welcome {
                 WelcomeView(launch: launch, isLaunch: isLaunch && !reduceMotion)
             }
+            if launch.setUp != nil || launch.welcome != nil { UpdateBar.afloat(launch) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MainWindow(model: launch.screen == .main ? launch.app : nil, setUp: launch.setUp, isLarge: launch.isLarge))
@@ -130,26 +131,99 @@ struct NotKeptBar: View {
     @Environment(\.look) private var look
 
     var body: some View {
+        LaunchBar(LaunchModel.texts.notKept, .circleAlert, look.theme.color.error.text) {
+            LaunchBarButton(name: "Dismiss") { launch.readNotKept() }
+        }
+    }
+}
+
+/// Offers the update that is ready (`layout/update-ready-banner.tsx`): over the
+/// page, or afloat where the app has no place for it.
+struct UpdateBar: View {
+    let launch: LaunchModel
+    var isAfloat = false
+
+    @Environment(\.look) private var look
+
+    /// Under the window's buttons, over whatever is there.
+    static func afloat(_ launch: LaunchModel) -> some View {
+        UpdateBar(launch: launch, isAfloat: true)
+            .padding(.top, MainWindow.topRow)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    var body: some View {
+        if let offer = launch.updates.offer {
+            let error = launch.updates.error
+            LaunchBar(
+                // In one paragraph, so that a long reason wraps after the offer.
+                error.map { "\(offer)  \($0)" } ?? offer,
+                error == nil ? .circleArrowDown : .circleAlert,
+                error == nil ? look.med : look.theme.color.error.text,
+                shadows: isAfloat ? [TokenShadow(.black.opacity(0.25), y: 4, blur: 12)] : []
+            ) {
+                LaunchBarButton(name: "Restart to update", isStrong: true) { launch.restartToUpdate() }
+                LaunchBarButton(name: "Later") { launch.putOffUpdate() }
+            }
+        }
+    }
+}
+
+/// A bar with something to know, and what can be done about it.
+private struct LaunchBar<Acts: View>: View {
+    let says: String
+    let icon: Glyph
+    let tone: Color
+    let shadows: [TokenShadow]
+    @ViewBuilder let acts: Acts
+
+    @Environment(\.look) private var look
+
+    init(
+        _ says: String, _ icon: Glyph, _ tone: Color, shadows: [TokenShadow] = [],
+        @ViewBuilder acts: () -> Acts
+    ) {
+        self.says = says
+        self.icon = icon
+        self.tone = tone
+        self.shadows = shadows
+        self.acts = acts()
+    }
+
+    var body: some View {
         HStack(spacing: 10) {
-            Icon(.circleAlert, 14).foregroundStyle(look.theme.color.error.text)
-            Paragraph(LaunchModel.texts.notKept, 12)
+            Icon(icon, 14).foregroundStyle(tone)
+            Paragraph(says, 12)
                 .foregroundStyle(look.high)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Press("Dismiss", radius: 7, ring: .own) {
-                launch.readNotKept()
-            } content: { isHovered in
-                Line("Dismiss", 11.5, .medium)
-                    .foregroundStyle(isHovered ? look.high : look.med)
-                    .padding(.horizontal, 11)
-                    .frame(height: 26)
-                    .background(box(7).fill(look.srf.opacity(isHovered ? 1 : 0)))
-                    .overlay(box(7).strokeBorder(look.cardLine, lineWidth: 1))
-                    .moves(Motion.Easing.ease.animation(0.08), with: isHovered)
-            }
-            .fixedSize()
+            acts
         }
         .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 6))
         .onCard(radius: 8, look.theme.color.surface.sidebar, line: look.line)
+        .shadows(shadows, radius: 8)
         .padding(EdgeInsets(top: 8, leading: 8, bottom: 0, trailing: 8))
+    }
+}
+
+private struct LaunchBarButton: View {
+    let name: String
+    /// It is what the bar is there for.
+    var isStrong = false
+    let action: @MainActor () -> Void
+
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let strong = look.theme.color.surface.active
+        return Press(name, radius: 7, ring: .own, action: action) { isHovered in
+            Line(name, 11.5, .medium)
+                .foregroundStyle(isStrong || isHovered ? look.high : look.med)
+                .padding(.horizontal, 11)
+                .frame(height: 26)
+                .background(box(7).fill(isStrong ? strong : look.srf.opacity(isHovered ? 1 : 0)))
+                .overlay(box(7).strokeBorder(look.cardLine, lineWidth: 1))
+                .moves(Motion.Easing.ease.animation(0.08), with: isHovered)
+        }
+        .fixedSize()
     }
 }

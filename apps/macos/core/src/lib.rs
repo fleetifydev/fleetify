@@ -6,6 +6,7 @@ use std::sync::Arc;
 use fleetify_backend::intelligence::{BasicIntelligence, Features, FleetIntelligence};
 use fleetify_ffi::{CoreError, Launch};
 use fleetify_host::backend::AppParts;
+use fleetify_host::updates::UpdatesFrom;
 
 uniffi::setup_scaffolding!();
 fleetify_ffi::export_to_swift!();
@@ -47,5 +48,6 @@ pub fn boot(locale: String) -> Result<Arc<Launch>, CoreError> {
         intelligence: intelligence(),
         session_backends: Vec::new(),
     };
-    fleetify_ffi::boot(parts, &locale)
+    // A build from this repository has no updates.
+    fleetify_ffi::boot(parts, UpdatesFrom::Nowhere, &locale)
 }
