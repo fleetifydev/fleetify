@@ -338,7 +338,12 @@ impl Composer {
                     // answer say, has its own use for these keys.
                     let is_here = this.field.focus_handle(cx).is_focused(window);
                     let is_elsewhere = in_field && !is_here;
-                    if !is_busy && !is_elsewhere && this.allow(always) {
+                    if is_busy || is_elsewhere {
+                        return;
+                    }
+                    // Held, it would allow the next prompt, which nobody has read.
+                    let is_held = this.state.read(cx).held.was_down();
+                    if is_held || this.allow(always) {
                         cx.stop_propagation();
                     }
                 });
