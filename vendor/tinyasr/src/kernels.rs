@@ -158,7 +158,7 @@ fn blocked(a: &[f32], b: &(dyn Panels + Sync), bias: Option<&[f32]>, out: &mut [
             match x86() {
                 X86::Avx512 => unsafe { x86::rows_avx512(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
                 X86::Avx2 => unsafe { x86::rows_avx2(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
-                X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
+                X86::Sse41 | X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
             }
             #[cfg(not(target_arch = "x86_64"))]
             rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols);
@@ -1307,7 +1307,7 @@ pub fn vector<R>(f: impl FnOnce() -> R) -> R {
         match x86() {
             X86::Avx512 => return unsafe { avx512(f) },
             X86::Avx2 => return unsafe { avx2(f) },
-            X86::Sse2 => {}
+            X86::Sse41 | X86::Sse2 => {}
         }
     }
     f()
@@ -1375,7 +1375,7 @@ pub enum Path {
     Mmla,
     /// wasm SIMD128: widening multiplies (`i16x8.extmul_*_i8x16_s`).
     Wasm,
-    /// x86-64 AVX2 (`vpmaddubsw`), AVX-VNNI or AVX-512 VNNI (`vpdpbusd`): `IntX86`.
+    /// x86-64 SSE4.1 (`pmaddubsw`), AVX2 (`vpmaddubsw`), AVX-VNNI or AVX-512 VNNI (`vpdpbusd`): `IntX86`.
     X86,
 }
 
@@ -1455,8 +1455,8 @@ pub fn path() -> Path {
     return Path::Neon;
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux")), all(target_arch = "wasm32", target_feature = "simd128"))))]
     {
-        // the integer arithmetic of the ARM kernels: x86-64 with AVX2 by default (its own kernels, the same results),
-        // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no AVX2: f32
+        // the integer arithmetic of the ARM kernels: x86-64 with SSE4.1 by default (its own kernels, the same results),
+        // TINYASR_INT8=scalar (portable); TINYASR_INT8=0 or no SSE4.1: f32
         #[cfg(feature = "std")]
         {
             static P: std::sync::OnceLock<Path> = std::sync::OnceLock::new();
@@ -1464,7 +1464,7 @@ pub fn path() -> Path {
                 Ok("0") => Path::F32,
                 Ok("scalar") => Path::Scalar,
                 #[cfg(target_arch = "x86_64")]
-                _ if x86() >= X86::Avx2 => Path::X86,
+                _ if x86() >= X86::Sse41 => Path::X86,
                 Ok("1") => Path::Scalar,
                 _ => Path::F32,
             })
@@ -1472,7 +1472,7 @@ pub fn path() -> Path {
         #[cfg(not(feature = "std"))]
         {
             #[cfg(target_arch = "x86_64")]
-            if x86() >= X86::Avx2 {
+            if x86() >= X86::Sse41 {
                 return Path::X86;
             }
             Path::F32
@@ -4017,7 +4017,8 @@ impl QuantF {
                     match x86() {
                         X86::Avx512 => unsafe { avx512(self, a, m, bias, jp0, jp1, &mut o) },
                         X86::Avx2 => unsafe { avx2(self, a, m, bias, jp0, jp1, &mut o) },
-                        X86::Sse2 => self.panels_small(a, m, bias, jp0, jp1, &mut o),
+                        X86::Sse41 if m <= 2 => unsafe { sse41::panels_small(self, a, m, bias, jp0, jp1, &mut o) },
+                        X86::Sse41 | X86::Sse2 => self.panels_small(a, m, bias, jp0, jp1, &mut o),
                     }
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -4368,12 +4369,14 @@ impl Linear {
 // ---------------------------------------------------------------------------------------------- x86-64
 
 /// SIMD level of an x86-64 CPU, detected at run time: SSE2 (every x86-64; what the plain Rust auto-vectorizes to),
-/// AVX2 with FMA (Haswell, Zen 1 on), AVX-512 F/BW/DQ/VL (Skylake-X, Ice Lake, Zen 4 on). Every level computes the
-/// same products and sums in the same order: the same bits. std builds: TINYASR_X86=sse2|avx2 caps it (for tests).
+/// SSE4.1 (Fleetify's own integer kernels: `sse41`), AVX2 with FMA (Haswell, Zen 1 on), AVX-512 F/BW/DQ/VL (Skylake-X,
+/// Ice Lake, Zen 4 on). Every level computes the same products and sums in the same order: the same bits. std builds:
+/// TINYASR_X86=sse2|sse41|avx2 caps it (for tests).
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum X86 {
     Sse2,
+    Sse41,
     Avx2,
     Avx512,
 }
@@ -4385,16 +4388,18 @@ pub fn x86() -> X86 {
     static L: AtomicU8 = AtomicU8::new(0);
     let v = L.load(Ordering::Relaxed);
     if v != 0 {
-        return [X86::Sse2, X86::Avx2, X86::Avx512][v as usize - 1];
+        return [X86::Sse2, X86::Sse41, X86::Avx2, X86::Avx512][v as usize - 1];
     }
     #[cfg(feature = "std")]
     let l = {
         use std::arch::is_x86_feature_detected as has;
         let avx2 = has!("avx2") && has!("fma");
         let avx512 = avx2 && has!("avx512f") && has!("avx512bw") && has!("avx512dq") && has!("avx512vl");
-        let l = if avx512 { X86::Avx512 } else if avx2 { X86::Avx2 } else { X86::Sse2 };
+        let sse41 = has!("sse3") && has!("ssse3") && has!("sse4.1");
+        let l = if avx512 { X86::Avx512 } else if avx2 { X86::Avx2 } else if sse41 { X86::Sse41 } else { X86::Sse2 };
         match std::env::var("TINYASR_X86").as_deref() {
             Ok("sse2") => X86::Sse2,
+            Ok("sse41") => l.min(X86::Sse41),
             Ok("avx2") => l.min(X86::Avx2),
             _ => l,
         }
@@ -4404,6 +4409,8 @@ pub fn x86() -> X86 {
         X86::Avx512
     } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
         X86::Avx2
+    } else if cfg!(target_feature = "sse4.1") {
+        X86::Sse41
     } else {
         X86::Sse2
     };
@@ -4434,6 +4441,12 @@ impl ActX {
             unsafe {
                 if x86() >= X86::Avx512 { x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx2(a, m, k, g, &mut q, &mut s, &mut sum) }
             }
+            return ActX { q, s, sum, k, ng };
+        }
+        if g % 16 == 0 && x86() == X86::Sse41 {
+            #[allow(unsafe_code)]
+            // SAFETY: SSE4.1 was detected on this CPU (`x86`).
+            unsafe { sse41::act(&a[..m * k], g, &mut q, &mut s, &mut sum) };
             return ActX { q, s, sum, k, ng };
         }
         vector(#[inline(always)] || {
@@ -4474,6 +4487,8 @@ impl ActX {
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IntX86 {
+    /// SSE4.1: `pmaddubsw` on xmm (`sse41`).
+    Sse41,
     /// AVX2: `vpmaddubsw` (unsigned weight x signed activation pairs into int16) + `vpmaddwd`.
     Avx2,
     /// AVX-VNNI (Alder Lake, Zen 5 on): `vpdpbusd` on ymm.
@@ -4491,7 +4506,9 @@ pub fn int_x86() -> IntX86 {
             use std::arch::is_x86_feature_detected as has;
             let lvl = x86();
             let forced = std::env::var("TINYASR_INT_X86");
-            if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() {
+            if lvl < X86::Avx2 {
+                IntX86::Sse41
+            } else if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() {
                 IntX86::Avx512Vnni
             } else if has!("avxvnni") && forced.as_deref() != Ok("avx2") {
                 IntX86::AvxVnni
@@ -4505,10 +4522,17 @@ pub fn int_x86() -> IntX86 {
         IntX86::Avx512Vnni
     } else if cfg!(target_feature = "avxvnni") {
         IntX86::AvxVnni
-    } else {
+    } else if x86() >= X86::Avx2 {
         IntX86::Avx2
+    } else {
+        IntX86::Sse41
     }
 }
+
+// Fleetify's own, not a part of tinyasr: the kernels for x86-64 without AVX2.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod sse41;
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code, clippy::needless_range_loop)]
@@ -5214,6 +5238,8 @@ mod x86 {
             }};
         }
         match kern {
+            // SAFETY: `kern` was picked for this CPU (`int_x86`); o as this function's caller vouches for it.
+            super::IntX86::Sse41 => unsafe { super::sse41::int(q, act, init, jp0, jp1, cols, o, stride) },
             super::IntX86::Avx512Vnni => {
                 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vnni,avx2,fma")]
                 #[allow(clippy::too_many_arguments)]

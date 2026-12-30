@@ -62,3 +62,11 @@ the example in `src/lib.rs` names its language. Some comments still mention them
 4. Read what is new, `unsafe` code above all, and run the library's own tests in a copy
    outside of this repository: `cargo test --release --lib`.
 5. Look whether the models that the app pins still load: `tinyasr::version()` is 10 here.
+
+## Fleetify's own part
+
+`src/kernels/sse41.rs` is written by Fleetify and is not a part of tinyasr: the integer
+kernels for x86-64 processors that have SSE4.1 and no AVX2. It was written from the files
+in `src/` here and the documentation of the instructions, without looking at tinyasr's own
+code for such processors, which this copy leaves out. `src/kernels.rs` calls it where the
+level is `X86::Sse41`. A newer copy has to keep both.
