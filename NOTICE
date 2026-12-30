@@ -50,6 +50,14 @@ which carries these copyright notices:
     Copyright (c) 2017 - Present Tauri Apps Contributors
 See vendor/tauri-runtime-wry/.
 
+The native apps include a modified copy of tinyasr
+(https://github.com/dkaraush/tinyasr) by dkaraush, licensed under the Apache
+License, Version 2.0. See vendor/tinyasr/. The models it runs, which the app
+downloads when the user asks for one, are under the same licence. They were
+trained primarily on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3,
+ESPnet, CC BY 3.0). Silero VAD (https://github.com/snakers4/silero-vad), which
+comes with them, is under the MIT License.
+
 The native apps' math fonts (apps/gpui/assets/fonts/Math-*.ttf) are renamed
 copies of KaTeX's (https://github.com/KaTeX/KaTeX), licensed under the SIL
 Open Font License, Version 1.1, which carry these copyright notices:
