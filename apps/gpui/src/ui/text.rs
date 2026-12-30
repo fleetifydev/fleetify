@@ -82,6 +82,7 @@ impl Label {
 }
 
 /// The text style where an element is.
+#[derive(Clone, PartialEq)]
 pub(super) struct Setting {
     pub run: TextRun,
     pub size: Pixels,
@@ -181,19 +182,22 @@ impl Setting {
     }
 
     pub fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
-        for glyph in glyphs {
-            let at = from + glyph.at;
-            // It was shaped with this font, so the only failure is a full
-            // atlas; the frame then lacks a letter.
-            let painted = if glyph.emoji {
-                window.paint_emoji(at, glyph.font, glyph.id, self.size)
-            } else {
-                window.paint_glyph(at, glyph.font, glyph.id, self.size, self.color())
-            };
-            if let Err(error) = painted {
-                tracing::debug!(%error, "couldn't draw a letter");
+        // In a layer, the letters are put in order once, not one by one.
+        window.paint_layer(|window| {
+            for glyph in glyphs {
+                let at = from + glyph.at;
+                // It was shaped with this font, so the only failure is a full
+                // atlas; the frame then lacks a letter.
+                let painted = if glyph.emoji {
+                    window.paint_emoji(at, glyph.font, glyph.id, self.size)
+                } else {
+                    window.paint_glyph(at, glyph.font, glyph.id, self.size, self.color())
+                };
+                if let Err(error) = painted {
+                    tracing::debug!(%error, "couldn't draw a letter");
+                }
             }
-        }
+        });
     }
 }
 

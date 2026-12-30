@@ -523,6 +523,24 @@ are in [ADR-0006](adr/0006-gpui-source.md#amendment-2026-12-24).
 Windows ([M7 progress](#m7-progress)). The milestone's "on Windows and Linux" is
 half met until M7's Windows job has built and started it.
 
+### How fast it draws
+
+**The aim is a frame in time at 120 Hz on every system, and at 144 Hz where it can
+be had.** GPUI draws at the monitor's own rate and makes what is on the page anew
+in each frame, so all of that has to be done in about half of the 8.3 ms between
+two frames: the desktop puts its own picture together in the rest.
+
+- **What draws is compiled for speed** in every profile (`Cargo.toml`): GPUI, the
+  libraries that lay out and set text, and what talks to the graphics card. At
+  `opt-level = 0` a chat scrolls at 15 to 18 frames a second. A new library that
+  works in every frame goes into both lists.
+- **What is out of sight isn't made.** The chat's list leaves out messages, and
+  `chat/in_sight.rs` the blocks of a long one.
+- **A text is set once** (`ui/rich.rs`), and its letters are painted in a layer,
+  which puts them in order together.
+- **What moves all the time has a limit** (`with_max_fps`), and lies over what is
+  cached.
+
 ## M5 progress
 
 **`apps/macos`** is the SwiftUI app. M5 left one window that boots the core and lists
