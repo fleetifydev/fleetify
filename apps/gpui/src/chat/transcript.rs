@@ -1078,7 +1078,8 @@ impl Render for TranscriptView {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if let Some(text) = this.texts.selected() {
-                        menu::open(&cx.entity(), text, event.position, window, cx);
+                        let overlays = this.overlays(cx);
+                        menu::open(&cx.entity(), &overlays, text, event.position, window, cx);
                     }
                 }),
             )
