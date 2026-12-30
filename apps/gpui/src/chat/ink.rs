@@ -27,6 +27,7 @@ use crate::assets::Icon;
 use crate::chat::agent_login::AgentLogin;
 use crate::chat::cards::CodeField;
 use crate::chat::code::Colored;
+use crate::chat::in_sight::{Blocks, Wides};
 use crate::state::AppState;
 use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{fading, Fades};
@@ -48,6 +49,8 @@ pub struct Kept {
     /// When what came in while the chat shows did.
     arrived: RefCell<HashMap<SharedString, Instant>>,
     read: RefCell<HashMap<TextKey, (SharedString, Rc<Content>)>>,
+    /// The blocks of those, as they were last drawn.
+    blocks: RefCell<HashMap<TextKey, Rc<Blocks>>>,
     pictures: RefCell<HashMap<u64, Pictured>>,
     /// The pictures of the web that the user had loaded, by their addresses.
     fetched: RefCell<HashMap<String, Fetched>>,
@@ -255,6 +258,7 @@ impl Kept {
     /// Forgets the read texts: what stands where has changed.
     pub fn moved(&self) {
         self.read.borrow_mut().clear();
+        self.blocks.borrow_mut().clear();
     }
 }
 
@@ -268,7 +272,7 @@ pub enum Pictured {
 }
 
 /// How large markdown is set (the React UI's `--md-*`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Measure {
     pub size: f32,
     pub leading: f32,
@@ -288,7 +292,7 @@ pub struct Measure {
 }
 
 /// The colour of what is written.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
     /// All of the text's own, or so much of it.
     High(f32),
@@ -400,6 +404,12 @@ pub struct Ink {
     pub reads: Reads,
     /// How large markdown is, of its usual size.
     zoom: f32,
+    /// How the wide parts of the text that is drawn are scrolled, if they are
+    /// to stay so while they are out of sight.
+    pub wides: Option<Wides>,
+    /// Where the page is from its top to its end, in the window. None where that is
+    /// not known: it is all of the window then.
+    pub page: Option<(Pixels, Pixels)>,
 }
 
 impl Ink {
@@ -427,6 +437,8 @@ impl Ink {
             measure: Measure::CHAT,
             reads: Reads::default(),
             zoom: 1.0,
+            wides: None,
+            page: None,
         }
     }
 
@@ -455,6 +467,23 @@ impl Ink {
     /// The same for markdown that is `zoom` as large as usual.
     pub fn zoomed(self, zoom: f32) -> Self {
         Self { zoom, ..self }
+    }
+
+    /// The same for a text whose wide parts are scrolled as `wides` says.
+    pub fn with_wides(&self, wides: Wides) -> Self {
+        Self {
+            wides: Some(wides),
+            ..self.clone()
+        }
+    }
+
+    /// The same on a page that is there in the window, from its top to its end.
+    pub fn on_page(self, page: Option<(Pixels, Pixels)>) -> Self {
+        Self { page, ..self }
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     /// A length of markdown.
@@ -489,6 +518,24 @@ impl Ink {
         (self.item, nth)
     }
 
+    /// How many places the item has so far.
+    pub fn place(&self) -> u64 {
+        self.next.get()
+    }
+
+    /// Leaves out the places of a part that isn't made.
+    pub fn skip(&self, places: u64) {
+        self.next.set(self.next.get() + places);
+    }
+
+    /// The same, to make a part later: its first text has the place `first`.
+    pub fn clone_at(&self, first: u64) -> Self {
+        Self {
+            next: Rc::new(Cell::new(first)),
+            ..self.clone()
+        }
+    }
+
     /// Makes a part that isn't always there. What comes after it has the same
     /// place either way, so a selection stays on its text.
     pub fn at_times<T>(&self, make: impl FnOnce(&Self) -> T) -> T {
@@ -506,8 +553,13 @@ impl Ink {
         (what, self.key().1).into()
     }
 
-    pub fn read(&self, text: &SharedString) -> Rc<Content> {
-        self.kept.read(self.key(), text)
+    pub fn read(&self, text: &SharedString) -> (Rc<Content>, Rc<Blocks>) {
+        let key = self.key();
+        let content = self.kept.read(key, text);
+        let mut kept = self.kept.blocks.borrow_mut();
+        let blocks = Blocks::of(&content, self, kept.get(&key));
+        kept.insert(key, blocks.clone());
+        (content, blocks)
     }
 
     /// Text that can be selected, on the page or, `boxed`, on a surface of its

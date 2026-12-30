@@ -89,6 +89,42 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
+# What draws the GPUI app, and the app itself: a frame has 8 ms at 120 Hz, of which
+# the desktop takes some, and at "s" each takes about a fifth longer. No other
+# program has these crates, so the rest stays as small as it was
+# (docs/native/README.md, "How fast it draws").
+[profile.release.package]
+fleetify-gpui = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_linux = { opt-level = 3 }
+gpui_platform_windows = { opt-level = 3 }
+gpui_refineable = { opt-level = 3 }
+gpui_renderer_d3d11 = { opt-level = 3 }
+gpui_renderer_wgpu = { opt-level = 3 }
+gpui_scheduler = { opt-level = 3 }
+gpui_shared_string = { opt-level = 3 }
+gpui_sum_tree = { opt-level = 3 }
+gpui_util = { opt-level = 3 }
+taffy = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+swash = { opt-level = 3 }
+skrifa = { opt-level = 3 }
+read-fonts = { opt-level = 3 }
+harfrust = { opt-level = 3 }
+zeno = { opt-level = 3 }
+etagere = { opt-level = 3 }
+slotmap = { opt-level = 3 }
+naga = { opt-level = 3 }
+wgpu = { opt-level = 3 }
+wgpu-core = { opt-level = 3 }
+wgpu-hal = { opt-level = 3 }
+wgpu-types = { opt-level = 3 }
+wayland-backend = { opt-level = 3 }
+wayland-client = { opt-level = 3 }
+calloop = { opt-level = 3 }
+
 # Faster CI / `cargo test` cycles. Most tests are I/O-bound (sqlite +
 # fs), so opt-level=1 already covers the hot paths and we skip the
 # 30-second LTO link on every change.
@@ -101,6 +137,40 @@ incremental = true
 # was the single biggest chunk of the multi-GB debug cache. Release is
 # unaffected (it strips symbols).
 debug = "line-tables-only"
+
+# The same crates while the GPUI app is worked on. Without this, a frame takes ten
+# times as long, and scrolling a chat stutters. They are compiled once: a change to
+# the app itself takes as long as before.
+[profile.dev.package]
+gpui = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui-base = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_platform = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_platform_linux = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_platform_windows = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_refineable = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_renderer_d3d11 = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_renderer_wgpu = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_scheduler = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_shared_string = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_sum_tree = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+gpui_util = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+taffy = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+cosmic-text = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+swash = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+skrifa = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+read-fonts = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+harfrust = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+zeno = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+etagere = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+slotmap = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+naga = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wgpu = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wgpu-core = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wgpu-hal = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wgpu-types = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wayland-backend = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+wayland-client = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+calloop = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 
 # Vendored fork of tauri-runtime-wry 2.11.2 with three changes, documented in
 # vendor/tauri-runtime-wry/FLEETIFY_PATCH.md: the Linux embedded browser

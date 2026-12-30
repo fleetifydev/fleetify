@@ -1,7 +1,9 @@
 //! Text in several styles over as many lines as it needs, which can be
 //! selected and copied, and may hold links and formulas.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
@@ -41,9 +43,29 @@ pub struct Look {
     pub math: Option<Rc<Formula>>,
 }
 
+impl PartialEq for Look {
+    /// A formula is the same if it is the very same one: comparing two takes
+    /// longer than setting them.
+    fn eq(&self, other: &Self) -> bool {
+        let formula = |look: &Self| look.math.as_ref().map(Rc::as_ptr);
+        self.color == other.color
+            && self.weight == other.weight
+            && self.family == other.family
+            && self.scale == other.scale
+            && self.spacing == other.spacing
+            && self.italic == other.italic
+            && self.underlined == other.underlined
+            && self.struck == other.struck
+            && self.raised == other.raised
+            && self.framed == other.framed
+            && self.link == other.link
+            && formula(self) == formula(other)
+    }
+}
+
 /// The box around a part of a line, as a browser draws one around an inline
 /// element: it takes room beside the part, none above or below.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Frame {
     pub background: Hsla,
     pub border: Option<Hsla>,
@@ -87,6 +109,54 @@ thread_local! {
     /// Where the mouse went down on a text with links, for the texts that can't
     /// be selected: a press that began beside a link doesn't follow it.
     static PRESSED: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+    static KEPT: RefCell<Kept> = RefCell::default();
+}
+
+/// The texts that were set last. A page that scrolls is drawn anew in each frame,
+/// and most of its texts are those of the frame before.
+#[derive(Default)]
+struct Kept {
+    now: HashMap<u64, KeptText>,
+    /// Those that `now` had before it was full. One that is still drawn goes back
+    /// there; the others go when `now` is full again.
+    before: HashMap<u64, KeptText>,
+    /// How many letters `now` has.
+    letters: usize,
+}
+
+struct KeptText {
+    parts: Vec<(SharedString, Look)>,
+    base: Setting,
+    letters: Rc<Letters>,
+}
+
+impl Kept {
+    /// About 5 MB, several times what a large window shows.
+    const MOST: usize = 100_000;
+
+    fn get(
+        &mut self,
+        key: u64,
+        parts: &[(SharedString, Look)],
+        base: &Setting,
+    ) -> Option<Rc<Letters>> {
+        if let Some(text) = self.before.remove(&key) {
+            self.put(key, text);
+        }
+        let text = self.now.get(&key)?;
+        let is_same = text.base == *base && text.parts == parts;
+        is_same.then(|| text.letters.clone())
+    }
+
+    fn put(&mut self, key: u64, text: KeptText) {
+        if self.letters > Self::MOST {
+            self.before = std::mem::take(&mut self.now);
+            self.letters = 0;
+        }
+        // An empty text takes some room too.
+        self.letters += text.letters.all.len() + 16;
+        self.now.insert(key, text);
+    }
 }
 
 /// Text made of `parts`. A line end in one starts a new line.
@@ -173,13 +243,40 @@ impl Rich {
     /// that only end where it says so.
     pub fn widths(&self, window: &Window) -> (Pixels, Pixels) {
         let letters = self.set(window);
-        let width = |wrap, room| letters.widest(&letters.lines(wrap, room));
-        (width(self.wrap, px(0.0)), width(Wrap::Never, letters.width))
+        let width = |wrap, room| letters.widest(&letters.break_lines(wrap, room));
+        let mut known = letters.widths.borrow_mut();
+        if let Some((_, widths)) = known.iter().find(|(wrap, _)| *wrap == self.wrap) {
+            return *widths;
+        }
+        let widths = (width(self.wrap, px(0.0)), width(Wrap::Never, letters.width));
+        known.push((self.wrap, widths));
+        widths
     }
 
     /// Every letter in its place, as if it were all one line.
-    fn set(&self, window: &Window) -> Letters {
+    fn set(&self, window: &Window) -> Rc<Letters> {
         let base = Setting::here(self.spacing, false, window);
+        // The same text may stand on a page in several colours and sizes.
+        let mut key = DefaultHasher::new();
+        for (text, look) in &self.parts {
+            (text, look.color, look.family.as_ref()).hash(&mut key);
+        }
+        (base.color(), f32::from(base.size).to_bits()).hash(&mut key);
+        let key = key.finish();
+        let kept = KEPT.with_borrow_mut(|kept| kept.get(key, &self.parts, &base));
+        kept.unwrap_or_else(|| {
+            let letters = Rc::new(self.set_anew(&base, window));
+            let text = KeptText {
+                parts: self.parts.clone(),
+                base,
+                letters: letters.clone(),
+            };
+            KEPT.with_borrow_mut(|kept| kept.put(key, text));
+            letters
+        })
+    }
+
+    fn set_anew(&self, base: &Setting, window: &Window) -> Letters {
         let mut letters = Letters {
             all: Vec::new(),
             fonts: Vec::new(),
@@ -188,6 +285,9 @@ impl Rich {
             width: px(0.0),
             line_height: base.line_height,
             baseline: base.baseline(&base.set("x", window)),
+            ends: OnceCell::new(),
+            broken: RefCell::default(),
+            widths: RefCell::default(),
         };
         let mut offset = 0;
         for (nth, (text, look)) in self.parts.iter().enumerate() {
@@ -296,6 +396,18 @@ pub struct Letters {
     line_height: Pixels,
     /// From the top of a line.
     baseline: Pixels,
+    /// Where a line may end in `flow`.
+    ends: OnceCell<Vec<usize>>,
+    /// The lines it was last broken into, by what they were asked for with.
+    broken: RefCell<Vec<Broken>>,
+    /// How narrow and how wide it can be, by how it wraps.
+    widths: RefCell<Vec<(Wrap, (Pixels, Pixels))>>,
+}
+
+struct Broken {
+    wrap: Wrap,
+    width: Pixels,
+    lines: Vec<Range<usize>>,
 }
 
 struct Font {
@@ -347,11 +459,33 @@ impl Letters {
     /// The letters of each line when they have `width`. A line of no width
     /// holds a word.
     fn lines(&self, wrap: Wrap, width: Pixels) -> Vec<Range<usize>> {
-        let ends = match wrap {
-            Wrap::Words => ends_of(&self.flow),
-            _ => Vec::new(),
+        /// A layout asks for a few widths in turn.
+        const WIDTHS: usize = 4;
+        let mut broken = self.broken.borrow_mut();
+        let known = broken
+            .iter()
+            .find(|one| (one.wrap, one.width) == (wrap, width));
+        if let Some(known) = known {
+            return known.lines.clone();
+        }
+        let lines = self.break_lines(wrap, width);
+        if broken.len() == WIDTHS {
+            broken.remove(0);
+        }
+        broken.push(Broken {
+            wrap,
+            width,
+            lines: lines.clone(),
+        });
+        lines
+    }
+
+    fn break_lines(&self, wrap: Wrap, width: Pixels) -> Vec<Range<usize>> {
+        let ends: &[usize] = match wrap {
+            Wrap::Words => self.ends.get_or_init(|| ends_of(&self.flow)),
+            _ => &[],
         };
-        let mut ends = ends.into_iter().peekable();
+        let mut ends = ends.iter().copied().peekable();
         let mut lines = Vec::new();
         let mut start = 0;
         let mut after_word = 0;
@@ -503,7 +637,7 @@ impl Element for Rich {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Rc<Letters>) {
-        let letters = Rc::new(self.set(window));
+        let letters = self.set(window);
         let wrap = self.wrap;
         // Lines that don't wrap are the same over any width.
         let natural =
@@ -712,34 +846,38 @@ impl Rich {
 
         for nth in line.clone() {
             let letter = &letters.all[nth];
+            let (Sign::Math(nth), Some(formula)) = (&letter.mark, &look(letter.part).math) else {
+                continue;
+            };
             let font_of = &letters.fonts[letter.part];
-            let (font, id, is_emoji) = match letter.mark {
-                Sign::Glyph(font, id, is_emoji) => (font, id, is_emoji),
-                Sign::Math(nth) => {
-                    if let Some(formula) = &look(letter.part).math {
-                        let (at, em) = (left(letter.start), font_of.size * math::SCALE);
-                        let at = point(at, baseline);
-                        paint(&formula.pieces[nth], at, em, font_of.color, window, cx);
-                    }
-                    continue;
-                }
-                Sign::End => continue,
-            };
-            let is_first = nth == 0 || letters.all[nth - 1].part != letter.part;
-            let beside = match look(letter.part).framed {
-                Some(frame) if is_first => frame.side(),
-                _ => px(0.0),
-            };
-            let at = point(left(letter.start) + beside, baseline + letter.drop);
-            let painted = if is_emoji {
-                window.paint_emoji(at, font, id, font_of.size)
-            } else {
-                window.paint_glyph(at, font, id, font_of.size, font_of.color)
-            };
-            if let Err(error) = painted {
-                tracing::debug!(%error, "couldn't draw a letter");
-            }
+            let (at, em) = (left(letter.start), font_of.size * math::SCALE);
+            let at = point(at, baseline);
+            paint(&formula.pieces[*nth], at, em, font_of.color, window, cx);
         }
+        // In a layer, the letters are put in order once, not one by one.
+        window.paint_layer(|window| {
+            for nth in line.clone() {
+                let letter = &letters.all[nth];
+                let font_of = &letters.fonts[letter.part];
+                let Sign::Glyph(font, id, is_emoji) = letter.mark else {
+                    continue;
+                };
+                let is_first = nth == 0 || letters.all[nth - 1].part != letter.part;
+                let beside = match look(letter.part).framed {
+                    Some(frame) if is_first => frame.side(),
+                    _ => px(0.0),
+                };
+                let at = point(left(letter.start) + beside, baseline + letter.drop);
+                let painted = if is_emoji {
+                    window.paint_emoji(at, font, id, font_of.size)
+                } else {
+                    window.paint_glyph(at, font, id, font_of.size, font_of.color)
+                };
+                if let Err(error) = painted {
+                    tracing::debug!(%error, "couldn't draw a letter");
+                }
+            }
+        });
 
         for (part, nths) in stretches(letters, line, |part| look(part).struck.then_some(part)) {
             let font = &letters.fonts[part];
