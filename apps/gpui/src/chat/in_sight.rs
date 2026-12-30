@@ -139,7 +139,9 @@ impl Blocks {
             let (top_of_page, end) = ink
                 .page
                 .unwrap_or_else(|| (px(0.0), window.viewport_size().height));
-            if place.bottom() < top_of_page - NEAR || place.top() > end + NEAR {
+            let is_away = place.bottom() < top_of_page - NEAR || place.top() > end + NEAR;
+            // One with no height leaves nothing out, and `strut` can't be that low.
+            if is_away && height > 0.0 {
                 let (counted, ink) = (ink, ink.clone_at(first));
                 let make = move |window: &mut Window, cx: &mut App| {
                     make(&ink, window, cx).map(|flow| flow.body)

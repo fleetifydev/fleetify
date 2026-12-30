@@ -50,7 +50,7 @@ pub struct Kept {
     arrived: RefCell<HashMap<SharedString, Instant>>,
     read: RefCell<HashMap<TextKey, (SharedString, Rc<Content>)>>,
     /// The blocks of those, as they were last drawn.
-    blocks: RefCell<HashMap<TextKey, Rc<Blocks>>>,
+    blocks: RefCell<HashMap<(Named, u64), Rc<Blocks>>>,
     pictures: RefCell<HashMap<u64, Pictured>>,
     /// The pictures of the web that the user had loaded, by their addresses.
     fetched: RefCell<HashMap<String, Fetched>>,
@@ -258,7 +258,6 @@ impl Kept {
     /// Forgets the read texts: what stands where has changed.
     pub fn moved(&self) {
         self.read.borrow_mut().clear();
-        self.blocks.borrow_mut().clear();
     }
 }
 
@@ -382,6 +381,13 @@ pub fn column(style: turns::Style) -> f32 {
     }
 }
 
+/// What an item is known by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Named {
+    Name(SharedString),
+    Place(usize),
+}
+
 /// What the parts of one item of a transcript are drawn with.
 #[derive(Clone)]
 pub struct Ink {
@@ -392,6 +398,8 @@ pub struct Ink {
     pub state: Entity<AppState>,
     pub session: Arc<str>,
     pub item: usize,
+    /// The same by its name, if it has one: it keeps that when its place changes.
+    named: Named,
     /// When the item arrived, unless it is still being made.
     since: Option<Instant>,
     /// How wide what is drawn next may be.
@@ -430,6 +438,7 @@ impl Ink {
             state,
             session,
             item: 0,
+            named: Named::Place(0),
             since: None,
             width,
             next: Rc::default(),
@@ -495,8 +504,12 @@ impl Ink {
     /// `arrived`.
     pub fn of_item(&self, item: usize, arrived: Option<&str>) -> Self {
         let since = arrived.and_then(|name| self.kept.arrived.borrow().get(name).copied());
+        let named = arrived.map_or(Named::Place(item), |name| {
+            Named::Name(name.to_owned().into())
+        });
         Self {
             item,
+            named,
             since,
             next: Rc::default(),
             ..self.clone()
@@ -557,6 +570,7 @@ impl Ink {
         let key = self.key();
         let content = self.kept.read(key, text);
         let mut kept = self.kept.blocks.borrow_mut();
+        let key = (self.named.clone(), key.1);
         let blocks = Blocks::of(&content, self, kept.get(&key));
         kept.insert(key, blocks.clone());
         (content, blocks)
