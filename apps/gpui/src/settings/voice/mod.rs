@@ -69,7 +69,8 @@ impl Voice {
         };
         cx.observe(&language, |this, language, cx| {
             if let Some(code) = language.read(cx).value().map(str::to_owned) {
-                this.change(cx, |prefs| prefs.language = code);
+                let models = this.models.read(cx).now.models.clone();
+                this.change(cx, |prefs| prefs.pick_language(code, models.as_ref()));
             }
         })
         .detach();
@@ -182,7 +183,9 @@ impl Voice {
             choice(name, is_picked, SHAPE, edges, content, window, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     let models = this.models.read(cx).now.models.clone();
-                    let here = models.as_ref().map(Models::downloaded);
+                    let language = this.prefs(cx).language;
+                    let here = models.as_ref();
+                    let here = here.map(|models| models.downloaded(&language));
                     let here = here.unwrap_or_default();
                     this.change(cx, |prefs| prefs.switch_to(engine, &here));
                 },
@@ -286,14 +289,19 @@ impl Voice {
                 palette,
             )
             .into_any_element(),
-            Some(Models::Offered(models)) => {
+            Some(models) => {
                 let rows: Vec<_> = models
-                    .into_iter()
-                    .map(|model| self.own_model(model, &prefs.model, palette, window, cx))
+                    .knowing(&prefs.language)
+                    .map(|model| self.own_model(model.clone(), &prefs.model, palette, window, cx))
                     .collect();
-                group("On-device model")
-                    .gap(px(5.0))
-                    .children(rows)
+                let rows = group("On-device model").gap(px(5.0)).children(rows);
+                let about = models.note(&prefs.language);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(rows)
+                    .children(about.map(|about| note(about, palette)))
                     .into_any_element()
             }
         };

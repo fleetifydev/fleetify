@@ -5,7 +5,8 @@
 //! 16 kHz mono WAV, base64s it, and calls `voice_transcribe`. We route to
 //! one of four engines:
 //! - `auto`: tries broker → byok → local in order; first success wins.
-//! - `local`: on-device whisper.cpp (cargo feature `local-whisper`).
+//! - `local`: on-device whisper.cpp (cargo feature `local-whisper`), or
+//!   TinyASR where one of its packs was picked (`local-tinyasr`).
 //! - `broker`: Fleetify-managed Groq via fleetify.dev — key server-side,
 //!   authed with the Fleetify OAuth bearer (zero user setup, quota'd).
 //! - `byok`: the user's own Groq / OpenAI key, kept in the OS keychain.
@@ -26,8 +27,12 @@ pub mod capture;
 
 #[cfg(feature = "local-whisper")]
 mod engine_local;
+#[cfg(feature = "local-tinyasr")]
+mod engine_tinyasr;
 #[cfg(feature = "local-whisper")]
 mod models;
+#[cfg(feature = "local-tinyasr")]
+mod packs;
 
 /// State the app keeps: one live recording at a time.
 /// Wrapped in Arc so IPC commands can clone the Arc before any `.await`,
@@ -45,6 +50,12 @@ const BYOK_KEYCHAIN_SVC: &str = "Fleetify-Voice";
 
 fn fail(code: &str, error: &str) -> Value {
     json!({ "ok": false, "code": code, "error": error })
+}
+
+/// Whether an engine ran and heard no words, which is no reason to say that
+/// none could.
+fn heard_nothing(answer: &Value) -> bool {
+    answer["code"] == "NO_SPEECH"
 }
 
 fn api_base() -> String {
@@ -124,9 +135,9 @@ async fn transcribe_auto(wav: Vec<u8>, language: &str, model: &str, prompt: &str
         }
     }
 
-    // 3. Local: any downloaded Whisper model (cfg-gated)
+    // 3. Local: any downloaded model that knows the language (cfg-gated)
     let r = transcribe_auto_local(wav, language, model).await;
-    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) || heard_nothing(&r) {
         return r;
     }
     broker_failure.unwrap_or(r)
@@ -135,7 +146,7 @@ async fn transcribe_auto(wav: Vec<u8>, language: &str, model: &str, prompt: &str
 #[cfg(feature = "local-whisper")]
 async fn transcribe_auto_local(wav: Vec<u8>, language: &str, model: &str) -> Value {
     let r = transcribe_local(wav, language, model).await;
-    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) || heard_nothing(&r) {
         return r;
     }
     fail(
@@ -152,32 +163,69 @@ async fn transcribe_auto_local(_wav: Vec<u8>, _language: &str, _model: &str) -> 
     )
 }
 
-// ── local (on-device whisper.cpp) ─────────────────────────────────
+// ── local (on-device whisper.cpp, or TinyASR) ─────────────────────
 #[cfg(feature = "local-whisper")]
 async fn transcribe_local(wav: Vec<u8>, language: &str, model: &str) -> Value {
     let language = language.to_string();
     let model = model.to_string();
-    // whisper.cpp inference is blocking + heavy → off the async runtime. So
-    // is finding the model: its file is hashed the first time it's used.
-    let run = tokio::task::spawn_blocking(move || {
-        models::resolve_model_path(&model)
-            .map(|model_path| engine_local::run(&model_path, &wav, &language))
-    })
-    .await;
-    match run {
-        Ok(None) => fail(
-            "NO_MODEL",
-            "No local Whisper model downloaded. Download one in Settings → Voice.",
+    // Inference is blocking + heavy → off the async runtime. So is finding
+    // the model: its file is hashed the first time it's used.
+    tokio::task::spawn_blocking(move || run_local(&wav, &language, &model))
+        .await
+        .unwrap_or_else(|e| fail("LOCAL_FAILED", &e.to_string()))
+}
+
+#[cfg(feature = "local-whisper")]
+fn run_local(wav: &[u8], language: &str, model: &str) -> Value {
+    #[cfg(feature = "local-tinyasr")]
+    if packs::is_pack(model) {
+        if let Some(files) = packs::find(language) {
+            return run_tinyasr(&files, wav, language);
+        }
+    }
+    if let Some(model_path) = models::resolve_model_path(model) {
+        return local_answer(engine_local::run(&model_path, wav, language));
+    }
+    #[cfg(feature = "local-tinyasr")]
+    {
+        if let Some(files) = packs::find(language) {
+            return run_tinyasr(&files, wav, language);
+        }
+        if packs::is_pack(model) && matches!(language, "" | "auto") {
+            return fail(
+                "NO_LANGUAGE",
+                "TinyASR has to know the language. Pick one in Settings → Voice.",
+            );
+        }
+    }
+    fail(
+        "NO_MODEL",
+        "No local Whisper model downloaded. Download one in Settings → Voice.",
+    )
+}
+
+#[cfg(feature = "local-tinyasr")]
+fn run_tinyasr(files: &packs::PackFiles, wav: &[u8], language: &str) -> Value {
+    match engine_tinyasr::run(files, wav, language) {
+        Ok(out) if out.text.is_empty() => fail(
+            "NO_SPEECH",
+            "TinyASR heard no words. Try again, or pick a Whisper model in Settings → Voice.",
         ),
-        Ok(Some(Ok(out))) => json!({
+        ran => local_answer(ran),
+    }
+}
+
+#[cfg(feature = "local-whisper")]
+fn local_answer(ran: Result<engine_local::LocalOut, String>) -> Value {
+    match ran {
+        Ok(out) => json!({
             "ok": true,
             "text": out.text,
             "language": out.language,
             "duration_seconds": out.duration_seconds,
             "source": "local",
         }),
-        Ok(Some(Err(e))) => fail("LOCAL_FAILED", &e),
-        Err(e) => fail("LOCAL_FAILED", &e.to_string()),
+        Err(e) => fail("LOCAL_FAILED", &e),
     }
 }
 #[cfg(not(feature = "local-whisper"))]
@@ -433,7 +481,13 @@ pub fn byok_preview(provider: &str) -> Option<String> {
 // ── local model management ────────────────────────────────────────
 #[cfg(feature = "local-whisper")]
 pub fn list_models() -> Value {
-    models::list()
+    #[cfg_attr(not(feature = "local-tinyasr"), expect(unused_mut))]
+    let mut list = models::list();
+    #[cfg(feature = "local-tinyasr")]
+    if let Some(models) = list["models"].as_array_mut() {
+        models.extend(packs::list());
+    }
+    list
 }
 #[cfg(not(feature = "local-whisper"))]
 pub fn list_models() -> Value {
@@ -447,6 +501,10 @@ pub async fn download_model(
     id: String,
 ) -> Value {
     cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "local-tinyasr")]
+    if packs::is_pack(&id) {
+        return packs::download(events, &id, cancel).await;
+    }
     models::download(events, id, cancel).await
 }
 #[cfg(not(feature = "local-whisper"))]

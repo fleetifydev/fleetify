@@ -1,4 +1,5 @@
-//! What writes down speech: the Whisper models on this computer, and the
+//! What writes down speech: the models on this computer, Whisper's and
+//! TinyASR's, and the
 //! user's own keys (`settings/voice/voice-section.tsx`). There is one of
 //! [`WhisperModels`] for the whole app: a download goes on when its page
 //! closes. What an error says is for the user.
@@ -18,7 +19,7 @@ use tokio::sync::watch;
 
 use crate::provider_changes::NOT_SAVED;
 
-/// The Whisper models, and those on their way to this computer.
+/// The models of Whisper and TinyASR, and those on their way to this computer.
 #[derive(Debug, Clone, Default)]
 pub struct Whisper {
     /// Nothing until they were looked for.

@@ -27,13 +27,13 @@ const REPO: &str = "https://huggingface.co/ggerganov/whisper.cpp";
 /// SHA-256 and byte size it must have. All three come from the repo's LFS
 /// metadata for that commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Pin {
+pub(super) struct Pin {
     /// The full 40-character commit id.
-    revision: &'static str,
+    pub(super) revision: &'static str,
     /// Lowercase hex.
-    sha256: &'static str,
+    pub(super) sha256: &'static str,
     /// Bytes.
-    size: u64,
+    pub(super) size: u64,
 }
 
 #[derive(Debug)]
@@ -233,7 +233,7 @@ fn remember_verified(path: &Path) {
 /// hasn't changed since. A file that isn't the pinned one is removed, so the
 /// picker offers to download it again; one that only couldn't be read is
 /// left.
-fn verified(path: &Path, pin: Pin) -> bool {
+pub(super) fn verified(path: &Path, pin: Pin) -> bool {
     let Some((len, mtime)) = stamp(path) else {
         return false;
     };
@@ -353,7 +353,7 @@ pub async fn download(events: &dyn EventSink, id: String, cancel: Arc<AtomicBool
 /// is moved into place. A `dest` already there that checks out is kept;
 /// one that doesn't is replaced. `progress` gets the bytes received so far
 /// and the expected total.
-async fn download_to(
+pub(super) async fn download_to(
     url: &str,
     dest: &Path,
     pin: Pin,

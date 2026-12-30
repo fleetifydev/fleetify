@@ -135,6 +135,8 @@ reviews:
     instructions: '`@tauri-apps/api` and each `@tauri-apps/plugin-*` package must stay on the same major.minor as its Rust crate, or `tauri build` fails: flag a major or minor bump of an `@tauri-apps/*` package. The `version` field is bumped by release-please only. Node 22 is the supported engine.'
   - path: vendor/tauri-runtime-wry/**
     instructions: A verbatim copy of upstream `tauri-runtime-wry` with three Fleetify patches, each marked `FLEETIFY PATCH` in `src/lib.rs` and described in `FLEETIFY_PATCH.md`. Do not review or restyle upstream code. Check only that all three patches are still present and intact, that a change to a patch does not weaken the two security patches (`postmessage-ipc` and `ipc-free-webview`), and that `FLEETIFY_PATCH.md` is updated with it.
+  - path: vendor/tinyasr/**
+    instructions: A copy of upstream `tinyasr` without the parts that `FLEETIFY_COPY.md` names. Do not review or restyle upstream code. Check only that none of the parts left out comes back, above all the AVX-without-AVX2 kernels in `src/kernels.rs`, and that `FLEETIFY_COPY.md` is updated with a newer copy.
   - path: '**/*.md'
     instructions: 'Review for accuracy, not style: flag a command, path, environment variable or default that no longer matches the code in this pull request. Do not report grammar or wording preferences. `docs/ANALYTICS.md` must match the telemetry code.'
   - path: CHANGELOG.md

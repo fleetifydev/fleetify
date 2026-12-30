@@ -27,6 +27,9 @@ members = [
 # takes minutes to compile and one more system package to link. Name it to build
 # it (`-p fleetify-gpui`); `--workspace` includes it unless it's excluded.
 default-members = ["crates/*", "src-tauri"]
+# Someone else's code, kept as it was written: not a member, so the workspace's
+# clippy and tests leave it alone (vendor/tinyasr/FLEETIFY_COPY.md).
+exclude = ["vendor/tinyasr"]
 
 [workspace.package]
 version = "0.4.0"
@@ -124,6 +127,9 @@ wgpu-types = { opt-level = 3 }
 wayland-backend = { opt-level = 3 }
 wayland-client = { opt-level = 3 }
 calloop = { opt-level = 3 }
+# Writes down speech on this computer. All it does is arithmetic, which takes longer
+# at "s".
+tinyasr = { opt-level = 3 }
 
 # Faster CI / `cargo test` cycles. Most tests are I/O-bound (sqlite +
 # fs), so opt-level=1 already covers the hot paths and we skip the
@@ -175,6 +181,9 @@ wgpu-types = { opt-level = 3, debug-assertions = false, overflow-checks = false 
 wayland-backend = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 wayland-client = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 calloop = { opt-level = 3, debug-assertions = false, overflow-checks = false }
+# Without optimization it is far too slow to dictate with. On Apple silicon an index in
+# it also wraps around on the way to the right one, which the checks would stop.
+tinyasr = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 
 # Vendored fork of tauri-runtime-wry 2.11.2 with three changes, documented in
 # vendor/tauri-runtime-wry/FLEETIFY_PATCH.md: the Linux embedded browser

@@ -70,7 +70,7 @@ pub fn run(model_path: &std::path::Path, wav: &[u8], language: &str) -> Result<L
 
 /// Decode a PCM WAV into f32 mono @16 kHz. The renderer already targets
 /// 16 kHz mono; we downmix + resample defensively.
-fn decode_wav_16k_mono(wav: &[u8]) -> Result<Vec<f32>, String> {
+pub(super) fn decode_wav_16k_mono(wav: &[u8]) -> Result<Vec<f32>, String> {
     let reader =
         hound::WavReader::new(std::io::Cursor::new(wav)).map_err(|e| format!("wav: {e}"))?;
     let spec = reader.spec();

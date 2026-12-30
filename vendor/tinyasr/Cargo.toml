@@ -1,0 +1,27 @@
+# Fleetify's copy of tinyasr, which writes down speech on this computer. Where
+# it comes from and what was left out is in FLEETIFY_COPY.md. This manifest is
+# Fleetify's own; the source keeps its licence (LICENSE).
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "On-device speech recognition with small INT4 models"
+repository = "https://github.com/dkaraush/tinyasr"
+
+# Not a part of Fleetify's workspace, nor of one around a worktree of it.
+[workspace]
+
+[features]
+default = ["std"]
+std = []
+
+# The source is kept as it was written, so nothing in it is reported here. What
+# only the modules that were left out used is still there, too.
+[lints.rust]
+dead_code = "allow"
+unexpected_cfgs = "allow"
+unused = "allow"
+
+[lints.clippy]
+all = "allow"
