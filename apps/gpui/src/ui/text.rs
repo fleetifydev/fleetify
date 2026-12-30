@@ -86,15 +86,20 @@ thread_local! {
     static GROWS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `child`, whose texts change their size with every frame while it `grows`. Each
-/// size of a letter has to be drawn once before it can be shown, so their letters
-/// go in steps until it rests. Where they stand stays exact: that is found once,
-/// at one size, and goes along with the text's.
+/// `child`, whose texts and logos change their size with every frame while it
+/// `grows`. Each size of a letter or a logo has to be drawn once before it can be
+/// shown, so they go in steps until it rests. Where the letters stand stays exact:
+/// that is found once, at one size, and goes along with the text's.
 pub fn growing(grows: bool, child: impl IntoElement) -> Growing {
     Growing {
         grows,
         child: child.into_any_element(),
     }
+}
+
+/// Whether what is drawn now is in something that [`growing`] says grows.
+pub(super) fn is_growing() -> bool {
+    GROWS.get()
 }
 
 pub struct Growing {

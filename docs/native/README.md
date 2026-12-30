@@ -534,13 +534,16 @@ two frames: the desktop puts its own picture together in the rest.
   libraries that lay out and set text, and what talks to the graphics card. At
   `opt-level = 0` a chat scrolls at 15 to 18 frames a second. A new library that
   works in every frame goes into both lists.
+  In development the app's own crates are at `opt-level = 1`, so what is slow there
+  is not always slow in a release.
 - **What is out of sight isn't made.** The chat's list leaves out messages, and
   `chat/in_sight.rs` the blocks of a long one.
 - **A text is set once** (`ui/rich.rs`), and its letters are painted in a layer,
   which puts them in order together.
-- **While Fleet's map is zoomed, its letters go in steps of half a pixel**
-  (`growing` in `ui/text.rs`): each size of a letter has to be drawn before it can be
-  shown. Where they stand is exact, and so is all of it once the map rests.
+- **While Fleet's map is zoomed, and while a card comes in, its letters go in steps
+  of half a pixel** (`growing` in `ui/text.rs`), and its logos in steps too: each size
+  of them has to be drawn before it can be shown. Where the letters stand is exact,
+  and so is all of it once the map rests.
 - **What moves all the time has a limit** (`with_max_fps`), and lies over what is
   cached.
 

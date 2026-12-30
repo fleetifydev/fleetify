@@ -139,9 +139,13 @@ incremental = true
 debug = "line-tables-only"
 
 # The same crates while the GPUI app is worked on. Without this, a frame takes ten
-# times as long, and scrolling a chat stutters. They are compiled once: a change to
-# the app itself takes as long as before.
+# times as long, and scrolling a chat stutters. They are compiled once. The app and
+# what it shows are compiled a little faster than the rest too, or Fleet's cards
+# stutter as they come in: a change to them takes 18 seconds and not 12.
 [profile.dev.package]
+fleetify-gpui = { opt-level = 1 }
+fleetify-viewmodel = { opt-level = 1 }
+fleetify-content = { opt-level = 1 }
 gpui = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 gpui-base = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 gpui_platform = { opt-level = 3, debug-assertions = false, overflow-checks = false }
