@@ -297,6 +297,7 @@ impl Rich {
             let probe = setting.set("x", window);
             letters.fonts.push(Font {
                 size: setting.size,
+                letters: setting.letters(),
                 color: setting.color(),
                 above: px(probe.above / window.scale_factor()),
                 below: px(probe.below / window.scale_factor()),
@@ -412,6 +413,8 @@ struct Broken {
 
 struct Font {
     size: Pixels,
+    /// The size its letters are drawn in, which is another while they grow.
+    letters: Pixels,
     color: Hsla,
     /// How far its letters reach from the baseline.
     above: Pixels,
@@ -869,9 +872,9 @@ impl Rich {
                 };
                 let at = point(left(letter.start) + beside, baseline + letter.drop);
                 let painted = if is_emoji {
-                    window.paint_emoji(at, font, id, font_of.size)
+                    window.paint_emoji(at, font, id, font_of.letters)
                 } else {
-                    window.paint_glyph(at, font, id, font_of.size, font_of.color)
+                    window.paint_glyph(at, font, id, font_of.letters, font_of.color)
                 };
                 if let Err(error) = painted {
                     tracing::debug!(%error, "couldn't draw a letter");

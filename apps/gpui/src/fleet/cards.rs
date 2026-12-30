@@ -25,7 +25,7 @@ use crate::assets::{mono, system_ui, Icon};
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::faded;
 use crate::ui::icon::icon;
-use crate::ui::text::label;
+use crate::ui::text::{growing, label};
 use crate::ui::tooltip::titled;
 
 const RADIUS: f32 = 14.0;
@@ -517,11 +517,12 @@ impl Render for Cards {
         let is_typing = looks.any(|look| look.fields.has_keyboard(window, cx));
         self.scene
             .update(cx, |scene, _| scene.stage.map.set_typing(is_typing));
-        div()
+        let nodes = div()
             .size_full()
             .children(self.hub(cx))
             .children(nodes)
             .children(cursor)
-            .children(top)
+            .children(top);
+        growing(self.scene.read(cx).is_zooming(), nodes)
     }
 }

@@ -22,7 +22,7 @@ use super::scene::Scene;
 use crate::assets::system_ui;
 use crate::launch::way_in::{Page, WayIn};
 use crate::theme::{hsla, mixed, palette, Palette};
-use crate::ui::text::{label, width_of};
+use crate::ui::text::{growing, label, width_of};
 
 pub struct Wires {
     scene: Entity<Scene>,
@@ -202,7 +202,7 @@ impl Render for Wires {
         let scene = self.scene.read(cx);
         let look = self.looks.at(&scene.stage, scene.stage.now());
         let hub = hub(scene, look.hub, palette, window, cx);
-        let camera = scene.camera();
+        let (camera, is_zooming) = (scene.camera(), scene.is_zooming());
         let breathes = scene.stage.is_working() && !scene.stage.is_reduced();
         let is_moving = self.looks.is_moving();
         let colors = palette.theme.color;
@@ -219,6 +219,7 @@ impl Render for Wires {
         if is_moving {
             window.request_animation_frame();
         }
+        let hub = hub.map(|hub| growing(is_zooming, hub));
         let whole = div().size_full().child(under).children(hub);
         if !breathes || is_moving {
             return whole.into_any_element();
