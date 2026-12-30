@@ -14,7 +14,7 @@ pub enum Engine {
     Broker,
     /// A provider, with the user's key.
     Byok,
-    /// Whisper on this computer.
+    /// Whisper or TinyASR on this computer.
     Local,
 }
 
@@ -45,7 +45,7 @@ impl Engine {
             Self::Auto => "Cloud → key → on-device. Picks the best available.",
             Self::Broker => "Managed, zero setup. Daily quota.",
             Self::Byok => "Groq or OpenAI. You pay the provider.",
-            Self::Local => "Offline, private, free. Downloads a Whisper model.",
+            Self::Local => "Offline, private, free. Downloads a model.",
         }
     }
 }
@@ -97,9 +97,12 @@ impl Provider {
     }
 }
 
+/// Has the engine find out the language.
+const AUTO_DETECT: &str = "auto";
+
 /// The languages to pick from: as they are kept, and by their own names.
 pub const LANGUAGES: [(&str, &str); 12] = [
-    ("auto", "Auto-detect"),
+    (AUTO_DETECT, "Auto-detect"),
     ("en", "English"),
     ("tr", "Türkçe"),
     ("de", "Deutsch"),
@@ -131,7 +134,7 @@ impl Default for VoicePrefs {
     fn default() -> Self {
         Self {
             engine: Engine::default(),
-            language: LANGUAGES[0].0.to_owned(),
+            language: AUTO_DETECT.to_owned(),
             model: String::new(),
             prompt: String::new(),
             microphone: None,
@@ -141,7 +144,8 @@ impl Default for VoicePrefs {
 
 impl VoicePrefs {
     /// Picks an engine. The model stays where the engine has it, and is one of
-    /// the engine's own otherwise. `here` are those on this computer.
+    /// the engine's own otherwise. `here` are those on this computer that know
+    /// the language.
     pub fn switch_to(&mut self, engine: Engine, here: &[&str]) {
         /// The best of those that can be downloaded.
         const BEST: &str = "large-v3-turbo";
@@ -158,6 +162,21 @@ impl VoicePrefs {
             Engine::Byok => self.pick_provider(Provider::Groq),
             Engine::Local if here.contains(&self.model.as_str()) => {}
             Engine::Local => self.model = here.first().unwrap_or(&BEST).to_string(),
+        }
+    }
+
+    /// Picks a language. A model of `models` that doesn't know it gives way to
+    /// the one like it that does.
+    pub fn pick_language(&mut self, code: String, models: Option<&Models>) {
+        self.language = code;
+        if let Some(Models::Offered(models)) = models {
+            let is_for_some = |model: &&Model| !model.languages.is_empty();
+            let mut packs = models.iter().filter(is_for_some);
+            if packs.clone().any(|pack| pack.id == self.model) {
+                if let Some(pack) = packs.find(|pack| pack.knows(&self.language)) {
+                    self.model.clone_from(&pack.id);
+                }
+            }
         }
     }
 
@@ -190,13 +209,23 @@ impl VoicePrefs {
     }
 }
 
-/// A Whisper model for this computer.
+/// A model for this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Model {
     pub id: String,
     pub name: String,
     pub size_mb: u32,
     pub downloaded: bool,
+    /// Those it writes down, one at a time. A model that knows them all, and
+    /// finds out which it is, names none.
+    #[serde(default)]
+    pub languages: Vec<String>,
+}
+
+impl Model {
+    fn knows(&self, language: &str) -> bool {
+        self.languages.is_empty() || self.languages.iter().any(|one| one == language)
+    }
 }
 
 /// What there is to run on this computer.
@@ -217,13 +246,49 @@ impl Models {
         Some(Self::Offered(models))
     }
 
-    /// Those that are on this computer.
-    pub fn downloaded(&self) -> Vec<&str> {
-        let Self::Offered(models) = self else {
-            return Vec::new();
+    /// Those to pick from for `language`.
+    pub fn knowing<'a, 'l>(
+        &'a self,
+        language: &'l str,
+    ) -> impl Iterator<Item = &'a Model> + use<'a, 'l> {
+        let models = match self {
+            Self::Offered(models) => &models[..],
+            Self::Unsupported => &[],
         };
-        let here = models.iter().filter(|model| model.downloaded);
+        models.iter().filter(move |model| model.knows(language))
+    }
+
+    /// Those of them that are on this computer.
+    pub fn downloaded(&self, language: &str) -> Vec<&str> {
+        let here = self.knowing(language).filter(|model| model.downloaded);
         here.map(|model| model.id.as_str()).collect()
+    }
+
+    /// What to know of TinyASR before it is picked. Nothing where it isn't
+    /// offered.
+    pub fn note(&self, language: &str) -> Option<&'static str> {
+        let Self::Offered(models) = self else {
+            return None;
+        };
+        let is_for_some = |model: &Model| !model.languages.is_empty();
+        if language == AUTO_DETECT {
+            return models.iter().any(is_for_some).then_some(
+                "TinyASR, the smallest model, can't detect the language: pick one above to use \
+                 it. With Auto-detect only Whisper is used.",
+            );
+        }
+        self.knowing(language)
+            .any(is_for_some)
+            .then_some(match language {
+                "en" => {
+                    "TinyASR writes down English only. Words from other languages may come out \
+                     wrong; Whisper knows them better."
+                }
+                _ => {
+                    "TinyASR writes down the picked language only. English words in between may \
+                     come out wrong; Whisper knows them better."
+                }
+            })
     }
 
     /// Notes that a model has come.

@@ -2,7 +2,8 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-07, amended 2026-12-24 ([the Linux floor](#amendment-2026-12-24-the-linux-floor),
-  [speech to text](#amendment-2026-12-24-speech-to-text))
+  [speech to text](#amendment-2026-12-24-speech-to-text)) and 2026-12-30
+  ([a second engine](#amendment-2026-12-30-a-second-speech-engine))
 - **Related:** [0001](0001-ui-per-platform.md), [0006](0006-gpui-source.md), [0008](0008-webview-strategy.md), [0010](0010-packaging-signing-updates.md)
 
 ## Context
@@ -100,3 +101,14 @@ The app now has the on-device speech engine, whisper.cpp, as the Tauri app does.
   Which glibc it asks for has to be measured again in the container.
 - **Without it:** `--no-default-features` leaves the engine out. The Voice settings
   then say so.
+
+## Amendment 2026-12-30: a second speech engine
+
+The native apps also have TinyASR, whose models are small and know one language each. The
+Tauri app doesn't.
+
+- **A build needs nothing more:** it is Rust alone, copied into
+  [`vendor/tinyasr`](../../../vendor/tinyasr/FLEETIFY_COPY.md).
+- **It runs on every processor** the app supports. Without AVX2 (Intel's from before 2013, and
+  some cheaper ones since) it is slower.
+- **Without it:** `--no-default-features --features local-whisper` leaves Whisper alone.

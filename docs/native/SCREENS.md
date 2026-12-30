@@ -2170,7 +2170,7 @@ buttons, and VoiceOver.
 | `apps/gpui/src/settings/appearance.rs`, `rules.rs`, `plugins.rs`, `diagnostics.rs` | Theme, Rules, Plugins, Diagnostics |
 | `apps/gpui/src/settings/providers/` | Providers: what new sessions start with and its picker (`default_model.rs`, `picker.rs`), the agents (`agents.rs`, `agent_card.rs`, `sign_in.rs`), the providers with a key (`models.rs`, `provider_card.rs`, `cloudflare.rs`, `checklist.rs`), Ollama (`ollama.rs`, `ollama_models.rs`), and the accounts of both (`accounts.rs`) |
 | `apps/gpui/src/settings/routers/` | Routers: smart routing (`mod.rs`), what routes and what carries the calls (`role.rs`), and the services with their forms (`service.rs`) |
-| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the Whisper models (`models.rs`), whose downloads go on while the page is closed |
+| `apps/gpui/src/settings/voice/` | Voice: what writes down speech (`mod.rs`), the keys for it (`key.rs`), and the models of Whisper and TinyASR (`models.rs`), whose downloads go on while the page is closed |
 | `apps/gpui/src/settings/remote/` | Remote: the list of servers (`mod.rs`), a server with its menu (`card.rs`, `details.rs`, `menu.rs`), and the form that adds or changes one (`dialog.rs`) |
 | `apps/gpui/src/remote/` | The servers as the whole app knows them (`mod.rs`), and ssh's questions, which come over any screen (`prompt.rs`) |
 | `apps/gpui/src/settings/tools/` | Tools & MCPs: the list of servers and the buttons over it (`mod.rs`), a server with its menu (`card.rs`), the form that adds or changes one (`dialog.rs`), and what a bundle asks for before it is installed (`bundle.rs`) |
@@ -2184,7 +2184,7 @@ buttons, and VoiceOver.
 | `crates/fleetify-viewmodel/src/settings/routers.rs` | What is said of each service, which can be picked, and what saving its form comes to |
 | `crates/fleetify-host/src/router_services.rs` | The services as the whole app knows them: connecting one with the test of its key, and what is put to use |
 | `crates/fleetify-viewmodel/src/settings/voice.rs` | The engines, the languages and the models, and what picking another engine does |
-| `crates/fleetify-host/src/voice.rs` | The Whisper models as the whole app knows them, their downloads, and the keys |
+| `crates/fleetify-host/src/voice.rs` | The models for this computer as the whole app knows them, their downloads, and the keys |
 | `crates/fleetify-host/src/telemetry.rs` | Turning dashboard sync and product analytics on and off |
 | `crates/fleetify-viewmodel/src/settings/devices.rs` | The devices, and what can be done with each |
 
@@ -2244,6 +2244,10 @@ and Escape leave them.
   losing the picked model, and Auto doesn't keep the name of a model for this computer,
   which no provider knows.
 - **Voice: the menu of languages** is drawn by the app instead of the browser.
+- **Voice: TinyASR** is one more model for this computer, which today's app doesn't have. It
+  knows one language at a time, so the list has the one for the picked language, and says so
+  under it. With Auto-detect the list has Whisper only, and says that TinyASR needs a language.
+  A dictation in which it hears no words says that.
 - **Remote: the menu of hosts** is drawn by the app instead of the browser. It opens
   over the dialog, and Escape closes the one on top.
 - **Tools & MCPs: the questions and what went wrong** are drawn by the app instead of
@@ -2319,7 +2323,7 @@ instead of 19.4.
 folder and for saving the logs, and opening the log folder. Of Providers: installing
 an agent or Ollama, a sign-in that succeeds in the browser, a key that is accepted,
 and Cloudflare's connection. Of Routers: a real service. Of Voice: a model that is
-downloaded to the end. Of Remote: a real server, and one that is lost and tried again.
+downloaded to the end, and TinyASR with a real model. Of Remote: a real server, and one that is lost and tried again.
 Of Tools & MCPs: a real service, and a client of the user's own.
 
 ## Settings on macOS
@@ -2333,7 +2337,7 @@ Of Tools & MCPs: a real service, and a client of the user's own.
 | `apps/macos/Fleetify/Settings/Providers/` | Providers: the page (`ProvidersPage.swift`), what new sessions start with and its picker (`ModelPicker.swift`), the agents (`AgentCards.swift`, `SignIn.swift`), the providers with a key and Cloudflare (`ProviderCards.swift`), Ollama (`OllamaCards.swift`), the accounts of all (`AccountRows.swift`), and what the cards are made of (`CardParts.swift`, `Fields.swift`) |
 | `apps/macos/Fleetify/Model/Providers/` | What those cards show, what is typed in them, and what they wait for |
 | `apps/macos/Fleetify/Settings/Routers/`, `Model/RoutersModel.swift` | Routers: the page with smart routing, what routes and what carries the calls (`RoutersPage.swift`), a service with its form (`RouterCardView.swift`), and the choices in a row (`PickRow.swift`) |
-| `apps/macos/Fleetify/Settings/Voice/`, `Model/VoiceModel.swift` | Voice: the page with what writes down speech (`VoicePage.swift`), the keys for it (`VoiceKeyView.swift`), and the Whisper models with their downloads (`WhisperModelsView.swift`) |
+| `apps/macos/Fleetify/Settings/Voice/`, `Model/VoiceModel.swift` | Voice: the page with what writes down speech (`VoicePage.swift`), the keys for it (`VoiceKeyView.swift`), and the models of Whisper and TinyASR with their downloads (`WhisperModelsView.swift`) |
 | `apps/macos/Fleetify/Settings/Remote/`, `Model/RemoteModel.swift` | Remote: the list of servers (`RemotePage.swift`), a server with its menu (`ServerCard.swift`), the form that adds or changes one (`ServerFormView.swift`, `Model/ServerFormModel.swift`), and what they are made of (`ServerParts.swift`) |
 | `apps/macos/Fleetify/Model/ServersModel.swift` | The servers as the whole app knows them, and ssh's questions, which come over any screen (`UI/DialogView.swift` draws them) |
 | `apps/macos/Fleetify/Settings/Tools/`, `Model/ToolsModel.swift` | Tools & MCPs: the list of servers and the buttons over it (`ToolsPage.swift`), a server with its menu (`ToolCard.swift`), the form that adds or changes one (`ToolFormView.swift`), what a bundle asks for before it is installed (`ToolBundleView.swift`), both with `Model/ToolFormModel.swift`, and what they are made of (`ToolParts.swift`) |

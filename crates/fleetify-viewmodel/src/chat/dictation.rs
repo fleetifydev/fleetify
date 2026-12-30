@@ -6,10 +6,11 @@ use serde_json::Value;
 use crate::settings::voice::{Engine, Models, VoicePrefs};
 
 /// Whether what is said can be written down. Only the engine on this computer
-/// can be known not to: it needs a model, and `models` is nothing until they
-/// were looked for.
+/// can be known not to: it needs a model that knows the language, and `models`
+/// is nothing until they were looked for.
 pub fn is_ready(prefs: &VoicePrefs, models: Option<&Models>) -> bool {
-    prefs.engine != Engine::Local || models.is_some_and(|models| !models.downloaded().is_empty())
+    prefs.engine != Engine::Local
+        || models.is_some_and(|models| !models.downloaded(&prefs.language).is_empty())
 }
 
 /// What the composer's button is while it has to do with dictation.
@@ -81,7 +82,7 @@ fn why(answer: &Value, otherwise: &str) -> String {
              Voice."
         }
         "NO_KEY" => "No API key saved. Add a Groq or OpenAI key in Settings → Voice.",
-        "NO_MODEL" => "No local Whisper model downloaded. Download one in Settings → Voice.",
+        "NO_MODEL" => "No local model downloaded. Download one in Settings → Voice.",
         "LOCAL_UNAVAILABLE" => {
             "Local Whisper engine not available in this build. Use Fleetify cloud or your own key."
         }
