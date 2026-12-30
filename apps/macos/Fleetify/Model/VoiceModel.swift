@@ -34,7 +34,8 @@ final class VoiceModel {
         read()
         language.changed = { [weak self] code in
             guard let self else { return }
-            settings = core.pickVoiceLanguage(code: code)
+            // `settings` alone is the constant above.
+            self.settings = core.pickVoiceLanguage(code: code)
             // Some models know one language only.
             read()
         }
