@@ -2,17 +2,23 @@
 //! place (docs/native/adr/0014-settings-of-the-tauri-app.md).
 //!
 //! The Tauri app's page keeps it in the web view's storage, which has another
-//! format on each system. So that app writes it down ([`hand_over`]), and the
-//! native one takes it into `ui-state.json` when it opens that
-//! ([`take_over`]). What is there already stays as it is. Only names are
-//! logged.
+//! format on each system. The native app reads that of the last Tauri release,
+//! 0.4.0, at its first start ([`web_view`]). Builds of the Tauri app since then
+//! write it down themselves ([`hand_over`]). Either way it goes into
+//! `ui-state.json` when the native app opens that ([`take_over`]). What is there
+//! already stays as it is. Only names are logged.
+
+mod level_db;
+mod web_view;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use fleetify_client::protocol::{ModelTokens, PlanWindow, RoutedTurn, SetupServer, TurnReport};
+use fleetify_client::protocol::{
+    ModelTokens, OldServer, PlanWindow, RoutedTurn, SetupServer, TurnReport,
+};
 use fleetify_core::private_fs::{self, Links};
 use fleetify_desktop::config;
 use fleetify_viewmodel::clock;
@@ -29,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ui_state::{self, ThemeMode, UiState};
+use crate::{backend_ready, paths};
 
 /// Beside `ui-state.json`.
 const FILE: &str = "web-view-state.json";
@@ -38,8 +45,8 @@ const LONGEST: usize = 4 * 1024 * 1024;
 
 const USAGE: &str = "fleet:usage:v1";
 
-/// What the page writes down. Left out on purpose: who is signed in, the parts
-/// of API keys that Settings shows, and the product analytics' own values.
+/// What is taken over of the page's. Left out on purpose: who is signed in, the
+/// parts of API keys that Settings shows, and the product analytics' own values.
 pub const NAMES: &[&str] = &[
     "fleet-theme",
     "fleet-theme-mode",
@@ -75,6 +82,7 @@ pub const NAMES: &[&str] = &[
     "fleet:setup-done",
     "fleet:sidebar:other-devices-open",
     "fleet:sidebarSortBy",
+    "fleet:ssh-hosts",
     "fleet:term-font",
     "fleet:tour-done-v2",
     "fleet:transcriptView",
@@ -91,17 +99,8 @@ struct Written {
 }
 
 /// Writes `values` of the page's storage down in `dir`, those of [`NAMES`].
-pub fn hand_over(dir: &Path, mut values: BTreeMap<String, String>) -> io::Result<()> {
-    values.retain(|name, value| {
-        let fits = value.len() <= LONGEST;
-        if !fits {
-            tracing::warn!(name, "a setting is too long to hand over");
-        }
-        fits && NAMES.contains(&name.as_str())
-    });
-    if let Some(usage) = values.remove(USAGE) {
-        values.extend(without_accounts(&usage).map(|usage| (USAGE.to_owned(), usage)));
-    }
+pub fn hand_over(dir: &Path, values: BTreeMap<String, String>) -> io::Result<()> {
+    let values = allowed(values);
     let text = serde_json::to_vec(&Written { values })?;
     // One at a time: they fill the same file.
     static WRITING: Mutex<()> = Mutex::new(());
@@ -125,6 +124,21 @@ pub fn hand_over(dir: &Path, mut values: BTreeMap<String, String>) -> io::Result
     saved
 }
 
+/// Those of `values` that may be taken over.
+fn allowed(mut values: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    values.retain(|name, value| {
+        let fits = value.len() <= LONGEST;
+        if !fits {
+            tracing::warn!(name, "a setting is too long to hand over");
+        }
+        fits && NAMES.contains(&name.as_str())
+    });
+    if let Some(usage) = values.remove(USAGE) {
+        values.extend(without_accounts(&usage).map(|usage| (USAGE.to_owned(), usage)));
+    }
+    values
+}
+
 /// `usage` with only what [`Old::plans`] and [`Old::runs`] read. The rest names
 /// the user's accounts and their organisations.
 fn without_accounts(usage: &str) -> Option<String> {
@@ -134,7 +148,8 @@ fn without_accounts(usage: &str) -> Option<String> {
 }
 
 /// Takes what was handed over in `dir` into its `ui-state.json`, where that
-/// doesn't say something itself. What was handed over is gone afterwards.
+/// doesn't say something itself. What was handed over is gone afterwards. Without
+/// any, the installed app looks at its first start for what 0.4.0 left.
 ///
 /// `Some` if that made a difference: the state as it is now, even where it
 /// couldn't be saved.
@@ -142,10 +157,16 @@ pub(crate) fn take_over(dir: &Path) -> Option<UiState> {
     let file = dir.join(FILE);
     let text = match std::fs::read(&file) {
         Ok(text) => text,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(%error, "couldn't read {FILE}");
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !is_first_start(dir) {
+                return None;
             }
+            let port = backend_ready::port().unwrap_or(backend_ready::DEFAULT_PORT);
+            let values = allowed(web_view::values(port));
+            return take(dir, &Old(&values)).0;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "couldn't read {FILE}");
             return None;
         }
     };
@@ -158,9 +179,29 @@ pub(crate) fn take_over(dir: &Path) -> Option<UiState> {
             BTreeMap::new()
         }
     };
-    let old = Old(&values);
-    let is_set_up = keep_set_up(dir, &old);
-    let state = merged(dir, &old);
+    let (state, is_done) = take(dir, &Old(&values));
+    if is_done {
+        if let Err(error) = std::fs::remove_file(&file) {
+            tracing::warn!(%error, "couldn't remove {FILE}");
+        }
+    }
+    state
+}
+
+/// Whether the installed app starts for the first time, on its own folders. Any
+/// other has nothing to do with the Tauri app that is installed.
+fn is_first_start(dir: &Path) -> bool {
+    !cfg!(debug_assertions)
+        && std::env::var_os("FLEETIFY_HOME").is_none_or(|home| home.is_empty())
+        && paths::data_dir().is_some_and(|own| own == dir)
+        && matches!(dir.join(ui_state::FILE).try_exists(), Ok(false))
+}
+
+/// Takes `old` into what is in `dir`. The state if that changed it, and whether
+/// all of it is saved.
+fn take(dir: &Path, old: &Old) -> (Option<UiState>, bool) {
+    let is_set_up = keep_set_up(dir, old);
+    let state = merged(dir, old);
     let is_saved = state.as_ref().is_none_or(|state| {
         let saved = ui_state::write(&dir.join(ui_state::FILE), state);
         if let Err(error) = &saved {
@@ -168,12 +209,7 @@ pub(crate) fn take_over(dir: &Path) -> Option<UiState> {
         }
         saved.is_ok()
     });
-    if is_set_up && is_saved {
-        if let Err(error) = std::fs::remove_file(&file) {
-            tracing::warn!(%error, "couldn't remove {FILE}");
-        }
-    }
-    state
+    (state, is_set_up && is_saved)
 }
 
 /// Keeps the first set-up and the tour from coming again. Says whether that is
@@ -304,6 +340,7 @@ impl Old<'_> {
                 .texts("fleet:sessions-established")
                 .take(ui_state::MOST_BEGUN)
                 .collect(),
+            old_servers: self.servers(),
         }
     }
 
@@ -314,6 +351,15 @@ impl Old<'_> {
             FleetMode::Auto if !self.is("fleet:autoMode", "true") => FleetMode::Copilot,
             mode => mode,
         }
+    }
+
+    /// The servers that 0.4.0 kept itself. It asked for no passwords. One that
+    /// can't be read, such as with a port that there isn't, stays behind.
+    fn servers(&self) -> Vec<OldServer> {
+        let servers = self.list("fleet:ssh-hosts").into_iter();
+        servers
+            .filter_map(|server| serde_json::from_value(server).ok())
+            .collect()
     }
 
     fn voice(&self) -> VoicePrefs {

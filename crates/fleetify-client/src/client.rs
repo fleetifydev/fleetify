@@ -17,13 +17,14 @@ use crate::protocol::{
     FleetAnswer, FleetBatch, FleetPlan, FleetSnapshot, FolderEntry, FoundFile, FoundOllama,
     FoundProviders, GitDiff, GitState, KeptAgentMode, KeptConversation, KeyCheck, KeyChecks,
     LibraryDraft, LibraryItem, ListedModels, McpBundle, McpProbe, McpServer, Message, Metrics,
-    NewAccount, NewPlace, NewSession, NextRound, OllamaModel, OllamaModels, Persona, PluginBackup,
-    PluginChange, PluginCommand, PluginConflict, PluginDetail, PluginDone, PluginInstall,
-    PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource, Probe, ProjectNote,
-    RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt, ScannedAgent, Server,
-    ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup, ServerStands, ServerState,
-    ServerTest, Session, SessionChange, SessionDetail, SideAnswered, SideEvent, SpawnDraft,
-    Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach, TokenCheck, UserMemory,
+    NewAccount, NewPlace, NewSession, NextRound, OldServer, OldServersTaken, OllamaModel,
+    OllamaModels, Persona, PluginBackup, PluginChange, PluginCommand, PluginConflict, PluginDetail,
+    PluginDone, PluginInstall, PluginOrder, PluginSecret, PluginSecrets, PluginShown, PluginSource,
+    Probe, ProjectNote, RemoteBranches, RoutingModels, RoutingSummary, Rules, SavedPrompt,
+    ScannedAgent, Server, ServerFolder, ServerInUse, ServerPlace, ServerRemoved, ServerSetup,
+    ServerStands, ServerState, ServerTest, Session, SessionChange, SessionDetail, SideAnswered,
+    SideEvent, SpawnDraft, Stopped, Switched, TaskOutput, TestAnswer, TextHit, ToAttach,
+    TokenCheck, UserMemory,
 };
 use crate::transport::{Body, ByteStream, Method, Request, Transport, TransportError};
 
@@ -1142,6 +1143,16 @@ impl Client {
         let body = serde_json::to_value(setup)?;
         self.call(Method::Post, SERVERS.to_owned(), vec![], Some(body))
             .await
+    }
+
+    /// Saves the servers that Fleetify 0.4.0 kept, but those the user has already.
+    pub async fn take_old_servers(
+        &self,
+        old: &[OldServer],
+    ) -> Result<OldServersTaken, ClientError> {
+        let path = "/api/remote/import".to_owned();
+        let body = json!({ "hosts": old });
+        self.call(Method::Post, path, vec![], Some(body)).await
     }
 
     /// Changes the fields of a server that are in `change`, whose names are

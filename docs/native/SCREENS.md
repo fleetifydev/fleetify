@@ -56,7 +56,7 @@ on its own.
 | `apps/gpui/src/state.rs` | What the views share, and the commands on the core's runtime |
 | `crates/fleetify-viewmodel/src/navigation.rs` | Pages, and the way back and forward |
 | `crates/fleetify-host/src/ui_state.rs` | What the user picked, kept in `ui-state.json` next to the settings |
-| `crates/fleetify-host/src/old_settings.rs` | The same from today's app, taken over once ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)) |
+| `crates/fleetify-host/src/old_settings.rs` | The same from the Tauri app, taken over once: read from 0.4.0's web view, or handed over by a later build ([ADR-0014](adr/0014-settings-of-the-tauri-app.md)) |
 | `crates/fleetify-host/src/session_removal.rs` | Deleting a session with what belongs to it |
 | `crates/fleetify-viewmodel/src/chat/export.rs`, `crates/fleetify-host/src/chat_export.rs` | A session's conversation as Markdown or JSON, and saving it |
 | `crates/fleetify-viewmodel/src/sessions/used.rs`, `waiting.rs`, `apps/gpui/src/waiting.rs` | What a session has used, on its row and card, and the notice that an agent waits |

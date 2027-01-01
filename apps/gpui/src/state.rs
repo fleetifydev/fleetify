@@ -286,6 +286,7 @@ impl AppState {
         let voice = cx.new(|cx| VoiceModels::new(runtime.clone(), cx));
         let remote = cx
             .new(|cx| RemoteServers::new(runtime.clone(), client.clone(), account.id.clone(), cx));
+        remote.read(cx).kept().take_old(&remembered);
         let spawns = SpawnCards::new(
             client.clone(),
             remote.read(cx).kept(),

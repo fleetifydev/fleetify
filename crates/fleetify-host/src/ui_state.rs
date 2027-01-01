@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use fleetify_client::protocol::OldServer;
+use fleetify_core::private_fs::{self, Links};
 use fleetify_viewmodel::account::Account;
 use fleetify_viewmodel::chat::turns::{Reads, Style, View};
 use fleetify_viewmodel::fleet::map::CameraMode;
@@ -112,6 +114,9 @@ pub struct UiState {
     /// The sessions whose chat began, the latest first. One that was cleared
     /// since isn't new again.
     pub begun: Vec<String>,
+    /// The servers that Fleetify 0.4.0 kept, until the backend has them
+    /// (`RemoteServers::take_old`).
+    pub old_servers: Vec<OldServer>,
 }
 
 /// How many of them are kept.
@@ -370,7 +375,10 @@ pub(crate) fn write(file: &Path, state: &UiState) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let next = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    let written = std::fs::File::create(&next).and_then(|mut out| {
+    // It may name the user's servers.
+    let prepared = private_fs::prepare_private_file(&next, Links::Skip);
+    let created = prepared.and_then(|()| std::fs::File::create(&next));
+    let written = created.and_then(|mut out| {
         out.write_all(&serde_json::to_vec_pretty(state)?)?;
         out.sync_all()
     });

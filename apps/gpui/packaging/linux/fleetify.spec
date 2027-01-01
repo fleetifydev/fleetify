@@ -11,7 +11,14 @@ Vendor: Fleetify
 # loaded as it runs.
 Requires: libwayland-client.so.0()(64bit)
 Requires: libEGL.so.1()(64bit)
+# What the package's own libxkbcommon reads the keyboards from.
+Requires: xkeyboard-config
 Recommends: libvulkan.so.1()(64bit)
+
+# The libraries in lib/ are for this program alone: no other package gets them,
+# and it needs none of the system's.
+%global __provides_exclude_from ^/usr/lib/fleetify/lib/
+%global __requires_exclude ^lib(xkbcommon|xkbcommon-x11|xcb-xkb)[.]so
 
 # The program is built and stripped already.
 %global __os_install_post %{nil}
