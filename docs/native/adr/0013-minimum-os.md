@@ -6,6 +6,8 @@
   ([a second engine](#amendment-2026-12-30-a-second-speech-engine))
 - **Related:** [0001](0001-ui-per-platform.md), [0006](0006-gpui-source.md), [0008](0008-webview-strategy.md), [0010](0010-packaging-signing-updates.md)
 
+> **2027-01-01:** the Tauri app is retired. Its last release, 0.4.0, is the last one for macOS 11 to 13.
+
 ## Context
 
 The Tauri app supports macOS 11.0 and later (`bundle.macOS.minimumSystemVersion`),

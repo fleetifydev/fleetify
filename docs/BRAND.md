@@ -8,12 +8,12 @@ from.
 
 | Theme | Hex | Token |
 |---|---|---|
-| Light | `#3d6ad6` | `--m-brand` in `:root` ([`ui/src/globals.css`](../ui/src/globals.css)) |
-| Dark | `#6f8fe8` | `--m-brand` in `.dark` |
+| Light | `#3d6ad6` | `brand` in `light` of [`color.json`](../crates/fleetify-tokens/tokens/color.json) |
+| Dark | `#6f8fe8` | `brand` in `dark` there |
 
-Today it colours the moving backdrop behind the screens before the main shell
-(`OnboardingBackdrop`), where it shows as large, soft pools of light at low
-opacity.
+Today it colours the moving backdrop behind the screens before the main window
+(`apps/gpui/src/launch/backdrop.rs`, `apps/macos/Fleetify/Launching/LaunchView.swift`),
+where it shows as large, soft pools of light at low opacity.
 
 ## Why this colour
 
@@ -56,8 +56,8 @@ treat it as direction, not proof.
   4.5:1 for body text).
 - **One brand colour.** The rest of the interface stays neutral. Don't add a
   second decorative colour next to it.
-- **Read it from the token.** Use `var(--m-brand)`; don't copy the hex values into
-  components, so a theme can change it in one place.
+- **Read it from the token** (`crates/fleetify-tokens`); don't copy the hex values into
+  the apps, so a theme can change it in one place.
 
 Candidates considered: teal, indigo, sky blue, violet, sage, amber and rose.
 Teal was the close second (as calm, more distinctive, but near the running

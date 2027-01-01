@@ -45,7 +45,7 @@ Process in the core (`fleetify-content`); the UIs only draw.
   tool cards, diffs) uses the core's spans in both UIs, so highlighting looks
   the same on every platform.
 - **Languages:** the set the renderer highlights today (`ui/src/lib/shiki.ts`)
-  is the minimum; the [inventory](../INVENTORY.md) lists it.
+  is the minimum; `scripts/native/code-grammars.mjs` lists it.
 
 ## Consequences
 

@@ -157,47 +157,18 @@ change still applies until Fleetify restarts.
 
 ### What PostHog receives
 
-Fleetify doesn't load posthog-js, the PostHog library in the renderer,
-until you opt in. While product analytics is off, the renderer sends
-PostHog nothing at all. At each launch while it is off, the renderer
-also deletes `ph_<project key>_posthog`, the local-storage entry where
-older versions kept posthog-js's state, including the name and email
-they identified you with. posthog-js's consent flag,
-`__ph_opt_in_out_<project key>`, stays: it records only whether you
-opted in or out. Once product analytics is on, posthog-js never fetches
-remote config or feature flags from PostHog and loads no scripts from
-it. Turning it off again stops every further request, including events
-posthog-js had queued or was retrying.
+While product analytics is off, Fleetify sends PostHog nothing at all. Turning
+it off again stops every further send.
 
 Every event carries a stable per-machine `distinct_id`: the same UUID
-v4 persisted in `~/.fleetify/device.json`. When you sign in, and at each
-launch while you're signed in, Fleetify calls `posthog.identify(user_id)`
-with the id only, so PostHog links this device's events, earlier ones
-included, to your Fleetify account (via `$anon_distinct_id`). While
-product analytics is off that sends nothing; if you turn it on later, it
-happens then. From then on the app's own events use your `user_id` as
-their `distinct_id`; backend events keep the device id, which PostHog
-has linked to you. Product analytics is linked to your account, not
-anonymous.
-
-When you sign out, Fleetify makes posthog-js forget your account: the
-app's events carry a new random `distinct_id` until you sign in again or
-Fleetify restarts. That random id is then the previous anonymous id: if
-you sign in again before a restart, to this account or another, PostHog
-links it, and the events sent with it, to the account that signed in.
-Backend events still carry the device id, and so do the app's events
-after a restart until you sign in; PostHog may keep that id linked to an
-account that signed in on this device before.
+v4 persisted in `~/.fleetify/device.json`. Fleetify sends PostHog no user id,
+name, email or other person property. Versions up to 0.4.0 also linked the
+device id to your account there when you signed in with product analytics on,
+and PostHog may keep that link.
 
 The product analytics and dashboard sync choices and the device id belong
 to your OS user profile, not to your Fleetify account: every account that
 signs in to Fleetify as the same OS user shares them.
-
-On its own, posthog-js would also attach person properties to some
-events: `$set_once` with the first address and referrer it saw, such as
-`$initial_current_url` and `$initial_referrer`. Fleetify removes `$set`
-and `$set_once` from every event before posthog-js queues it, so the app
-sends no name, email or other person property.
 
 ### Backend events (Rust)
 
@@ -248,61 +219,17 @@ Backend events never carry:
 mapper — dashboard sync sends it (when it is on); PostHog does not (would
 chew through the free-tier quota for no analytical gain).
 
-### Frontend events (TypeScript)
+### Events of the interface
 
-These fire from `ui/src/lib/posthog.ts` callers in the renderer.
-
-| Event | Trigger | Properties |
-|---|---|---|
-| `$pageview` | Screen transition (splash → welcome → setup → onboarding-chat → main), and in the main screen each move to another place | `$current_url` (`/<screen>`, or in the main screen `/main/fleet`, `/main/session`, `/main/new-session`, `/main/workflows`, `/main/marketplace` or `/main/studio`), `title` (the screen or place) |
-| `onboarding_started` | OnboardingChat first mount | — |
-| `onboarding_completed` | Onboarding's last question answered | `telemetry_opt_in` |
-| `message_sent` | A prompt you write and send, in a session or to Fleet in any Fleet mode (a goal Fleet plans included). Not a prompt Fleet sends on its own (its follow-up turns, a session's auto-continue), a routine's run (on schedule or "Run now"), nor the resend after a sign-in | `session_id_short` (first 8 chars), `text_length`, `has_attachments`, `attachment_count`, `surface` (`fleet`, `session` or `composer`), `provider`, `model`, `fleet_mode` (the Fleet co-pilot mode: `manual`, `refine-only`, `copilot` or `auto`), and for a broadcast from Fleet `broadcast_to` (how many agents it reached) |
-| `session_opened` | A session is opened (sidebar, Fleet card, command palette, split pane) | `surface`, `provider`, `model`, `origin` (`fleetify`, or the CLI run the session mirrors, such as `claude-bg`), `open_elsewhere` (`terminal`, `background` or none) |
-| `model_selected` | A model, or Auto, picked in the composer's model menu | `surface`, `provider`, `model`, `previous_provider`, `previous_model`, `changed_provider` |
-| `turn_stopped` | The stop button | `surface`, `provider`, `model` |
-| `permission_answered` | An approval card is answered, in the chat, the queue or a Fleet card | `surface`, `provider`, `tool` (a built-in tool's name from a fixed list, such as `Bash` or `Edit`; `mcp` for any MCP tool; `other` for any other name), `decision` (`allow`, `allow_always` or `deny`), `wait_ms` (how long the agent waited for the answer). Never the command or path it asked about |
-| `fleet_mode_changed` | The Fleet co-pilot mode chip | `mode`, `previous_mode`, `scope` (`fleet` or `session`) |
-| `fleet_agent_mode_changed` | Fleet's "Agents Fleet starts" pick | `mode` (`ask` or `full`), `previous_mode` |
-| `message_error` | Send failed (network / auth) | `session_id_short`, `error_type` (the error's class, never its message) |
-| `session_default_set` | Settings → Providers → Sessions Default picker | `provider_id` |
-| `frontend_error` | `window.onerror`, `unhandledrejection`, or a render error that brings up the recovery screen | `source` (`uncaught`, `unhandled-rejection` or `render`), `error_type` (the error's class, such as `TypeError`, or its JS type; never its message or stack) |
-| `$identify` | At sign-in, at each launch while signed in, or at opt-in | `distinct_id` = your `user_id`, `$anon_distinct_id` = the previous anonymous id: the device id, or after a sign-out in the same session, the random id the sign-out gave the app's events |
-
-A session shown read-only from another session backend sends none of the
-session events above: no `$pageview` or `session_opened` when you open it,
-and no `message_sent`, `message_error`, `model_selected`,
-`permission_answered` or `turn_stopped`. Opened from another place, such as
-Workflows, the move to the Fleet screen still sends its `$pageview`
-(`/main/fleet`). A `frontend_error` raised while one is shown is still sent,
-with only its `source` and `error_type`.
-
-posthog-js adds its standard properties to every event, such as `$os`,
-`$os_version`, `$browser`, `$browser_version`, `$device_type`,
-`$raw_user_agent` (the WebView's user agent), `$screen_height`,
-`$screen_width`, `$viewport_height`, `$viewport_width`, `$timezone`,
-`$timezone_offset`, `$browser_language`, `$current_url`, `$host` and
-`$pathname` (the app window's local address, such as
-`http://127.0.0.1:8765/`; `$pageview` sets its own `$current_url`),
-`$referrer` and `$referring_domain` (`$direct` in the app), the same
-address for the session's first screen (`$session_entry_url`,
-`$session_entry_host`, …), `$device_id` (the device id above),
-`$user_id` once you're identified, `$session_id`, `$window_id`, `$lib`
-and `$lib_version` (posthog-js and its version), `$insert_id`, `$time`
-and `token` (the project key). Fleetify adds `platform` (`win32`,
-`darwin` or `linux`). PostHog's servers may copy some of these, such as
-`$browser`, `$os` and `$current_url`, onto your person profile.
-
-**Autocapture is off.** The renderer sends only the events in the table
-above: no clicks, element text or attributes, no exception or dead-click
-capture, and no Session Replay (no keystroke / DOM recording).
+None. The web UI of Fleetify up to 0.4.0 sent events of its own, such as
+which screen opened and that a message was sent. The apps don't
+([ADR-0012](native/adr/0012-telemetry.md) says where such events would belong): no
+clicks, no screens, no recording of the window.
 
 ### Hashed vs raw IDs
 
 Backend events hash `session_id` and `project_path` with SHA-256,
-truncated to 16 hex chars, before they leave the machine. The renderer's
-`message_sent` and `message_error` events send `session_id_short`, the
-first 8 characters of the raw session id (a random UUID).
+truncated to 16 hex chars, before they leave the machine.
 
 ---
 
@@ -312,21 +239,16 @@ first 8 characters of the raw session id (a random UUID).
   "Enter Fleet", is opt-IN. Clicking "Not now" keeps it off, and nothing
   is sent to PostHog.
 - **Later:** **Settings → General → Privacy → Product analytics**.
-  Flipping it off:
-  1. Opts posthog-js out in the renderer and drops every request it
-     would still make, including events it had queued or was retrying.
-  2. Invokes the `telemetry_set_posthog_enabled(false)` Tauri command,
-     which (a) persists the flag in `fleet.config.json`, and (b) closes
-     the backend's runtime gate so no new `session_started` /
-     `tokens_used` / etc. events get queued. If the flag can't be saved,
-     the switch shows why, and the change lasts until Fleetify restarts.
+  Flipping it off (a) persists the flag in `fleet.config.json`, and (b) closes
+  the runtime gate so no new `session_started` / `tokens_used` / etc. events get
+  queued. If the flag can't be saved, the switch shows why, and the change lasts
+  until Fleetify restarts.
 - **The project key:** CI release builds, the ones Fleetify publishes,
   carry its PostHog project key, a public, write-only `phc_` key
   compiled in when they are built; product analytics still stays off
   until you turn it on. A build you compile yourself has a key only if
-  you set one while building. Without one, the entire backend module is
-  a no-op unless `POSTHOG_API_KEY` is set in its environment, and the
-  frontend wrapper stubs out when the build had no `VITE_POSTHOG_KEY`.
+  you set one while building. Without one, the entire module is a no-op
+  unless `POSTHOG_API_KEY` is set in its environment.
 
 Once disabled, queued events in `~/.fleetify/posthog-outbox.sqlite` stop
 draining (the worker re-checks the gate each tick). You can also wipe
@@ -343,7 +265,7 @@ While the app is running with the gate open:
 sqlite3 ~/.fleetify/posthog-outbox.sqlite \
   'SELECT count(*), MAX(attempt_count) FROM posthog_events'
 
-# What the worker last sent (filter the renderer logs):
+# What the worker last sent:
 grep -F fleetify.posthog ~/.local/state/fleetify/logs/fleetify.log.*
 ```
 
@@ -358,7 +280,7 @@ Separately from both channels, a release build of Fleetify asks whether
 there is a newer version: about 10 seconds after it starts and then every
 6 hours, while **Settings → General → Updates → Automatic updates** is
 on, and whenever you click **Check now** there. Debug builds, such as
-`npm run dev:tauri`, never ask.
+`npm run dev`, never ask.
 
 Each check is one request to `fleetify.dev`, whose address carries:
 
@@ -388,7 +310,7 @@ sign-ins** (and on the Devices page of your dashboard) and sign it out
 from another device. It does this whether or not dashboard sync is on:
 it is part of keeping the account secure, not telemetry. The app sends it
 right after you sign in, when it starts, after each token refresh and
-every 15 minutes. The shell code is in
+every 15 minutes. The code is in
 `crates/fleetify-desktop/src/account_devices.rs`.
 
 Each report is one request to `fleetify.dev`, made with your sign-in, and

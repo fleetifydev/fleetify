@@ -41,7 +41,7 @@ Please keep the details private until the advisory is published or the disclosur
 
 In scope:
 
-- the Fleetify desktop app: the Tauri shell, the embedded backend and the user interface;
+- the Fleetify desktop app: the macOS app, the Windows and Linux app, and the Rust core with its embedded backend;
 - the MCP sidecars: `fleet-memory-mcp`, `fleet-dispatch-mcp`, `fleet-reveng-mcp` and `fleet-browser-mcp`;
 - the updater and the install scripts.
 

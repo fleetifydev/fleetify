@@ -2,29 +2,31 @@
 
 A map of how Fleetify fits together, and an index into the deeper docs.
 
-Fleetify is a **single Tauri v2 process**: an embedded `axum` backend on
-`127.0.0.1:8765` serves the React UI, the REST API, and the WebSocket chat from
-the same origin. It's a multi-agent "cockpit" — run many AI coding agents
-(Claude Code, Codex, OpenCode, Hermes, …) side by side, each in its own session,
-plus cloud HTTP model providers (OpenAI, OpenRouter, …).
+Fleetify is a **single process** with a native window: GPUI on Windows and Linux
+(`apps/gpui`), SwiftUI on macOS (`apps/macos`). Both stand on the same Rust crates: an
+embedded `axum` backend on `127.0.0.1:8765` serves the REST API and the WebSocket chat,
+and view models turn them into what the window shows. It's a multi-agent "cockpit" — run
+many AI coding agents (Claude Code, Codex, OpenCode, Hermes, …) side by side, each in its
+own session, plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 
 ---
 
 ## Process & crates
 
 ```
-┌───────────────────────────── Tauri v2 process ─────────────────────────────┐
-│  src-tauri (fleetify-app)                                                   │
-│   ├─ shell::auth          OIDC sign-in; holds the access token              │
-│   │                       (the renderer asks for it over IPC)               │
-│   └─ setup() ─ calls ──▶  fleetify_backend::serve(127.0.0.1:8765, opts)     │
-│                              │  (library, no main.rs — runs as a tokio task)│
-│                              ├─ React UI (release: embedded files + CSP)     │
-│                              ├─ REST API (/api/...)                          │
-│                              └─ WebSocket chat (/ws/...)                     │
-│                                                                             │
-│  Spawns, on demand: CLI agents (claude/hermes/…) + the fleet-*-mcp sidecars │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────── one process ───────────────────────────────┐
+│  the window: apps/gpui, or apps/macos through fleetify-ffi                │
+│        ▲ snapshots and changes     │ commands                             │
+│        │                           ▼                                      │
+│  fleetify-viewmodel ── fleetify-client ──HTTP + WebSocket──┐              │
+│                                                            ▼              │
+│  fleetify-host (Host) ─ starts ─▶ fleetify_backend::serve(127.0.0.1:8765) │
+│   └─ fleetify-desktop:             ├─ REST API (/api/...)                 │
+│      sign-in, keychain,            └─ WebSocket chat (/ws/...)            │
+│      settings, git, terminals                                             │
+│                                                                           │
+│  Spawns, on demand: CLI agents (claude/hermes/…), the fleet-*-mcp sidecars│
+└───────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Crate | Kind | Purpose |
@@ -33,36 +35,36 @@ plus cloud HTTP model providers (OpenAI, OpenRouter, …).
 | `crates/fleetify-backend` | library | the embedded `axum` server — routers, bridges, services |
 | `crates/fleetify-session-runtime` | library | the session runtime: one actor per session, the event log, commands; no I/O beyond its SQLite log |
 | `crates/fleetify-agents` | library | the Claude Code and Codex drivers' protocol code, `BridgeEvent`, and the launch/transport and prompt seams their hosts implement; no HTTP server, no app state |
-| `crates/fleetify-desktop` | library | the desktop services that need no UI framework: settings, keychain, sign-in, account devices, feedback, git and GitHub, terminals, voice, the log, providers and routers; `src-tauri` uses them under `shell::`, and the native apps will too ([native/](native/README.md)) |
-| `crates/fleetify-host` | library | starts the core in one process: the backend with its keys and routers, and what runs for the signed-in account; `src-tauri` calls its parts from `setup()`, and a native app boots its `Host`, with no Tauri |
-| `crates/fleetify-client` | library | a typed client of the backend's REST and WebSocket protocol for the native apps, over a `Transport`; the React UI has its own in `ui/src/services` |
-| `crates/fleetify-content` | library | markdown and the chat's text rules, as a tree the native apps draw |
-| `crates/fleetify-viewmodel` | library | what the native apps show and how it changes: the session list, the chats, the Fleet map; no UI framework, no I/O of its own |
-| `crates/fleetify-tokens` | library + generator | the design's colours, type, sizes and motion for the native apps, from `tokens/*.json`; its binary writes them as Rust and as Swift ([native/adr/0009](native/adr/0009-design-and-motion-tokens.md)) |
+| `crates/fleetify-desktop` | library | the desktop services that need no UI framework: settings, keychain, sign-in, account devices, feedback, git and GitHub, terminals, voice, the log, providers and routers, updates |
+| `crates/fleetify-host` | library | starts the core in one process: the backend with its keys and routers, and what runs for the signed-in account. An app boots its `Host` |
+| `crates/fleetify-client` | library | a typed client of the backend's REST and WebSocket protocol, over a `Transport` |
+| `crates/fleetify-content` | library | markdown and the chat's text rules, as a tree the apps draw; code in its colours, math, terminals |
+| `crates/fleetify-viewmodel` | library | what the apps show and how it changes: the session list, the chats, the Fleet map, the settings; no UI framework, no I/O of its own |
+| `crates/fleetify-tokens` | library + generator | the design's colours, type, sizes and motion, from `tokens/*.json`; its binary writes them as Rust and as Swift ([native/adr/0009](native/adr/0009-design-and-motion-tokens.md)) |
 | `crates/fleetify-ffi` | library | the core as Swift sees it, through UniFFI: start and end it, follow a view model ([native/adr/0005](native/adr/0005-swift-bridge.md)) |
 | `crates/fleetify-bindgen` | bin | writes the Swift side of `fleetify-ffi`, while the macOS app is built |
-| `apps/macos` (`core/` is the crate `fleetify-macos`) | app | the native macOS app in the making, in SwiftUI: a window that lists the live sessions; `core/` is the library it links ([native/README.md](native/README.md#m5-progress)) |
-| `apps/gpui` (`fleetify-gpui`) | app + library | the native Windows and Linux app in the making, on GPUI: boots `fleetify-host` and shows the window layout and the sidebar; the pages follow ([native/SCREENS.md](native/SCREENS.md)) |
+| `apps/macos` (`core/` is the crate `fleetify-macos`) | app | the macOS app, in SwiftUI; `core/` is the library it links ([native/README.md](native/README.md#the-macos-app)) |
+| `apps/gpui` (`fleetify-gpui`) | app + library | the Windows and Linux app, on GPUI ([native/README.md](native/README.md#the-gpui-app)) |
 | `crates/memory-mcp` | bin `fleet-memory-mcp` | stdio MCP: `remember` + `recall` |
 | `crates/dispatch-mcp` | bin `fleet-dispatch-mcp` | stdio MCP: `dispatch_to_agent` + `spawn_agent` + `list_agents` + `send_message` |
 | `crates/reveng-mcp` | bin `fleet-reveng-mcp` | stdio MCP: `fetch_url` + `discover_assets` + … |
 | `crates/browser-mcp` | bin `fleet-browser-mcp` | stdio MCP: `navigate` + `read_page` + `click` + … on the backend's shared headless browser (Chromium starts on first use) |
 | `crates/mcp-stdio` | library | what the four MCP sidecars share: the stdio JSON-RPC loop, and the backend's address and internal secret from their environment |
 | `crates/fleet-wipe` | bin `fleet-wipe` | development helper: removes Fleetify's entries from the OS credential store (`npm run wipe` calls it on Linux); not bundled |
-| `src-tauri` | bin `fleetify-app` | Tauri shell; embeds the backend (incl. the in-process permission MCP, served over HTTP — no sidecar) |
 
-The installers ship the four `fleet-*-mcp` sidecars next to `fleetify-app`
-(`bundle.externalBin` in `src-tauri/tauri.conf.json`).
+Every package ships the four `fleet-*-mcp` sidecars next to the app's program
+(`SIDECARS` in `scripts/build-sidecars.mjs`). The permission MCP isn't one of them: the
+backend serves it over HTTP, in the process.
 
-`ui/src/` is the React + Vite renderer. State lives in Zustand stores
-(`ui/src/stores/*`); the WebSocket client is `ui/src/services/ws-manager.ts`.
+[native/README.md](native/README.md) says how the two apps are made, and
+[native/adr/](native/adr/) why they are made so.
 
 ---
 
 ## A chat turn, end to end
 
 ```
-React renderer  ──WS {send}──▶  connection (routers/chat_conn.rs)
+the app's client ──WS {send}──▶ connection (routers/chat_conn.rs)
    ▲                                │ command
    │                                ▼
    │                       session runtime: the session's actor runs the turn
@@ -77,7 +79,7 @@ React renderer  ──WS {send}──▶  connection (routers/chat_conn.rs)
    └──WS {message_delta, tool_*, cost, …}◀── event log ◀── BridgeEvent stream
 ```
 
-1. The renderer sends `{ type: "send", session_id, message, command_id, expires_at }`
+1. The app's client sends `{ type: "send", session_id, message, command_id, expires_at }`
    over the multiplexed WebSocket.
 2. The **connection** hands it to the **session runtime** as a command. The
    session's actor runs the turn; connections only subscribe and send commands. A
@@ -88,12 +90,12 @@ React renderer  ──WS {send}──▶  connection (routers/chat_conn.rs)
 4. The **bridge** drives the provider over its transport and yields a stream of
    `BridgeEvent`s.
 5. The actor appends each event to the session's **event log** and sends it, with
-   its position (`seq`), to every connection that follows the session; the
-   renderer accumulates them into the chat message.
+   its position (`seq`), to every connection that follows the session; the view
+   models accumulate them into the chat message, and the window draws it.
 
 A turn belongs to the session's actor, not to the socket, so a closed socket ends
 nothing. A window that reconnects names the last position it has and gets what
-came after it; a window that reloads gets the turn in flight replayed from its
+came after it; a window that opens anew gets the turn in flight replayed from its
 start. Stop ends the turn, and a turn cut short by a restart says so in the
 session. [AGENT_BRIDGES.md](AGENT_BRIDGES.md#3-the-websocket-protocol) has the
 protocol.

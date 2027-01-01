@@ -6,8 +6,8 @@ matrix — plus exactly which provider offers which.
 
 Everything here is driven by the single lookup in
 [`crates/fleetify-backend/src/providers/capabilities.rs`](../crates/fleetify-backend/src/providers/capabilities.rs)
-(`permission_capability`, `tool_matrix`, `config_timing`), served to the renderer over the
-`providers_list_catalog` IPC as `ProviderTile.capabilities`, and consumed by each bridge at
+(`permission_capability`, `tool_matrix`, `config_timing`), handed to the apps with the
+provider catalog as `ProviderTile.capabilities`, and consumed by each bridge at
 spawn/turn time. See [`EFFORTS.md`](EFFORTS.md) for the sibling effort system and
 [`PROVIDERS.md`](PROVIDERS.md) for the provider list.
 

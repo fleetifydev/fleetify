@@ -27,7 +27,8 @@ comes back empty, `fetch_remote_catalog`
    `~/.fleetify/models-cache/{id}.json` for offline and cold starts.
 
 If all three come up empty, the picker falls back to the lists built into the
-app: the catalog's `default_models` and the renderer's `CLI_MODELS`.
+app: the catalog's `default_models` and the picker's `KNOWN`
+(`crates/fleetify-viewmodel/src/agents/models.rs`).
 
 A fetched lineup is cached in memory for 10 minutes, and a miss for 60 seconds,
 so opening a picker doesn't refetch every time. Each request times out after
@@ -65,16 +66,14 @@ curl -fsSL "https://cdn.jsdelivr.net/gh/fleetifydev/models@$SHA/dist/models.json
 
 The snapshot supplies effort, not model lists: a first launch that reaches no
 catalog takes its models from defaults built into the app. The snapshot does
-record each provider's default, and `ui/src/lib/__tests__/offline-defaults.test.ts`
-holds the built-in defaults to it. For Claude Code it checks the fallback
-default in `ui/src/lib/picker-groups.ts`, the default row in
-`ui/src/components/chat/chat-input.tsx`, the New Agent dialog's `most_capable`
-tier, the welcome card's labels and the `/compact` summariser in
-`services/compactor.rs`. For the Anthropic API it checks the first model of its
-list in `providers/catalog.rs`. A refresh that moves one of those defaults
-fails `npm test` until they follow. Move the default, and keep the previous
-model's labels for the sessions that still use it. The test doesn't check the
-New Agent dialog's model options or its templates, so move those by hand.
+record each provider's default, and `scripts/ci/offline-defaults.test.mjs`
+holds the built-in defaults to it. For Claude Code it checks the default in
+`crates/fleetify-viewmodel/src/agents/models.rs`, the labels in
+`crates/fleetify-viewmodel/src/chat/introduction.rs` and the `/compact`
+summariser in `services/compactor.rs`. For the Anthropic API it checks the first
+model of its list in `providers/catalog/models.rs`. A refresh that moves one of
+those defaults fails CI until they follow. Move the default, and keep the
+previous model's labels for the sessions that still use it.
 
 ## 4. Adding or changing a model
 

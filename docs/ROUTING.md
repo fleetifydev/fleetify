@@ -94,7 +94,7 @@ provider.
 
 ### Configuration and live reload (`setup.rs`)
 
-The Tauri shell composes a `RoutingSetup { enabled, active_decision_router,
+The app's host (`crates/fleetify-host/src/routing_setup.rs`) composes a `RoutingSetup { enabled, active_decision_router,
 active_proxy_gateway, resolved: {id → {api_key, base_url}} }` from
 `fleet.config.json` + the OS keychain and hands it to the backend at boot
 (`serve`, in its `ServeOptions`) or POSTs it to `/api/internal/routing/reload`
@@ -143,10 +143,10 @@ and additionally computes the proxy `base_url_override`. Both run against your
 
 ## 3. Configuration
 
-Driven from the renderer via `ui/src/lib/routers-api.ts` → IPC:
-`routers.connect(id, secret, metadata)` / `disconnect(id)` /
-`setActive("decision" | "proxy", id)` / `setMasterToggle(enabled)` /
-`testRouter` / `getKeyPreview`. Keys are stored in the OS keychain; the active
+Settings → Routers connects and disconnects a service, puts one to use for a role
+(what picks the model, or what carries the calls) and turns the master toggle, all
+through `RouterServices` (`crates/fleetify-host/src/router_services.rs`) and
+`crates/fleetify-desktop/src/routers.rs`. Keys are stored in the OS keychain; the active
 selections and the master toggle live in `fleet.config.json` and flow to the
 backend as a `RoutingSetup` (boot or live reload).
 
@@ -187,4 +187,4 @@ decisions; the routers you connect (above) work in both.
 | `services/routing/proxy/*` | Proxy gateways + registry |
 | `services/routing/setup.rs` | `RoutingSetup` boot/reload bundle |
 | `services/routing/persist.rs` | Per-turn resolution, pin + decision persistence |
-| `ui/src/lib/routers-api.ts` | Settings → Routers IPC surface |
+| `crates/fleetify-viewmodel/src/settings/routers.rs`, `crates/fleetify-host/src/router_services.rs` | Settings → Routers |

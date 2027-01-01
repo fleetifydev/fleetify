@@ -53,7 +53,7 @@ Running several coding agents means juggling terminals, branches and dashboards,
 | **Fleet hub** | Every session's status and spend, total tokens, recent activity, and a one-click *Stop all*. |
 | [**Agents and models**](docs/AGENTS.md) | Claude Code, Codex, OpenCode and other CLI agents, plus OpenAI, Anthropic, Gemini and Ollama models. |
 | **Git worktrees** | Give a session its own worktree and branch, and open pull requests from the app. |
-| **Browser and Preview** | A built-in browser beside the chat, and a live preview of your running dev server. |
+| **Browser** | Web pages and your running dev server beside the chat on macOS, and in your own browser on Windows and Linux. |
 | [**Library**](docs/LIBRARY.md) | Write prompts, skills, subagents, hooks and rules once, for every agent you choose. |
 | [**Marketplace**](docs/MARKETPLACE.md) | Install a plugin once, and every CLI agent it supports gets it. |
 | **Routines** | Agent tasks on a schedule or on demand; scheduled ones run while Fleetify is open. |
@@ -72,8 +72,8 @@ Fleetify writes your Library items and installed plugins into each agent's own c
 
 ## Requirements
 
-- **A free Fleetify account.** Release builds, including ones you build yourself, need one, since your sessions, saved API keys and fleetify.dev dashboard are tied to it. A development build started with `npm run dev:tauri:wt` skips sign-in.
-- **macOS 11 or later, Windows 10 or 11, or Linux** with WebKitGTK 4.1 (Ubuntu 22.04, Debian 12 and newer).
+- **A free Fleetify account.** Release builds, including ones you build yourself, need one, since your sessions, saved API keys and fleetify.dev dashboard are tied to it. A development build started with `npm run dev` skips sign-in.
+- **macOS 14 or later, Windows 10 or 11, or Linux** on 64-bit x86 (Ubuntu 22.04, Debian 12 and newer).
 - **An agent or a model:** an agent CLI such as Claude Code, Codex or OpenCode, an API key for a provider such as OpenAI or Anthropic, or Ollama running locally.
 
 ## Install
@@ -100,20 +100,19 @@ Or download the package for your system from the release:
 | Windows | `.exe` installer, per user | Unsigned: SmartScreen shows a warning |
 | Linux | AppImage, `.deb`, `.rpm` | Unsigned: make the AppImage executable first; zypper asks before it installs the `.rpm` |
 
-[docs/INSTALL.md](docs/INSTALL.md) walks through each warning and shows how to verify a download.
+[docs/INSTALL.md](docs/INSTALL.md) walks through each warning, shows how to verify a download, and says what changes for you if you [come from 0.4.0](docs/INSTALL.md#coming-from-040-or-earlier).
 
 ## Build from source
 
-You need Git, Node 22, Rust (stable, through rustup) and the system packages for your OS, CMake and libclang included. [CONTRIBUTING.md](CONTRIBUTING.md#development-setup) has the full list.
+You need Git, Node 22, Rust (through rustup) and the system packages for your OS, CMake and libclang included; on a Mac, also Xcode and XcodeGen. [CONTRIBUTING.md](CONTRIBUTING.md#development-setup) has the full list.
 
 ```bash
 git clone https://github.com/fleetifydev/fleetify.git
 cd fleetify
-npm ci
-npm run dev:tauri:wt   # debug build: own data folder, skips sign-in
+npm run dev   # debug build: own data folder, skips sign-in
 ```
 
-The first run compiles the whole Rust workspace, so it takes a while. A release build you compile yourself still asks for a Fleetify account.
+It builds and opens your system's app. The first run compiles all of it, so it takes a while. A release build you compile yourself still asks for a Fleetify account.
 
 ## Privacy and telemetry
 
@@ -125,7 +124,7 @@ The [Terms of Service](https://fleetify.dev/legal/terms) govern your Fleetify ac
 
 ## How it works
 
-Fleetify is a single Tauri v2 process. Its Rust shell embeds an axum backend on 127.0.0.1 that serves the UI, a REST API and a WebSocket. CLI agents run as local subprocesses, driven over stdio protocols such as ACP or through a terminal; API providers are called over HTTPS, and Ollama over HTTP on your machine or network. MCP sidecars, small servers that ship with the app, give the agents extra tools. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the code.
+Fleetify is a native app: SwiftUI on macOS, GPUI on Windows and Linux, over one Rust core. In the same process, an axum backend on 127.0.0.1 serves a REST API and a WebSocket, which the window is drawn from. CLI agents run as local subprocesses, driven over stdio protocols such as ACP or through a terminal; API providers are called over HTTPS, and Ollama over HTTP on your machine or network. MCP sidecars, small servers that ship with the app, give the agents extra tools. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the code.
 
 ## Community and contributing
 

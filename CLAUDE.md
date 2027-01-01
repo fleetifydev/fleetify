@@ -18,7 +18,7 @@ git push -u origin feat/your-feature
 # 3. Open a draft PR — `gh pr create --base main --draft`
 ```
 
-**Worktrees are optional.** A git worktree gives a feature its own checkout, so parallel features don't fight for `target/`, `node_modules`, or the working tree, and `npm run dev:tauri:wt` (below) gives each worktree its own app instance. Each worktree has its own checkout but shares `.git` with the main repo:
+**Worktrees are optional.** A git worktree gives a feature its own checkout, so parallel features don't fight for `target/`, `node_modules`, or the working tree, and `npm run dev` (below) gives each worktree its own app instance. Each worktree has its own checkout but shares `.git` with the main repo:
 
 ```bash
 # Add a worktree for the branch under .claude/worktrees/ (.claude/ is gitignored)
@@ -47,33 +47,30 @@ CI enforces conventional-commit PR titles with `amannn/action-semantic-pull-requ
 
 ## Running the app
 
-Two boot modes; pick based on what you're doing.
+Fleetify has two apps: GPUI on Windows and Linux (`apps/gpui`), SwiftUI on macOS (`apps/macos`). One command builds and opens your system's:
 
 ```bash
-# Worktree-isolated instance — auto-detects you're in a linked worktree,
-# hashes the worktree name to a deterministic slot (1-99), picks unique
-# VITE_PORT / FLEETIFY_BACKEND_PORT / FLEETIFY_HOME so you can run it
-# alongside another instance from a sibling worktree. No-auth by default.
-# The main checkout gets slot 0: default ports, but its own FLEETIFY_HOME.
-npm run dev:tauri:wt
-
-# Single instance, default ports, talks to your real ~/.fleetify session,
-# with real sign-in against an identity provider on http://localhost:3001
-# (FLEETIFY_ISSUER). Without one running, sign-in fails: use dev:tauri:wt.
-npm run dev:tauri
+# Detects that you're in a linked worktree, hashes the worktree's name to a
+# deterministic slot (1-99), and picks a port and a FLEETIFY_HOME of its own, so you
+# can run it alongside another instance from a sibling worktree, and next to an
+# installed Fleetify. No-auth by default. The main checkout gets slot 0.
+npm run dev
 ```
 
-`dev:tauri:wt` env layout (computed at runtime by `scripts/dev-tauri-wt.mjs`):
+The environment of a slot (`scripts/dev-slot.mjs`):
 
 ```
 slot                  = sha256(worktree-name) % 99 + 1   (0 in the main checkout)
-VITE_PORT             = 3000 + slot
-FLEETIFY_BACKEND_PORT = 8765 + slot
-FLEETIFY_HOME         = ~/.fleetify-wt-<slot, 2-digit>
-FLEETIFY_NOAUTH       = 1     (override: FLEETIFY_NOAUTH=0 npm run dev:tauri:wt)
+FLEETIFY_BACKEND_PORT = 8865 + slot
+FLEETIFY_HOME         = ~/.fleetify-native-<slot>
+FLEETIFY_NOAUTH       = 1     (override: FLEETIFY_NOAUTH=0 npm run dev)
 ```
 
-Override the slot explicitly when needed: `npm run dev:tauri:wt -- 17`.
+Override the slot explicitly when needed: `npm run dev -- 17`.
+
+**The two apps show the same screens.** A change to the interface of one is made in the other too, in the same pull request. What both need (state, wording rules, colours, sizes) goes into the shared crates, once. When you can't build or run the other app on your machine, write its side all the same, since CI builds both, and say in the pull request that it wasn't tried there. [docs/native/README.md](docs/native/README.md) is the handbook of both: where things are, and how to run and check each.
+
+**The design's reference** is Fleetify as its last Tauri app had it: release v0.4.0, and the code at `fc318862`, the commit it was removed from (`git show fc318862:ui/src/...`). See ADR-0009 (`docs/native/adr/0009-design-and-motion-tokens.md`).
 
 ---
 
@@ -84,7 +81,7 @@ The current priority is feature delivery. Testing is intentionally deferred unle
 - Do not create new tests, test cases or test files unless explicitly requested by the user.
 - Do not enter automatic test-fix-rerun loops.
 - If existing tests appear incompatible with the changes, report the issue instead of modifying them.
-- CI's hard gates (`cargo fmt`, clippy, eslint, `tsc`, the script tests) are checks, not tests, and still block a merge. Before you push, run `cargo fmt -p <crate>` and a compile check (`cargo check -p <crate>`, `npx tsc -b ui/tsconfig.build.json --noEmit`) on what you changed, and fix what CI reports from its output.
+- CI's hard gates (`cargo fmt`, clippy, the script tests) are checks, not tests, and still block a merge. Before you push, run `cargo fmt -p <crate>` and a compile check (`cargo check -p <crate>`) on what you changed, and fix what CI reports from its output.
 
 When tests are requested, or this policy is lifted, follow [docs/TESTING.md](docs/TESTING.md): the gates CI runs, in its order, an end-to-end run of the real app, and the regression-test rule.
 
@@ -103,16 +100,17 @@ crates/
 ├── fleetify-desktop/      # desktop services with no UI framework: config, keychain,
 │                          # sign-in, account devices, feedback, git + GitHub,
 │                          # terminals, voice, the log, providers + routers
-├── fleetify-host/         # starts the backend and the services around it; used by
-│                          # src-tauri's setup() and, as Host, by the native apps
+├── fleetify-host/         # starts the backend and the services around it: the `Host`
+│                          # that both apps boot
 ├── fleetify-client/       # typed client of the backend's REST + WebSocket protocol
-│                          # for the native apps (features: live, loopback)
-├── fleetify-content/      # markdown and the chat's text rules as a tree, for the native apps
-├── fleetify-viewmodel/    # what the native apps show, with no UI framework: session
-│                          # list, chats, Fleet map; held to the React UI's answers by
-│                          # scripts/native/parity-fixtures.mjs
-├── fleetify-tokens/       # the design's colours, type, sizes and motion for the native
-│                          # apps: change tokens/*.json, then `cargo run -p fleetify-tokens`
+│                          # (features: live, loopback)
+├── fleetify-content/      # markdown and the chat's text rules as a tree, code in its
+│                          # colours, math, terminals
+├── fleetify-viewmodel/    # what the apps show, with no UI framework: session list,
+│                          # chats, Fleet map, settings; tests/fixtures hold what the web
+│                          # UI of 0.4.0 answered
+├── fleetify-tokens/       # the design's colours, type, sizes and motion for both apps:
+│                          # change tokens/*.json, then `cargo run -p fleetify-tokens`
 ├── fleetify-ffi/          # the core as Swift sees it (UniFFI), for apps/macos
 ├── fleetify-bindgen/      # writes fleetify-ffi's Swift side while apps/macos is built
 ├── memory-mcp/            # stdio MCP: remember + recall
@@ -122,31 +120,33 @@ crates/
 ├── mcp-stdio/             # the stdio JSON-RPC loop the MCP sidecars share
 └── fleet-wipe/            # uninstall / reset helper
 
-apps/gpui/                 # fleetify-gpui: the native Windows and Linux app in the making (GPUI);
-                           # CI's Rust steps leave it out, see docs/native/README.md
-apps/macos/                # the native macOS app in the making (SwiftUI, XcodeGen): `npm run dev:macos`
-                           # on a Mac; core/ is the crate it links, see docs/native/README.md
-src-tauri/                 # Tauri v2 shell, embeds fleetify-backend in setup()
-ui/                        # React + Vite renderer (src/, public/, index.html, the Vite/Vitest/ESLint/tsconfig configs); builds to dist/
-scripts/                   # build-sidecars.mjs, dev-tauri-wt.mjs, wipe.mjs, ci/ + release/ checks
-docs/                      # ARCHITECTURE.md, RUNNING.md, INSTALL.md, ANALYTICS.md, etc.
+apps/gpui/                 # fleetify-gpui: the Windows and Linux app (GPUI); CI's Rust steps
+                           # leave it out, and it has a workflow of its own (gpui-app.yml).
+                           # assets/ has the fonts, icons and logos of both apps
+apps/macos/                # the macOS app (SwiftUI, XcodeGen), built and run on a Mac; core/ is
+                           # the crate it links
+assets/icons/              # the app's icon, for every package, and the README's marks
+vendor/tinyasr/            # someone else's code, copied (FLEETIFY_COPY.md)
+scripts/                   # dev.mjs, dev-slot.mjs, build-sidecars.mjs, wipe.mjs; native/ builds,
+                           # runs and packs the apps; ci/ + release/ checks
+docs/                      # ARCHITECTURE.md, RUNNING.md, INSTALL.md, ANALYTICS.md, native/, etc.
 ```
 
 ### Fleet's features and the open build
 
-Fleet's orchestration, personas, prompt enhancer and auto routing are not part of this repository. The backend reaches them only through the `FleetIntelligence` trait (`crates/fleetify-backend/src/intelligence.rs`); this repository's build runs `BasicIntelligence` (`intelligence/basic.rs`), which offers none of them, and `fleetify_app_lib::run(intelligence)` lets another build pass its own.
+Fleet's orchestration, personas, prompt enhancer and auto routing are not part of this repository. The backend reaches them only through the `FleetIntelligence` trait (`crates/fleetify-backend/src/intelligence.rs`); this repository's build runs `BasicIntelligence` (`intelligence/basic.rs`), which offers none of them, and the apps' entry points take an `AppParts` (`fleetify_gpui::run`, `apps/macos/core`), so another build can pass its own.
 
 - A new capability the backend asks of Fleet is a trait method with a `BasicIntelligence` fallback that does nothing or answers "not available".
-- `GET /api/features` (`services/features.rs`) says what the running build offers, and the UI hides the rest with `useServerFeature("<key>")` (`ui/src/lib/features/server-features.ts`): a new Fleet surface gets a feature key and a gate. The gate hides a surface only on an explicit `false`: until the answer comes, when the request fails, and for a key the answer leaves out, the feature counts as present.
+- `GET /api/features` (`services/features.rs`) says what the running build offers, and the apps hide the rest (`Features` in `crates/fleetify-client`): a new Fleet surface gets a feature key and a gate. The gate hides a surface only on an explicit `false`: until the answer comes, when the request fails, and for a key the answer leaves out, the feature counts as present.
 - Code and comments here describe Fleet neutrally and never depend on a particular implementation.
 
 ---
 
 ## Gotchas
 
-- **`~/.fleetify/` is shared between instances unless you use `FLEETIFY_HOME`.** That includes the sessions DB, `fleet.db` (a no-auth run without `FLEETIFY_HOME` uses `fleet-noauth.db` there). `dev:tauri:wt` sets it per-slot; `dev:tauri` doesn't. Two `dev:tauri` instances writing to the same `fleet.db` or `telemetry-outbox.sqlite` *will* corrupt each other.
+- **`~/.fleetify/` is shared between instances unless you use `FLEETIFY_HOME`.** That includes the sessions DB, `fleet.db` (a no-auth run without `FLEETIFY_HOME` uses `fleet-noauth.db` there). `npm run dev` sets it per slot, and only a packaged app starts without it. A home takes one app at a time: the second start hands over to the first and ends.
 
-- **Backend hard-codes `127.0.0.1:8765` only if `FLEETIFY_BACKEND_PORT` is unset.** Same for the Vite proxy targets. Don't add a new hardcoded port — read the env.
+- **Backend hard-codes `127.0.0.1:8765` only if `FLEETIFY_BACKEND_PORT` is unset.** Don't add a new hardcoded port — read the env.
 
 - **Windows line endings.** Git's `core.autocrlf` flips LF→CRLF on checkout on Windows. `git status` may show files as modified that you didn't touch. Don't try to "fix" them; the warning is just git surfacing the normalization. Don't commit `\r\n` files explicitly.
 
@@ -154,7 +154,7 @@ Fleet's orchestration, personas, prompt enhancer and auto routing are not part o
 
 - **MCP sidecar binaries are resolved relative to the running exe.** Each worktree has its own `target/`, so its own copy of `fleet-memory-mcp` / `fleet-dispatch-mcp` / `fleet-reveng-mcp` / `fleet-browser-mcp`. No conflict between instances.
 
-- **Tauri identifier is shared across instances** (`com.fleetify.app`). Webview profile dir (cookies, localStorage) is therefore shared too. Auth tokens live in OS keyring, not the webview, so this is mostly harmless — but expect localStorage state (theme, last-opened panel) to leak across worktrees.
+- **The sign-in is shared across instances.** It is in the OS keychain under one name, whatever `FLEETIFY_HOME` is: a dev run with `FLEETIFY_NOAUTH=0` and an installed Fleetify sign each other out.
 
 - **Don't run `cargo fmt --all` and another dev command in parallel** — fmt rewrites files, the other command may read stale content.
 
@@ -242,26 +242,24 @@ each one sends.
 
 ### PostHog integration
 
-- **Code:** backend module at `crates/fleetify-backend/src/services/telemetry/posthog/`; frontend wrapper at `ui/src/lib/posthog.ts`.
+- **Code:** backend module at `crates/fleetify-backend/src/services/telemetry/posthog/`. The apps' interface sends no events of its own.
 - **Fan-out:** the existing `services/telemetry/emitters.rs::enqueue_payload` writes to both the Fleetify cloud outbox AND the PostHog outbox (the latter via `posthog::enqueue_if_enabled`, gated on a runtime `AtomicBool`).
-- **distinct_id:** the persisted `device_id` from `device.json` is reused on both sides. Frontend `posthog.identify(user_id)` runs at sign-in, at each launch while signed in, and at opt-in, and only while product analytics is on; it merges the anonymous person into the authenticated one via `$anon_distinct_id`, with the id only (`before_send` strips `$set` / `$set_once`).
-- **Env keys:** `POSTHOG_API_KEY` / `POSTHOG_HOST` (Rust: runtime `std::env::var`, else the value compiled in with `option_env!`) and `VITE_POSTHOG_KEY` / `VITE_POSTHOG_HOST` (Vite, `import.meta.env`, inlined at build time). CI release builds compile all four in from the repository variables, so they carry the public, write-only `phc_` project key (the backend build fails on any other kind of key); product analytics still stays off until the user turns it on. A local build carries a key only if its environment (or, for the renderer, `.env`) sets one while it builds. No key → backend `init` short-circuits and the renderer wrapper no-ops. Both hosts default to `https://eu.i.posthog.com`.
-- **Runtime gate:** `telemetry_set_posthog_enabled` Tauri command persists the flag in `fleet.config.json::telemetry.posthog_enabled` AND flips the backend's `ENABLED` atomic live. Live opt-out stops new sends within ~10 s; the renderer's `optOut()` opts posthog-js out at once and drops every request it would still make, queued events and retries included.
+- **distinct_id:** the persisted `device_id` from `device.json`. Nothing links it to the user's account.
+- **Env keys:** `POSTHOG_API_KEY` / `POSTHOG_HOST` (runtime `std::env::var`, else the value compiled in with `option_env!`). Release builds compile both in, so they carry the public, write-only `phc_` project key (the backend build fails on any other kind of key); product analytics still stays off until the user turns it on. A local build carries a key only if its environment sets one while it builds. No key → `init` short-circuits. The host defaults to `https://eu.i.posthog.com`.
+- **Runtime gate:** `fleetify_host::telemetry::choose_analytics` persists the flag in `fleet.config.json::telemetry.posthog_enabled` AND flips the backend's `ENABLED` atomic live. Live opt-out stops new sends within ~10 s.
 
 ### Local dev
 
-Single source of truth is a `.env` file in the workspace root (gitignored — `.env.example` is the committed template). In debug builds, `dotenvy::dotenv()` runs at the top of `serve` so the Rust backend picks up the keys via `std::env::var`; release builds never read `.env`. Vite reads the same `.env` natively for the renderer.
+Single source of truth is a `.env` file in the workspace root (gitignored — `.env.example` is the committed template). In debug builds, `dotenvy::dotenv()` runs at the top of `serve` so the backend picks up the keys via `std::env::var`; release builds never read `.env`.
 
 ```
 # .env (gitignored)
 POSTHOG_API_KEY=phc_yourtestprojectkey
-VITE_POSTHOG_KEY=phc_yourtestprojectkey
 POSTHOG_HOST=https://eu.i.posthog.com
-VITE_POSTHOG_HOST=https://eu.i.posthog.com
 ```
 
-Then just run `npm run dev:tauri:wt` — no shell env juggling, no `cargo clean` needed because the backend reads the keys at runtime first (a value compiled in with `option_env!` is only the fallback). Shell-set env vars still win over `.env`. Release builds never load `.env`. CI release builds carry the key and host compiled in from the repository variables (`option_env!` in the backend, Vite's inlining in the renderer), and a `POSTHOG_API_KEY` / `POSTHOG_HOST` set in the environment Fleetify starts in wins over the backend's compiled-in pair. Either way, nothing is sent until the user turns product analytics on.
+Then just run `npm run dev` — no shell env juggling, no `cargo clean` needed because the backend reads the keys at runtime first (a value compiled in with `option_env!` is only the fallback). Shell-set env vars still win over `.env`, and a `POSTHOG_API_KEY` / `POSTHOG_HOST` set in the environment Fleetify starts in wins over the compiled-in pair. Either way, nothing is sent until the user turns product analytics on.
 
 ### Full event list
 
-`docs/ANALYTICS.md` lists every event we emit, every property we drop, and the exact opt-out steps. Keep it in sync with the mapper (`crates/fleetify-backend/src/services/telemetry/posthog/mapper.rs`) and the `capture(...)` callers in `ui/src/`.
+`docs/ANALYTICS.md` lists every event we emit, every property we drop, and the exact opt-out steps. Keep it in sync with the mapper (`crates/fleetify-backend/src/services/telemetry/posthog/mapper.rs`).

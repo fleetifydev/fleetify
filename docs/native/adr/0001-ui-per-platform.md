@@ -4,6 +4,9 @@
 - **Date:** 2026-12-07, amended 2026-12-23 (the Tauri app is retired)
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0013](0013-minimum-os.md)
 
+> **2027-01-01:** the Tauri app is removed, and 0.5.0 is the first release of the native apps. What is
+> said of it below is as it was.
+
 ## Context
 
 Fleetify is one Tauri v2 process: the Rust shell (`src-tauri/`, about 34k lines,
@@ -16,7 +19,7 @@ The webview has cost us real work. Two of the three patches we carry in
 `vendor/tauri-runtime-wry` exist only to keep a frame or the Browser panel's
 webview from using the app's IPC, and the third repositions child webviews that
 WebKitGTK would otherwise stack below the content
-([FLEETIFY_PATCH.md](../../../vendor/tauri-runtime-wry/FLEETIFY_PATCH.md)).
+(`vendor/tauri-runtime-wry/FLEETIFY_PATCH.md`).
 Smooth scenes such as the Fleet map ([FLEET_SCENE.md](../../FLEET_SCENE.md))
 need two Rive runtimes because the Linux webview can't run the full one.
 

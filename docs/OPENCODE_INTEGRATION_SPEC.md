@@ -1,7 +1,8 @@
 # OpenCode CLI — Provider Integration Spec
 
 Design notes from when Fleetify's OpenCode integration was added; it has
-shipped. They came from a docs review (`opencode.ai/docs/cli`, `/docs/acp`), an
+shipped. The frontend they speak of is the web UI that Fleetify had up to 0.4.0. They
+came from a docs review (`opencode.ai/docs/cli`, `/docs/acp`), an
 architecture review of Fleetify's provider system, and a **live `opencode acp`
 protocol probe** (OpenCode `1.15.11`, Windows). The code has moved on since —
 the Gemini CLI bridge this spec takes as its model has been removed, for one —

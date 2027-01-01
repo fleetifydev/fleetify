@@ -307,4 +307,4 @@ that channel.
 | Provisioning, probes, abort, teardown | `services/execution/container/lifecycle/` |
 | Docker CLI wrappers | `routers/docker.rs` |
 | Persistence | migration `0014_session_exec_target.sql` |
-| UI | `ui/src/components/chat/docker-container-panel.tsx`, `session-toolbar.tsx` |
+| UI | `crates/fleetify-viewmodel/src/container/mod.rs`, `apps/gpui/src/chat/composer/setup/container.rs`, `apps/macos/Fleetify/NewSession/ContainerTab.swift` |

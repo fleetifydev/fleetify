@@ -174,8 +174,8 @@ REST endpoint (`bridges/openai_compat.rs`), a different provider with no MCP pat
 `mcp_registry::resolve_builtin_sidecar(basename)` resolves a `fleet-*-mcp` binary
 at runtime, in order:
 
-1. **Beside the running executable** — `current_exe()`'s dir (the Tauri bundle
-   layout, where `fleetify-app(.exe)` and the `fleet-*-mcp(.exe)` ship together).
+1. **Beside the running executable** — `current_exe()`'s dir, where every
+   package has the app's program and the `fleet-*-mcp(.exe)` together.
 2. Debug builds only: **`which::which(basename)`** — PATH (honors `PATHEXT` on
    Windows).
 3. Debug builds only: **bare basename** — the resolver's last answer, which
@@ -186,10 +186,9 @@ sidecar that isn't found is left out of the session's MCP servers rather than
 started by bare name, which the agent CLI would look up on its own PATH.
 
 Because each worktree builds its own `target/`, every dev instance resolves its
-own copy of the sidecars — no cross-instance conflict. The release sidecar set is
-asserted by `npm run check:sidecars` (the drift guard CI runs), which compares
-`SIDECARS` in `scripts/build-sidecars.mjs` against `bundle.externalBin` in
-`src-tauri/tauri.conf.json`.
+own copy of the sidecars — no cross-instance conflict. `npm run dev` builds them
+(`scripts/build-sidecars.mjs`), and its list, `SIDECARS`, is what
+`scripts/native/package.mjs` puts into every package.
 
 ---
 

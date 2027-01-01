@@ -1,13 +1,17 @@
 # The Fleet scene
 
+> **Not built.** This is the contract for a scene that was planned for the web UI that
+> Fleetify had up to 0.4.0. The apps draw Fleet's map themselves
+> ([ADR-0009](native/adr/0009-design-and-motion-tokens.md)); what they take from here is
+> the motion policy.
+
 The Fleet screen shows every agent session on one of three orbits around the
 Fleet core. A motion designer draws the scene in [Rive](https://rive.app); the
 app feeds it live session data. This file is the contract between the two:
 what the `.riv` file must contain, what the app writes into it, and how much
 it may move.
 
-The app owns **where** a session sits (its ring and its angle, from
-`ui/src/components/fleet/orbit-layout.ts`). The designer owns **how** it gets
+The app owns **where** a session sits (its ring and its angle). The designer owns **how** it gets
 there and how it looks on the way. As long as the names below stay the same,
 the designer can change the visuals without a code change. A change to a name,
 a type or an enum value is a code change, and is made in the same pull request
@@ -68,7 +72,7 @@ them from the current theme; the file never hard-codes them.
 
 In the file, scale is a percentage (100 = full size) and the orbits are circles
 of radius 130, 235 and 335 on a 1200 by 720 artboard; the app lays its labels
-out on the same geometry (`SCENE_RADIUS` in `rive-scene.tsx`).
+out on the same geometry.
 
 ## Labels, cards and input stay in HTML
 

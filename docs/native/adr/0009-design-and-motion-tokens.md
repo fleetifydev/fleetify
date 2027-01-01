@@ -8,6 +8,10 @@
   [what the first screen settled](#amendment-2026-12-24-what-the-first-gpui-screen-settled))
 - **Related:** [0002](0002-crate-boundaries.md), [0006](0006-gpui-source.md), [0007](0007-content-processing.md)
 
+> **2027-01-01:** the Tauri app is removed. The reference is that app as it was at `fc318862`, the
+> commit it was removed from, and as its last release, v0.4.0. `token-parity.mjs`, which compared the
+> tokens with its stylesheet, is gone too: `crates/fleetify-tokens/tokens` is the only source now.
+
 ## Context
 
 The renderer's design lives in CSS: `ui/src/globals.css` holds about 377
@@ -193,7 +197,7 @@ GPUI.
 
 ### Amendment 2026-12-24: what the first GPUI screen settled
 
-Found while the [window layout and the sidebar](../SCREENS.md#window-layout-and-sidebar)
+Found while the window layout and the sidebar
 were laid over today's. Each is done once, in `apps/gpui/src/ui` or `theme.rs`.
 
 - **Parts of a pixel.** GPUI rounds every length to whole device pixels before
