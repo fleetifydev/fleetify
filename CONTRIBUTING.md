@@ -15,9 +15,9 @@ Small fixes can go straight to a pull request. For a new feature or a bigger cha
 You need:
 
 - **Git.**
-- **Node 22**, the version in [`.nvmrc`](.nvmrc) and the one CI uses. A version manager such as nvm or fnm can read that file. Newer majors are untested, and Node 25 or later breaks the renderer tests: its built-in `localStorage` gets in the way of the test environment.
+- **Node 22**, the version in [`.nvmrc`](.nvmrc) and the one CI uses, for the repository's scripts. A version manager such as nvm or fnm can read that file.
 - **Rust**, through [rustup](https://rustup.rs). [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust 1.100.0 with rustfmt and clippy, and rustup installs it the first time you run `cargo` in the repository. CI uses the same version.
-- **The system packages for your OS**, below. Besides what Tauri v2 needs, the default build compiles whisper.cpp for on-device voice dictation, which takes CMake, a C++ compiler and libclang.
+- **The system packages for your OS**, below. The default build compiles whisper.cpp for on-device voice dictation, which takes CMake, a C++ compiler and libclang.
 - Optionally, **Python 3 with PyYAML**, which the script tests use to read YAML (see [the gates](#the-gates)).
 
 ### Linux
@@ -25,33 +25,33 @@ You need:
 On Ubuntu 22.04 or newer, or Debian 12 or newer:
 
 ```bash
-sudo apt update && sudo apt install build-essential curl wget file pkg-config cmake libclang-dev \
-  libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev patchelf
+sudo apt update && sudo apt install build-essential cmake libclang-dev pkg-config \
+  libasound2-dev libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev
 ```
 
-That is [Tauri's list of Linux prerequisites](https://v2.tauri.app/start/prerequisites/), without libssl-dev and libxdo-dev, which nothing here links, plus:
+These are:
 
-- CMake and libclang, to build whisper.cpp and generate its Rust bindings;
+- build-essential, CMake and libclang, to build whisper.cpp and generate its Rust bindings;
 - the ALSA headers (libasound2-dev), for microphone capture;
 - the D-Bus headers (libdbus-1-dev), to keep credentials in the Secret Service;
-- pkg-config, which the Rust build uses to find these libraries;
-- patchelf, which Tauri's GitHub Action also installs to build the Linux bundles.
+- the headers of fontconfig and xkbcommon, for the app's text and its keyboard;
+- pkg-config, which the Rust build uses to find these libraries.
 
-On other distributions, install the equivalents. Tauri's page names them for Arch, Fedora, openSUSE and others.
+On other distributions, install the equivalents.
 
 ### macOS
 
-Install the Xcode Command Line Tools, which bring the C and C++ compilers and libclang. Then install CMake, for example with [Homebrew](https://brew.sh):
+Install **Xcode 26 or newer**, which brings the Swift, C and C++ compilers and libclang, and open it once. Then install CMake and XcodeGen, for example with [Homebrew](https://brew.sh):
 
 ```bash
-xcode-select --install
-brew install cmake
+brew install cmake xcodegen
 ```
+
+To work on the Rust crates alone, the Xcode Command Line Tools (`xcode-select --install`) and CMake are enough.
 
 ### Windows
 
 - [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), with the **Desktop development with C++** workload.
-- WebView2, which Windows 10 (version 1803 and later) and Windows 11 already include.
 - The MSVC Rust toolchain. If rustup didn't make it your default, run `rustup default stable-msvc`.
 - CMake on your `PATH`, and LLVM for libclang:
 
@@ -65,46 +65,44 @@ brew install cmake
 ## Running Fleetify
 
 ```bash
-npm ci
-npm run dev:tauri:wt
+npm run dev
 ```
 
-This starts a debug build: it builds the MCP sidecars, starts the Vite dev server and opens the app window. The first run compiles the whole Rust workspace, whisper.cpp included, so it takes a while. Later runs rebuild only what changed.
+This builds the MCP sidecars and the app of your system, in a debug build, and opens its window: the GPUI app (`apps/gpui`) on Windows and Linux, the SwiftUI app (`apps/macos`) on a Mac. The first run compiles the whole core, whisper.cpp included, so it takes a while. Later runs rebuild only what changed. It needs no `npm ci`: the npm packages are only for the scripts that make the apps' icons, fonts and grammars.
 
 **You don't need an account.** The script sets `FLEETIFY_NOAUTH=1` unless you set it yourself, so the app skips sign-in and runs as a local stand-in user. Release builds ignore the variable and need a free Fleetify account.
 
-**Ports and data folder.** The script picks a slot from 0 to 99, which sets the ports and `FLEETIFY_HOME`, the backend's data folder; the banner it prints shows all three. A clone's main checkout gets slot 0: the default ports (3000 for Vite, 8765 for the embedded backend) and `~/.fleetify-wt-00`, away from the `~/.fleetify` of an installed Fleetify. An installed Fleetify listens on 8765 as well, so quit it first or pick another slot: `npm run dev:tauri:wt -- 1`. Two separate clones both get slot 0 too; give one of them another slot. In a [git worktree](https://git-scm.com/docs/git-worktree), the script derives the slot from the worktree's name, which lets several worktrees run side by side. Some state is shared by every instance, an installed Fleetify included: the settings file in the OS's app data folder and the webview's storage, which both belong to the app identifier `com.fleetify.app`.
+**Port and data folder.** The script picks a slot from 0 to 99, which sets the embedded backend's port, `8865 + slot`, and `FLEETIFY_HOME`, the folder for all of the app's data, `~/.fleetify-native-<slot>`. It prints both. So a development run touches neither the `~/.fleetify` of an installed Fleetify nor its settings or its port. Only the sign-in is shared, in a run that has one: it is in the system's keychain under one name, so signing out of one signs out of both. A clone's main checkout gets slot 0. Two separate clones both do; give one of them another slot: `npm run dev -- 1`. In a [git worktree](https://git-scm.com/docs/git-worktree), the script derives the slot from the worktree's name, which lets several worktrees run side by side.
 
-**Smoke tests.** In no-auth mode, the backend stops requiring the per-run API token, so scripts can call its API directly. The UI itself still needs the app window: a plain browser tab stops at sign-in. When you test a change in the app window, start it as `FLEETIFY_REQUIRE_API_TOKEN=1 npm run dev:tauri:wt`, which keeps the token check on, as in a release build.
+**Smoke tests.** In no-auth mode, the backend stops requiring the per-run API token, so scripts can call its API directly. When you test a change in the app window, start it as `FLEETIFY_REQUIRE_API_TOKEN=1 npm run dev`, which keeps the token check on, as in a release build.
 
-[docs/RUNNING.md](docs/RUNNING.md) lists the other environment variables. To run agents in the app, install an agent CLI or add a provider's API key in Settings: [docs/AGENTS.md](docs/AGENTS.md) and [docs/PROVIDERS.md](docs/PROVIDERS.md) list what Fleetify supports.
+[docs/RUNNING.md](docs/RUNNING.md) lists the other environment variables, and [docs/native/README.md](docs/native/README.md) says how the two apps are built and how to work on each. To run agents in the app, install an agent CLI or add a provider's API key in Settings: [docs/AGENTS.md](docs/AGENTS.md) and [docs/PROVIDERS.md](docs/PROVIDERS.md) list what Fleetify supports.
+
+### Changing the interface
+
+The two apps show the same screens, so a change to one is made in the other too, in the same pull request. What both need, such as state, wording rules, colours and sizes, goes into the shared crates, once. If you can't build or run the other app on your machine, write its side all the same where you can, since CI builds both, and say in the pull request that you didn't try it there.
 
 ## The gates
 
 CI runs these checks on every pull request ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Run them before you push:
 
 ```bash
-npm run check:sidecars                                  # the build script and tauri.conf.json list the same sidecars
-npm run build:sidecars                                  # stage the MCP sidecars, which clippy and the Rust tests need
 cargo fmt --all -- --check                              # Rust formatting
-cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings # compiles everything; any warning fails
+cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings # compiles everything but the GPUI app; any warning fails
 cargo run -p fleetify-tokens -- --check                 # what the design tokens generate is up to date
-cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-fail-fast   # Rust tests
-npm run lint                                            # ESLint
-npx tsc -b ui/tsconfig.build.json --noEmit                 # TypeScript type check
-npm test                                                # renderer tests, Vitest (advisory)
+cargo test --workspace --exclude fleetify-gpui --no-fail-fast   # Rust tests
+npm ci                                                  # package-lock.json fits package.json
 python3 -c "import yaml"                                # PyYAML, which the script tests need
 node --test "scripts/ci/*.test.mjs" "scripts/release/*.test.mjs"   # tests of the repository's own scripts
 actionlint                                              # the GitHub Actions workflows
 ```
 
-The step marked advisory doesn't block a merge, and every other step does. Treat a red renderer test as red all the same: check whether it also fails on `main`, and don't leave a new failure behind. CI also runs `cargo audit` and `npm audit --omit=dev`, both advisory.
+Every step blocks a merge. CI also runs `cargo audit` and `npm audit`, which don't.
 
 - CI runs the Rust checks on Windows, and clippy on Linux and macOS as well, so code behind one OS's `cfg`, such as `cfg(windows)`, gets compiled and linted even when your machine skips it.
-- The Rust tests leave out the Tauri app's own (`fleetify-app`), whose test program doesn't start on CI's Windows, and tests behind `cfg(unix)` don't run in CI at all. If you change what they cover, run them on Linux or macOS: `cargo test -p <crate>`.
-- The Rust checks leave out `fleetify-gpui`, the native Windows and Linux app in the making, which takes minutes to compile. A change to `apps/gpui`, or to the crates below it, also lints, builds and starts that app on Linux and Windows, which doesn't block a merge. Locally: [docs/native/README.md](docs/native/README.md#running-the-gpui-app).
-- A change to `apps/macos`, the native macOS app in the making, or to the crates below it also builds and starts that app on a Mac, which doesn't block a merge. Locally, on a Mac: `npm run build:macos` ([docs/native/README.md](docs/native/README.md#running-the-macos-app)).
-- A change to `ui/src` can turn the "Native parity" check red. It doesn't block a merge either, and you needn't do anything about it: it tells the maintainers that the native apps have something to catch up with.
+- Tests behind `cfg(unix)` don't run in CI at all. If you change what they cover, run them on Linux or macOS: `cargo test -p <crate>`.
+- The Rust checks leave out `fleetify-gpui`, the Windows and Linux app, which takes minutes to compile. A change to `apps/gpui`, or to the crates below it, also lints, builds, packs and starts that app on Linux and Windows, which doesn't block a merge. Treat it as red all the same. Locally: [docs/native/README.md](docs/native/README.md#running-the-gpui-app).
+- A change to `apps/macos`, the macOS app, or to the crates below it also builds and starts that app on a Mac, which doesn't block a merge either. Locally, on a Mac: `npm run build:macos` ([docs/native/README.md](docs/native/README.md#running-the-macos-app)).
 - Start child processes with `fleetify_core::process::command` or `tokio_command`, not `Command::new`: on Windows, they keep each one from opening a console window over the app. [`clippy.toml`](clippy.toml) disallows `Command::new`, so clippy fails on it.
 - The script tests read YAML with Python 3 and PyYAML: `sudo apt install python3-yaml` on Debian and Ubuntu, `pip install pyyaml` elsewhere. Without PyYAML, those checks skip on your machine; CI checks for it first (the `import yaml` step), so they can't skip there.
 - [actionlint](https://github.com/rhysd/actionlint) checks the workflows, and their shell scripts too when [ShellCheck](https://www.shellcheck.net) is installed. CI runs actionlint 1.7.12 with ShellCheck, so install both to see what CI sees.
