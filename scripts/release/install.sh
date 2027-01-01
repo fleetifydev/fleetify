@@ -19,6 +19,7 @@
 #          it, else ~/Applications. An earlier Fleetify.app is replaced, but
 #          not while Fleetify runs from it: closing Fleetify's window keeps
 #          it running, so the script stops and asks you to quit it first.
+#          From 0.5.0 on it needs macOS 14; on an older one the script stops.
 #   Linux  the AppImage, as --dir/fleetify (by default ~/.local/bin), with a
 #          menu entry, fleetify.desktop, and the AppImage's own icon, under
 #          $XDG_DATA_HOME (by default ~/.local/share). With --deb or --rpm, the
@@ -501,6 +502,15 @@ main() {
     version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$tmp/latest.json") || true
     is_version "$version" || die "$url names no version"
     say "the latest release is $version"
+  fi
+  # An older macOS refuses to open it, after it took the place of one that runs.
+  if [ "$kind" = app ] && [ -z "$download_only" ]; then
+    macos=$(sw_vers -productVersion 2>/dev/null || true)
+    case $version:$macos in
+    0.[0-4].*) ;;
+    *:1[0-3] | *:1[0-3].*)
+      die "Fleetify $version needs macOS 14, and this Mac has $macos. 0.4.0 is the last version for it: run this again with --version 0.4.0" ;;
+    esac
   fi
 
   case $kind in

@@ -119,6 +119,7 @@ Fleetify keeps your sign-in and your API keys in the desktop's keyring, the Secr
 From 0.5.0 on, Fleetify is a native app. It takes the place of the one you have: update, or install it over the old one. Quit the old one first if you install by hand.
 
 - **What comes over:** your sessions, your sign-in and API keys, and your settings. The new app reads them where the old one kept them.
+- **On Fedora 45 and later 0.4.0 can't install the update,** as its way of doing that now asks for a signature that the `.rpm` doesn't have. It stays as it is. Install the new version [by hand](#linux) once with `dnf`; later updates work.
 - **On macOS 11, 12 and 13 the new version doesn't open.** 0.4.0 doesn't know that and offers the update all the same: turn off **Settings → General → Updates → Automatic updates**, and don't choose **Restart to update**. If it's too late, install 0.4.0 again. It stays available on the [Releases page](https://github.com/fleetifydev/fleetify/releases), and with one line:
 
   ```bash
