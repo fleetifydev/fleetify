@@ -240,3 +240,155 @@ fn on_a_clock(at: i64, format: &str) -> String {
     let at = at.map(|at| at.with_timezone(&chrono::Local));
     at.map_or_else(String::new, |at| at.format(format).to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_path_that_isnt_a_folder_or_document_is_refused_with_a_message() {
+        // Refused before anything is launched: nothing opens here.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("setup.exe");
+        std::fs::write(&exe, b"").unwrap();
+        for path in [
+            exe.to_string_lossy().into_owned(),
+            dir.path().join("missing.md").to_string_lossy().into_owned(),
+            "notes.md".to_string(),
+            String::new(),
+        ] {
+            assert_eq!(
+                open_path(path.clone()).await,
+                serde_json::json!({ "ok": false, "error": PATH_REFUSED }),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_item_that_cant_be_shown_is_refused_before_the_file_manager_starts() {
+        // The path is checked and resolved first: nothing is revealed here.
+        // (A relative path is refused even when it exists: it would be
+        // resolved against the working directory.)
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.md").to_string_lossy().into_owned();
+        assert_eq!(
+            show_item_in_folder(missing.clone()).await,
+            serde_json::json!({ "ok": false, "error": format!("path does not exist: {missing}") })
+        );
+        for path in ["notes.md", ""] {
+            assert_eq!(
+                show_item_in_folder(path.to_string()).await,
+                serde_json::json!({ "ok": false, "error": PATH_REFUSED }),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_that_isnt_web_or_mail_is_refused_with_a_message() {
+        // Refused before anything is launched: no browser starts here.
+        for url in [
+            "javascript:alert(1)",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://x%22&calc.exe&%22y.com/",
+            "",
+        ] {
+            assert_eq!(
+                open_external(url.to_string()).await,
+                serde_json::json!({ "ok": false, "error": LINK_REFUSED }),
+                "{url:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+
+    fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Runtime::new().unwrap().block_on(work)
+    }
+
+    #[test]
+    fn editor_bin_maps_known_ids_and_rejects_unknown() {
+        assert_eq!(editor_bin("vscode"), Some("code"));
+        assert_eq!(editor_bin("vscode-insiders"), Some("code-insiders"));
+        assert_eq!(editor_bin("cursor"), Some("cursor"));
+        assert_eq!(editor_bin("vs"), Some("devenv"));
+        assert_eq!(editor_bin("sublime"), Some("subl"));
+        assert_eq!(editor_bin("intellij"), Some("idea"));
+        assert_eq!(editor_bin("bogus"), None);
+    }
+
+    #[test]
+    fn open_in_editor_rejects_unknown_editor() {
+        // Unknown id returns early — never reaches spawn.
+        let r = block_on(open_in_editor("bogus".into(), ".".into()));
+        assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn open_in_editor_rejects_missing_path() {
+        // Known id but nonexistent path returns early — never reaches spawn.
+        let r = block_on(open_in_editor(
+            "vscode".into(),
+            "/no/such/path/zzz-fleet-test".into(),
+        ));
+        assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn a_relative_or_missing_path_is_not_opened_in_an_editor() {
+        // A relative path is refused even when it exists ("." does): it
+        // would be resolved against the working directory.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing").to_string_lossy().into_owned();
+        for path in ["relative/dir", "."] {
+            assert_eq!(
+                editor_target(path),
+                Err(PATH_REFUSED.to_string()),
+                "{path:?}"
+            );
+        }
+        assert_eq!(
+            editor_target(&missing),
+            Err(format!("path does not exist: {missing}"))
+        );
+    }
+
+    #[test]
+    fn an_existing_folder_opens_in_an_editor_by_its_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("proj")).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let canonical = fleetify_core::canonicalize_no_verbatim(&dir.path().join("proj")).unwrap();
+        for path in [
+            dir.path().join("proj"),
+            dir.path().join("sub").join("..").join("proj"),
+        ] {
+            assert_eq!(
+                editor_target(&path.to_string_lossy()),
+                Ok(canonical.clone()),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_path_is_not_opened_in_an_editor() {
+        assert_eq!(
+            editor_target(r"\\server\share\x"),
+            Err(PATH_REFUSED.to_string())
+        );
+    }
+
+    #[test]
+    fn open_in_editor_checks_the_path_before_looking_for_the_editor() {
+        // Refused before the editor is looked up: nothing is launched here.
+        let r = block_on(open_in_editor("vscode".into(), "relative/dir".into()));
+        assert_eq!(r, serde_json::json!({ "ok": false, "error": PATH_REFUSED }));
+    }
+}
