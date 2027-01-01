@@ -127,6 +127,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils rpm
           node scripts/native/package.mjs rpm --debug
           rpm -qp --requires --list target/native-packages/*.rpm
+          if rpm -qp --requires --provides target/native-packages/*.rpm | grep -E 'xkbcommon|xcb-xkb'; then exit 1; fi
           node scripts/native/package.mjs deb --debug
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./target/native-packages/*.deb
           export DISPLAY=:99
@@ -152,6 +153,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file
           APPIMAGE_EXTRACT_AND_RUN=1 PATH="$RUNNER_TEMP:$PATH" node scripts/native/package.mjs appimage --debug --runtime "$RUNNER_TEMP/runtime"
+          # What many systems lack, and the packages bring: gone here as well.
+          rm /usr/lib/x86_64-linux-gnu/lib{xkbcommon,xkbcommon-x11,xcb-xkb}.so.?*
           export DISPLAY=:99 FLEETIFY_HOME="$RUNNER_TEMP/appimage-home"
           images=(target/native-packages/*.AppImage)
           "${images[0]}" --appimage-extract-and-run &
