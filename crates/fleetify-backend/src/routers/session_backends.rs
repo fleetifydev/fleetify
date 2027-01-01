@@ -5,11 +5,11 @@
 //!   its sessions, which the renderer lists beside the local ones. An empty
 //!   list in this repository's build.
 //! - `GET /api/session-backends/{backend}/choices`: what a new session on
-//!   that backend can be started with (repositories, agents and their
-//!   modes, capacity).
+//!   that backend can be started with (repositories, agents with their
+//!   modes and models, capacity).
 //! - `POST /api/session-backends/{backend}/sessions`: starts one, from
-//!   `{session_id, repository, agent, mode, title?}`, and answers its entry
-//!   as the listing carries it.
+//!   `{session_id, repository, agent, mode, model?, title?}`, and answers
+//!   its entry as the listing carries it.
 //!
 //! [`stop`] serves `POST /api/sessions/{id}/stop` for a backend's session.
 //! What the person sends here (a title) goes to the backend and nowhere else,
@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 use crate::auth::AuthUser;
 use crate::routers::AppState;
 use crate::session_backends::{
-    is_start_session_id, BackendCommand, BackendError, CommandAck, CommandKind, StartRequest,
-    MAX_CHOICE_ID_LEN, MAX_TITLE_CHARS,
+    is_choice_id, is_start_session_id, BackendCommand, BackendError, CommandAck, CommandKind,
+    StartRequest, MAX_TITLE_CHARS,
 };
 
 pub fn router() -> Router<AppState> {
@@ -61,6 +61,8 @@ struct StartBody {
     agent: String,
     mode: String,
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     title: Option<String>,
 }
 
@@ -89,19 +91,26 @@ async fn start(
 }
 
 /// `body` as a [`StartRequest`], once its fields hold: the session ID is a
-/// UUID v4, lowercase and hyphenated; each choice's ID is there, without
-/// control characters, and at most [`MAX_CHOICE_ID_LEN`] bytes; the title,
+/// UUID v4, lowercase and hyphenated; each choice's ID can be one
+/// ([`is_choice_id`]), the model's only when the body names one; the title,
 /// trimmed, is at most [`MAX_TITLE_CHARS`] characters, and an empty one is
 /// none.
 fn start_request(body: StartBody) -> Result<StartRequest, &'static str> {
     if !is_start_session_id(&body.session_id) {
         return Err("The session ID must be a UUID v4");
     }
-    let choice_ok = |id: &str| {
-        !id.is_empty() && id.len() <= MAX_CHOICE_ID_LEN && !id.chars().any(char::is_control)
-    };
-    if !(choice_ok(&body.repository) && choice_ok(&body.agent) && choice_ok(&body.mode)) {
+    if ![&body.repository, &body.agent, &body.mode]
+        .into_iter()
+        .all(|id| is_choice_id(id))
+    {
         return Err("Pick a repository, an agent and a mode");
+    }
+    if body
+        .model
+        .as_deref()
+        .is_some_and(|model| !is_choice_id(model))
+    {
+        return Err("Pick one of the agent's models");
     }
     let title = body
         .title
@@ -118,6 +127,7 @@ fn start_request(body: StartBody) -> Result<StartRequest, &'static str> {
         repository: body.repository,
         agent: body.agent,
         mode: body.mode,
+        model: body.model,
         title,
     })
 }

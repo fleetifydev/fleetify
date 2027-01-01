@@ -2,8 +2,8 @@
  * Session backends: other places whose sessions this app lists and shows
  * (`GET /api/session-backends`; the backend's side is
  * crates/fleetify-backend/src/session_backends.rs), and, where a session's
- * capabilities allow it, writes to, answers, interrupts and stops, and where
- * a backend offers it, starts.
+ * capabilities allow it, writes to, answers, interrupts, stops and switches to
+ * another model, and where a backend offers it, starts.
  *
  * A backend's session has one opaque ID, `<backend id>~<session id>`, in the
  * routes and here; a local session's ID is a UUID and never holds a `~`.
@@ -56,6 +56,8 @@ export interface SessionCapabilities {
   compose: boolean;
   /** Answering its prompts: their buttons. */
   answer: boolean;
+  /** Switching the model its next turns run on: the composer's picker. */
+  model: boolean;
   /** Its git, diff, pull request and file panels. */
   files: boolean;
   /** Fleet seeing or steering it. */
@@ -66,12 +68,12 @@ export interface SessionCapabilities {
 
 /** A local session's: everything. */
 export const LOCAL_CAPABILITIES: SessionCapabilities = Object.freeze({
-  compose: true, answer: true, files: true, fleet: true, memory: true,
+  compose: true, answer: true, model: true, files: true, fleet: true, memory: true,
 });
 
 /** Nothing: the session is only shown. */
 export const NO_CAPABILITIES: SessionCapabilities = Object.freeze({
-  compose: false, answer: false, files: false, fleet: false, memory: false,
+  compose: false, answer: false, model: false, files: false, fleet: false, memory: false,
 });
 
 export type BackendState = "connected" | "connecting" | "unreachable";
@@ -88,6 +90,9 @@ export interface BackendSession {
   title: string;
   /** The agent it runs, by the tool name a local session's `tool` holds. */
   agent: string;
+  /** The ID of the model its next turn runs on; null when its backend doesn't
+   *  say. */
+  model: string | null;
   /** The runtime's state: `idle`, `running`, `waiting_approval`, … */
   state: string;
   updatedAt: string;
@@ -112,6 +117,7 @@ function parseCapabilities(raw: unknown): SessionCapabilities {
   return {
     compose: r.compose === true,
     answer: r.answer === true,
+    model: r.model === true,
     files: r.files === true,
     fleet: r.fleet === true,
     memory: r.memory === true,
@@ -135,6 +141,7 @@ function parseSession(raw: unknown): BackendSession | null {
     id,
     title: str(r.title),
     agent: str(r.agent),
+    model: str(r.model) || null,
     state: str(r.state) || "idle",
     updatedAt: str(r.updated_at),
     capabilities: parseCapabilities(r.capabilities),
@@ -234,25 +241,35 @@ export function isStoppedState(state: string): boolean {
   return state === "stopped";
 }
 
-/** The backend session `id`'s state, as its stream just told it, in the
- *  listing at once, ahead of the next poll. A listing asked for before the
- *  change can't undo it; the next one asked for after replaces it as usual.
- *  A session the listing doesn't hold yet is left to the poll. */
-export function noteBackendState(id: string, state: string): void {
+/** What the backend session `id`'s stream just told of it, in the listing at
+ *  once, ahead of the next poll. A listing asked for before the change can't
+ *  undo it; the next one asked for after replaces it as usual. A session the
+ *  listing doesn't hold yet is left to the poll. */
+function noteListed<K extends "state" | "model">(id: string, key: K, value: BackendSession[K]): void {
   const backend = backendIdOf(id);
   if (!backend) return;
-  const listed = useSessionBackendsStore.getState().backends
-    .find((b) => b.id === backend)?.sessions.find((x) => x.id === id);
-  if (!listed || listed.state === state) return;
-  // A listing asked for before this frame may still hold the old state:
+  const listed = backendSessionOf(useSessionBackendsStore.getState().backends, id);
+  if (!listed || listed[key] === value) return;
+  // A listing asked for before this frame may still hold the old value:
   // only one asked for after it may write.
   latest++;
   useSessionBackendsStore.setState((s) => ({
     backends: s.backends.map((b) => b.id !== backend ? b : {
       ...b,
-      sessions: b.sessions.map((x) => x.id === id && x.state !== state ? { ...x, state } : x),
+      sessions: b.sessions.map((x) => x.id === id ? { ...x, [key]: value } : x),
     }),
   }));
+}
+
+/** The state of the backend session `id`, as its stream just told it. */
+export function noteBackendState(id: string, state: string): void {
+  noteListed(id, "state", state);
+}
+
+/** The model the backend session `id`'s next turn runs on, as its stream
+ *  just told it. */
+export function noteBackendModel(id: string, model: string): void {
+  noteListed(id, "model", model);
 }
 
 /** Puts `session`, which its backend just answered, in the listing at once,
@@ -276,7 +293,12 @@ export interface Choice {
 }
 
 export interface AgentChoice extends Choice {
+  /** Its tool name, as `BackendSession.agent` gives it. */
+  tool: string;
+  /** The first one is the default. */
   modes: Choice[];
+  /** The first one is the default; none when the backend offers no choice. */
+  models: Choice[];
 }
 
 /** What a new session on a backend can be started with. */
@@ -309,7 +331,13 @@ export function parseBackendChoices(raw: unknown): BackendChoices {
     ? r.agents.flatMap((a): AgentChoice[] => {
       const choice = parseChoice(a);
       if (!choice) return [];
-      return [{ ...choice, modes: parseChoices((a as Record<string, unknown>).modes) }];
+      const offered = a as Record<string, unknown>;
+      return [{
+        ...choice,
+        tool: str(offered.tool),
+        modes: parseChoices(offered.modes),
+        models: parseChoices(offered.models),
+      }];
     })
     : [];
   const c = r.capacity && typeof r.capacity === "object" ? r.capacity as Record<string, unknown> : null;
@@ -336,6 +364,8 @@ export interface StartChoices {
   repository: string;
   agent: string;
   mode: string;
+  /** Left out, the session runs on the agent's default. */
+  model?: string;
   title?: string;
 }
 
@@ -391,6 +421,7 @@ export async function startBackendSession(
     repository: picked.repository,
     agent: picked.agent,
     mode: picked.mode,
+    ...(picked.model ? { model: picked.model } : {}),
     ...(picked.title?.trim() ? { title: picked.title.trim() } : {}),
   });
   let res: Response;

@@ -174,6 +174,13 @@ export const STOP_REFUSED = "Not stopped: Fleetify wasn't ready. Stop it again."
 /** Another backend's session that can't be stopped from here (now). */
 export const STOP_UNSUPPORTED = "Not stopped: the session can't be stopped from here right now.";
 
+/** What the chat says about a model switch another backend's session didn't
+ *  make. */
+export const MODEL_EXPIRED = "Model not switched: the connection was down for too long. Pick it again.";
+export const MODEL_REFUSED = "Model not switched: the session doesn't take that model right now.";
+/** The backend couldn't be reached in time. It may still get the switch. */
+export const MODEL_UNCONFIRMED = "Model switch not confirmed: the connection is down. It may still go through once the connection is back.";
+
 /** How long Enhance waits for its rewrite. */
 export const ENHANCE_TIMEOUT_MS = 30_000;
 

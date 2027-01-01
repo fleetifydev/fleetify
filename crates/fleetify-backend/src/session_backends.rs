@@ -15,8 +15,8 @@
 //! - `GET /api/sessions/{id}/messages` answers with the backend's history
 //!   ([`SessionBackends::messages`]);
 //! - `/ws/sessions` follows it with the backend's frames
-//!   ([`SessionBackends::subscribe`]), and hands its send, interrupt and
-//!   prompt-answer frames to the backend as commands
+//!   ([`SessionBackends::subscribe`]), and hands its send, interrupt,
+//!   prompt-answer and model-switch frames to the backend as commands
 //!   ([`SessionBackends::command`]) when the session's capabilities allow
 //!   them; it refuses every other command;
 //! - `POST /api/sessions/{id}/stop` stops it through its backend, and every
@@ -50,9 +50,9 @@ mod registry;
 
 pub use display_only::{refuse_display_only_requests, refuses, DisplayOnly, Sink, Taken};
 pub use registry::{
-    is_backend_session_id, is_start_session_id, local_session_routes_only, BackendSessionId,
-    SessionBackends, MAX_BACKEND_ID_LEN, MAX_CHOICE_ID_LEN, MAX_SESSION_ID_LEN, MAX_TITLE_CHARS,
-    SEPARATOR,
+    is_backend_session_id, is_choice_id, is_start_session_id, local_session_routes_only,
+    BackendSessionId, SessionBackends, MAX_BACKEND_ID_LEN, MAX_CHOICE_ID_LEN, MAX_SESSION_ID_LEN,
+    MAX_TITLE_CHARS, SEPARATOR,
 };
 
 /// Another place sessions live, which the app shows, and writes to where the
@@ -107,6 +107,8 @@ pub trait SessionBackend: Send + Sync + 'static {
     /// its `seq`; a `resync` (an `init` without `model`) starts over again.
     /// `session_id` may be left out or be the backend's own: each frame
     /// carries the session's full ID instead, and `"display_only": true`.
+    /// A `model_changed` (`{"type":"model_changed","model"}`) says which
+    /// model the session's next turn runs on, once that changed.
     /// When the stream ends, the window is told, and subscribes again from
     /// the last frame it has.
     async fn subscribe(
@@ -116,8 +118,9 @@ pub trait SessionBackend: Send + Sync + 'static {
     ) -> Result<FrameStream, BackendError>;
 
     /// The choices a new session on this backend offers: where it works,
-    /// which agent runs it and in which mode, and, when the backend counts
-    /// them, how many sessions it can run.
+    /// which agent runs it, in which mode and on which model, and, when the
+    /// backend counts them, how many sessions it can run. A session that is
+    /// already there switches among its agent's models.
     async fn describe(&self) -> Result<DisplayOnly<BackendChoices>, BackendError> {
         Err(BackendError::Unsupported)
     }
@@ -140,7 +143,8 @@ pub trait SessionBackend: Send + Sync + 'static {
     ///
     /// The app asks only for what the session's capabilities allow:
     /// [`SessionCapabilities::compose`] for a send, an interrupt or a stop,
-    /// [`SessionCapabilities::answer`] for an answer. What comes of the
+    /// [`SessionCapabilities::answer`] for an answer,
+    /// [`SessionCapabilities::model`] for a model switch. What comes of the
     /// command (its `command_accepted`, the turn it starts, the prompt it
     /// resolves) arrives as frames on the session's subscription, as for a
     /// local session.
@@ -180,6 +184,9 @@ pub struct BackendSession {
     pub title: DisplayOnly<String>,
     /// The agent it runs, by the tool name a local session's `tool` holds.
     pub agent: String,
+    /// The model its next turn runs on, by its [`Choice::id`] among the
+    /// agent's models, when the backend says.
+    pub model: Option<String>,
     pub state: SessionState,
     pub updated_at: DateTime<Utc>,
     pub capabilities: SessionCapabilities,
@@ -187,7 +194,7 @@ pub struct BackendSession {
 
 /// What the app may do with a session. A local session may do all of it
 /// ([`SessionCapabilities::LOCAL`]); a backend's session, what its backend
-/// says, of what the app serves for one (`compose` and `answer`). The
+/// says, of what the app serves for one (`compose`, `answer` and `model`). The
 /// renderer hides what a session can't do, and the app refuses it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct SessionCapabilities {
@@ -195,6 +202,8 @@ pub struct SessionCapabilities {
     pub compose: bool,
     /// Answering its prompts.
     pub answer: bool,
+    /// Switching the model its next turns run on.
+    pub model: bool,
     /// Its git, diff, pull request and file panels.
     pub files: bool,
     /// Fleet seeing or steering it.
@@ -208,6 +217,7 @@ impl SessionCapabilities {
     pub const LOCAL: Self = Self {
         compose: true,
         answer: true,
+        model: true,
         files: true,
         fleet: true,
         memory: true,
@@ -217,6 +227,7 @@ impl SessionCapabilities {
     pub const NONE: Self = Self {
         compose: false,
         answer: false,
+        model: false,
         files: false,
         fleet: false,
         memory: false,
@@ -238,7 +249,7 @@ pub struct MessagesPage {
 pub struct BackendChoices {
     /// Where a session can work.
     pub repositories: Vec<Choice>,
-    /// The agents that can run it, each with its modes.
+    /// The agents that can run it, each with its modes and models.
     pub agents: Vec<AgentChoice>,
     /// How many sessions the backend can run, when it counts them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,12 +263,20 @@ pub struct Choice {
     pub label: String,
 }
 
-/// An agent a new session can run, and the modes it runs in.
+/// An agent a new session can run, with the modes it runs in and the models
+/// it runs on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentChoice {
     pub id: String,
     pub label: String,
+    /// The agent's tool name, as [`BackendSession::agent`] gives it for a
+    /// session it runs: how a session finds its agent's models here.
+    pub tool: String,
+    /// The first one is the default.
     pub modes: Vec<Choice>,
+    /// The first one is the default. Empty when the backend offers no
+    /// choice: a start then names none.
+    pub models: Vec<Choice>,
 }
 
 /// How many sessions a backend can run at once, how many run, and how many
@@ -281,6 +300,9 @@ pub struct StartRequest {
     pub agent: String,
     /// One of that agent's modes, by [`Choice::id`].
     pub mode: String,
+    /// One of that agent's models, by [`Choice::id`]; none runs it on the
+    /// agent's default.
+    pub model: Option<String>,
     /// The title the person gave it, if any: theirs, for the backend only.
     pub title: Option<String>,
 }
@@ -293,6 +315,7 @@ impl fmt::Debug for StartRequest {
             .field("repository", &self.repository)
             .field("agent", &self.agent)
             .field("mode", &self.mode)
+            .field("model", &self.model)
             .field("title", &self.title.as_ref().map(|_| ".."))
             .finish()
     }
@@ -335,6 +358,10 @@ pub enum CommandKind {
         digest: String,
         decision: Decision,
     },
+    /// Runs the session's next turns on `model`, one of its agent's models
+    /// by [`Choice::id`]. The turn in flight keeps its own. The backend says
+    /// so with a `model_changed` frame once it did.
+    SwitchModel { model: String },
 }
 
 /// Shows the kind and the prompt's ID, never what the person wrote.
@@ -353,6 +380,9 @@ impl fmt::Debug for CommandKind {
                 .field("prompt_id", prompt_id)
                 .field("decision", decision)
                 .finish_non_exhaustive(),
+            Self::SwitchModel { model } => {
+                f.debug_struct("SwitchModel").field("model", model).finish()
+            }
         }
     }
 }

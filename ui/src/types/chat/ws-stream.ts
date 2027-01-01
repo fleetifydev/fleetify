@@ -107,6 +107,8 @@ export interface WSError {
   /** The command that failed, when the error is about one: another
    *  backend's session couldn't carry it out. */
   command_id?: string;
+  /** That backend couldn't be reached: the command may still land. */
+  unreachable?: boolean;
 }
 
 export interface WSAuthRequired {

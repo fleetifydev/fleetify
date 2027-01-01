@@ -1,10 +1,11 @@
 /**
  * Sidebar → a session backend's "New session": the picker that starts a
- * session there (`lib/session-backends.ts`). The repository, the agent and
- * the agent's mode are picked among the choices the backend offers
+ * session there (`lib/session-backends.ts`). The repository, the agent, and
+ * the agent's mode and model are picked among the choices the backend offers
  * (`GET /api/session-backends/{backend}/choices`), never typed: a
  * repository or an agent that is the only one offered is picked already,
- * and so is an agent's first mode, its default. The only
+ * and so are an agent's first mode and first model, its defaults. An agent
+ * without models to pick runs on whatever its backend gives it. The only
  * free text is an optional title, which goes to the backend and nowhere
  * else. On confirm the session starts (`startBackendSession`, which retries
  * with the ID this dialog made for it) and opens, where the person writes
@@ -131,9 +132,10 @@ function onlyOne(choices: Choice[]): string | null {
   return choices.length === 1 ? choices[0]!.id : null;
 }
 
-/** An agent's first mode, which is its default; none when it offers none. */
-function defaultMode(modes: Choice[]): string | null {
-  return modes[0]?.id ?? null;
+/** The first of an agent's modes or models, which is its default; none when
+ *  it offers none. */
+function defaultOf(choices: Choice[] | undefined): string | null {
+  return choices?.[0]?.id ?? null;
 }
 
 export function NewBackendSessionDialog({ backend, onClose }: {
@@ -145,6 +147,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
   const [repository, setRepository] = useState<string | null>(null);
   const [agent, setAgent] = useState<string | null>(null);
   const [mode, setMode] = useState<string | null>(null);
+  const [model, setModel] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -170,9 +173,10 @@ export function NewBackendSessionDialog({ backend, onClose }: {
         if (cancelled) return;
         setChoices(offered);
         setRepository(onlyOne(offered.repositories));
-        const only = offered.agents.length === 1 ? offered.agents[0]! : null;
+        const only = offered.agents.length === 1 ? offered.agents[0] : undefined;
         setAgent(only?.id ?? null);
-        setMode(only ? defaultMode(only.modes) : null);
+        setMode(defaultOf(only?.modes));
+        setModel(defaultOf(only?.models));
       })
       .catch(() => { if (!cancelled) setLoadFailed(true); });
     return () => { cancelled = true; };
@@ -180,7 +184,7 @@ export function NewBackendSessionDialog({ backend, onClose }: {
 
   const agentChoice = choices?.agents.find((a) => a.id === agent) ?? null;
   const picks = repository !== null && agent !== null && mode !== null
-    ? { repository, agent, mode, title }
+    ? { repository, agent, mode, title, ...(model ? { model } : {}) }
     : null;
   const ready = (uncertain !== null || picks !== null) && !busy;
 
@@ -240,11 +244,15 @@ export function NewBackendSessionDialog({ backend, onClose }: {
             onPick={(id) => {
               setAgent(id);
               const picked = choices.agents.find((a) => a.id === id);
-              setMode(picked ? defaultMode(picked.modes) : null);
+              setMode(defaultOf(picked?.modes));
+              setModel(defaultOf(picked?.models));
             }}
           />
           {agentChoice && (
             <Choices label="Mode" choices={agentChoice.modes} picked={mode} onPick={setMode} disabled={fixed} />
+          )}
+          {agentChoice && agentChoice.models.length > 0 && (
+            <Choices label="Model" choices={agentChoice.models} picked={model} onPick={setModel} disabled={fixed} />
           )}
           <div style={groupLabel}>Title</div>
           <input
