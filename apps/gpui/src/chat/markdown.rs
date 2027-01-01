@@ -31,16 +31,36 @@ const INDENT: f32 = 20.0;
 
 /// `text` as blocks.
 pub fn markdown(text: &SharedString, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
-    let content = ink.read(text);
-    let writer = Writer {
-        content: &content,
-        notes: content.notes(),
-        source: text,
-        ink,
-        beside: Cell::default(),
-    };
+    let (content, blocks) = ink.read(text);
+    let ink = &ink.with_wides(blocks.wides());
+    let mut flows = Vec::new();
     let top: Vec<_> = content.blocks().map(|(at, _)| at).collect();
-    let flows = writer.blocks(&top, ink.width, Around::Page, window, cx);
+    let mut rest = &top[..];
+    while let Some(&first) = rest.first() {
+        let is_inline = |at: &&usize| is_inline(&content.nodes[**at].kind);
+        let inline = rest.iter().take_while(is_inline).count();
+        // Text that stands in no paragraph goes on to the next block.
+        let (now, others) = rest.split_at(inline.max(1));
+        rest = others;
+        let (content, source, notes) = (content.clone(), text.clone(), blocks.clone());
+        let now = now.to_vec();
+        let make = move |ink: &Ink, window: &mut Window, cx: &mut App| {
+            let writer = Writer {
+                content: &content,
+                notes: notes.notes(),
+                source: &source,
+                ink,
+                beside: Cell::default(),
+            };
+            let mut flows = writer.blocks(&now, ink.width, Around::Page, window, cx);
+            flows.pop()
+        };
+        flows.extend(if inline > 0 {
+            make(ink, window, cx)
+        } else {
+            blocks.block(first, ink, window, cx, make)
+        });
+    }
     let flow = stacked(flows, ink.palette.scale);
     if !ink.measure.is_serif {
         return flow;
@@ -60,7 +80,7 @@ enum Around {
 struct Writer<'a> {
     content: &'a Content,
     /// The blocks that footnotes lead to.
-    notes: Vec<(usize, String)>,
+    notes: &'a [(usize, String)],
     /// The text itself, which tells its footnotes from another's.
     source: &'a SharedString,
     ink: &'a Ink,
@@ -882,8 +902,13 @@ pub fn wide(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let kept = window.use_keyed_state(ink.id("wide kept"), cx, |_, _| Sideways::default());
-    let kept = kept.read(cx).clone();
+    let kept = if let Some(wides) = &ink.wides {
+        let (_, place) = ink.key();
+        wides.borrow_mut().entry(place).or_default().clone()
+    } else {
+        let kept = window.use_keyed_state(ink.id("wide kept"), cx, |_, _| Sideways::default());
+        kept.read(cx).clone()
+    };
     let area = kept
         .area(ink.id("wide"))
         .w_full()

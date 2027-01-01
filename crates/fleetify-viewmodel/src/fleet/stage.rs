@@ -500,6 +500,11 @@ impl<R: Fn(&str, bool) -> f64> Stage<R> {
             && at.y + at.h > -MARGIN
     }
 
+    /// Whether a node has come in. Until then it grows a little with every frame.
+    pub fn has_come(&self, node: &Node) -> bool {
+        self.motion.is_shown(node)
+    }
+
     /// Where a node is drawn while the camera is at `camera`, with how large
     /// and how strong. `None` for one that isn't to be seen.
     pub fn drawn(&self, node: &Node, camera: (f64, f64, f64), now: f64) -> Option<Drawn> {

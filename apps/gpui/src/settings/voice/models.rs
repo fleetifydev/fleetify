@@ -1,4 +1,4 @@
-//! The Whisper models on this computer, and those on their way to it, as the
+//! The models on this computer, and those on their way to it, as the
 //! window shows them. They come on while the settings are closed.
 
 use fleetify_host::voice::{Whisper, WhisperModels};

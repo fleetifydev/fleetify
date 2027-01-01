@@ -15,6 +15,7 @@ use image::{Frame, RgbaImage};
 use crate::assets::{brand_logo, logo_file};
 use crate::theme::palette;
 use crate::ui::icon::paint_svg;
+use crate::ui::text::is_growing;
 
 /// How a logo is drawn.
 #[derive(Clone, Copy)]
@@ -142,6 +143,9 @@ fn rendered(svg: &[u8], pixels: u32, cx: &App) -> Option<Arc<RenderImage>> {
     let scale = scale * (pixels as f32 + 0.01) / across;
     renderer.render_single_frame(svg, scale).ok()
 }
+
+/// How many pixels a logo that grows does with each size it is drawn in.
+const STEP: u32 = 8;
 
 /// From how many pixels on the part of one that is cut off doesn't matter.
 const SURE: f32 = 100.0;
@@ -272,10 +276,18 @@ impl Element for Logo {
             Art::Themed { dark, light } => palette(window, cx).pick(dark, light),
         };
         let scale = window.scale_factor();
-        let Some(image) = drawn(file, (self.size * scale).round() as u32, cx) else {
+        let across = (self.size * scale).round().max(1.0) as u32;
+        // While it grows, one that is a little larger does, made smaller.
+        let made = if is_growing() {
+            across.next_multiple_of(STEP)
+        } else {
+            across
+        };
+        let Some(image) = drawn(file, made, cx) else {
             return;
         };
         let pixels = image.size(0);
+        let scale = scale * made as f32 / across as f32;
         let own = size(
             px(pixels.width.0 as f32 / scale),
             px(pixels.height.0 as f32 / scale),

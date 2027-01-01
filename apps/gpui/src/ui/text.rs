@@ -1,15 +1,15 @@
 //! Text as Chromium sets it: with letter-spacing, and on the same baseline
 //! (docs/native/adr/0009-design-and-motion-tokens.md).
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::panic::Location;
 use std::sync::Arc;
 
 use fleetify_tokens::typography::body;
 use gpui::{
-    point, px, relative, size, AlignSelf, App, Bounds, Display, Element, ElementId, Font,
-    FontFeatures, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString,
-    Style, Styled, TextAlign, TextRun, Window, WindowTextSystem,
+    point, px, relative, size, AlignSelf, AnyElement, App, Bounds, Display, Element, ElementId,
+    Font, FontFeatures, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels,
+    Point, SharedString, Style, Styled, TextAlign, TextRun, Window, WindowTextSystem,
 };
 
 use crate::assets::FAMILY;
@@ -81,7 +81,93 @@ impl Label {
     }
 }
 
+thread_local! {
+    /// Whether what is drawn now changes its size with every frame ([`growing`]).
+    static GROWS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `child`, whose texts and logos change their size with every frame while it
+/// `grows`. Each size of a letter or a logo has to be drawn once before it can be
+/// shown, so they go in steps until it rests. Where the letters stand stays exact:
+/// that is found once, at one size, and goes along with the text's.
+pub fn growing(grows: bool, child: impl IntoElement) -> Growing {
+    Growing {
+        grows,
+        child: child.into_any_element(),
+    }
+}
+
+/// Whether what is drawn now is in something that [`growing`] says grows.
+pub(super) fn is_growing() -> bool {
+    GROWS.get()
+}
+
+pub struct Growing {
+    grows: bool,
+    child: AnyElement,
+}
+
+impl Growing {
+    fn with<T>(&mut self, draw: impl FnOnce(&mut AnyElement) -> T) -> T {
+        let before = GROWS.replace(self.grows);
+        let drawn = draw(&mut self.child);
+        GROWS.set(before);
+        drawn
+    }
+}
+
+impl Element for Growing {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.with(|child| child.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with(|child| {
+            child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with(|child| child.paint(window, cx));
+    }
+}
+
 /// The text style where an element is.
+#[derive(Clone, PartialEq)]
 pub(super) struct Setting {
     pub run: TextRun,
     pub size: Pixels,
@@ -89,9 +175,24 @@ pub(super) struct Setting {
     pub spacing: Pixels,
     /// The window's device pixels in one of ours.
     pub scale: f32,
+    /// Whether its letters go in steps of their size ([`growing`]).
+    pub steps: bool,
 }
 
 impl Setting {
+    /// The size at which a text that grows is set.
+    const ANY: Pixels = px(16.0);
+
+    /// The size that its letters are drawn in.
+    pub fn letters(&self) -> Pixels {
+        const STEP: f32 = 0.5;
+        if self.steps {
+            px((f32::from(self.size) / STEP).round().max(1.0) * STEP)
+        } else {
+            self.size
+        }
+    }
+
     pub fn here(spacing: f32, tabular: bool, window: &Window) -> Self {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
@@ -115,6 +216,7 @@ impl Setting {
                 .to_pixels(style.font_size, window.rem_size()),
             spacing: size * spacing,
             scale: window.scale_factor(),
+            steps: GROWS.get(),
         }
     }
 
@@ -127,10 +229,15 @@ impl Setting {
             len: text.len(),
             ..self.run.clone()
         };
-        let line =
-            window
-                .text_system()
-                .shape_line(SharedString::new(text), self.size, &[run], None);
+        // GPUI keeps the lines of the last frame, each at its size.
+        let (size, more) = if self.steps {
+            (Self::ANY, self.size / Self::ANY)
+        } else {
+            (self.size, 1.0)
+        };
+        let line = window
+            .text_system()
+            .shape_line(SharedString::new(text), size, &[run], None);
         let glyphs: Vec<_> = line
             .runs
             .iter()
@@ -139,15 +246,15 @@ impl Setting {
             .map(|(nth, (font, glyph))| Glyph {
                 font,
                 id: glyph.id,
-                at: glyph.position + point(self.spacing * nth as f32, px(0.0)),
+                at: glyph.position * more + point(self.spacing * nth as f32, px(0.0)),
                 index: glyph.index,
                 emoji: glyph.is_emoji,
             })
             .collect();
         Set {
-            width: line.width + self.spacing * glyphs.len() as f32,
-            above: (f32::from(line.ascent) * self.scale).round(),
-            below: (f32::from(line.descent) * self.scale).round(),
+            width: line.width * more + self.spacing * glyphs.len() as f32,
+            above: (f32::from(line.ascent) * more * self.scale).round(),
+            below: (f32::from(line.descent) * more * self.scale).round(),
             glyphs,
         }
     }
@@ -181,19 +288,23 @@ impl Setting {
     }
 
     pub fn paint(&self, glyphs: &[Glyph], from: Point<Pixels>, window: &mut Window) {
-        for glyph in glyphs {
-            let at = from + glyph.at;
-            // It was shaped with this font, so the only failure is a full
-            // atlas; the frame then lacks a letter.
-            let painted = if glyph.emoji {
-                window.paint_emoji(at, glyph.font, glyph.id, self.size)
-            } else {
-                window.paint_glyph(at, glyph.font, glyph.id, self.size, self.color())
-            };
-            if let Err(error) = painted {
-                tracing::debug!(%error, "couldn't draw a letter");
+        // In a layer, the letters are put in order once, not one by one.
+        let size = self.letters();
+        window.paint_layer(|window| {
+            for glyph in glyphs {
+                let at = from + glyph.at;
+                // It was shaped with this font, so the only failure is a full
+                // atlas; the frame then lacks a letter.
+                let painted = if glyph.emoji {
+                    window.paint_emoji(at, glyph.font, glyph.id, size)
+                } else {
+                    window.paint_glyph(at, glyph.font, glyph.id, size, self.color())
+                };
+                if let Err(error) = painted {
+                    tracing::debug!(%error, "couldn't draw a letter");
+                }
             }
-        }
+        });
     }
 }
 

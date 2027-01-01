@@ -23,7 +23,9 @@ fleetify-host.workspace = true
 uniffi.workspace = true
 
 [features]
-default = ["local-whisper"]
+default = ["local-whisper", "local-tinyasr"]
 # Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
 # takes CMake, a C++ compiler and libclang.
 local-whisper = ["fleetify-desktop/local-whisper"]
+# A smaller model beside Whisper, for one language at a time. It is Rust alone.
+local-tinyasr = ["fleetify-desktop/local-tinyasr"]

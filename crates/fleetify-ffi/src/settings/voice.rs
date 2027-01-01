@@ -1,8 +1,9 @@
 //! What Settings → Voice shows: what writes down what is said, in which
-//! language, the user's own keys for it, and the Whisper models on this
-//! computer. Keys go one way, to the keychain, and none is ever noted.
+//! language, the user's own keys for it, and the models of Whisper and TinyASR
+//! on this computer. Keys go one way, to the keychain, and none is ever noted.
 
 use fleetify_host::provider_changes::NOT_SAVED;
+use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::voice::{self, Whisper, WhisperModels};
 use fleetify_viewmodel::settings::voice as vm;
 use fleetify_viewmodel::settings::voice::{Models, VoicePrefs, LANGUAGES};
@@ -18,7 +19,7 @@ pub enum VoiceEngine {
     Cloud,
     /// A provider, with the user's key.
     OwnKey,
-    /// Whisper on this computer.
+    /// Whisper or TinyASR on this computer.
     Local,
 }
 
@@ -151,8 +152,11 @@ pub enum VoiceKeyChange {
 pub enum WhisperState {
     /// This build can't run any.
     Unsupported,
+    /// Those that know the language that was picked.
     Offered {
         models: Vec<WhisperModel>,
+        /// What to know before one is picked.
+        note: Option<String>,
     },
 }
 
@@ -169,11 +173,12 @@ pub struct WhisperModel {
     pub error: Option<String>,
 }
 
-fn whisper_state(now: &Whisper) -> Option<WhisperState> {
-    let Models::Offered(models) = now.models.as_ref()? else {
+fn whisper_state(now: &Whisper, language: &str) -> Option<WhisperState> {
+    let offered = now.models.as_ref()?;
+    if *offered == Models::Unsupported {
         return Some(WhisperState::Unsupported);
-    };
-    let models = models.iter().map(|model| WhisperModel {
+    }
+    let models = offered.knowing(language).map(|model| WhisperModel {
         id: model.id.clone(),
         name: model.name.clone(),
         size: format!("{} MB", model.size_mb),
@@ -183,6 +188,7 @@ fn whisper_state(now: &Whisper) -> Option<WhisperState> {
     });
     Some(WhisperState::Offered {
         models: models.collect(),
+        note: offered.note(language).map(str::to_owned),
     })
 }
 
@@ -191,6 +197,8 @@ fn whisper_state(now: &Whisper) -> Option<WhisperState> {
 #[derive(uniffi::Object)]
 pub struct WhisperModelsUpdates {
     models: WhisperModels,
+    /// The language that was picked is in it.
+    remembered: UiStateStore,
     /// Held by whoever waits for the next one.
     changes: tokio::sync::Mutex<watch::Receiver<Whisper>>,
     closed: Notify,
@@ -236,13 +244,18 @@ impl Core {
     pub fn pick_voice_engine(&self, engine: VoiceEngine) -> VoiceSettings {
         let whisper = self.whisper.watch();
         let whisper = whisper.borrow();
-        let here = whisper.models.as_ref().map(Models::downloaded);
+        let language = self.remembered.get().voice.language;
+        let here = whisper.models.as_ref();
+        let here = here.map(|models| models.downloaded(&language));
         let here = here.unwrap_or_default();
         self.change_voice(|prefs| prefs.switch_to(engine.into(), &here))
     }
 
+    /// Picks a language, and the model for it where each has its own.
     pub fn pick_voice_language(&self, code: String) -> VoiceSettings {
-        self.change_voice(|prefs| prefs.language = code)
+        let whisper = self.whisper.watch();
+        let whisper = whisper.borrow();
+        self.change_voice(|prefs| prefs.pick_language(code, whisper.models.as_ref()))
     }
 
     /// Picks a provider, and its first model unless one of its own is picked.
@@ -281,6 +294,7 @@ impl Core {
         let updates = WhisperModelsUpdates {
             changes: tokio::sync::Mutex::new(models.watch()),
             models: models.clone(),
+            remembered: self.remembered.clone(),
             closed: Notify::new(),
         };
         self.link.handle().spawn(async move { models.read().await });
@@ -308,9 +322,11 @@ impl Core {
 
 #[uniffi::export]
 impl WhisperModelsUpdates {
-    /// Nothing until they were looked for once.
+    /// Those for the language that is picked now. Nothing until they were
+    /// looked for once.
     pub fn now(&self) -> Option<WhisperState> {
-        whisper_state(&self.models.watch().borrow())
+        let language = self.remembered.get().voice.language;
+        whisper_state(&self.models.watch().borrow(), &language)
     }
 
     /// Returns when there may be something new to look at: true, or false once

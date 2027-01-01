@@ -8,6 +8,7 @@ mod details;
 mod draft_menu;
 mod given;
 pub mod header;
+mod in_sight;
 pub(crate) mod ink;
 pub(crate) mod landing;
 pub(crate) mod markdown;

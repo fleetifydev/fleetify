@@ -8,7 +8,8 @@ final class VoiceModel {
     /// What there is to pick from.
     let choices: VoiceChoices
     private(set) var settings: VoiceSettings
-    /// The models for this computer. Nothing until they were looked for once.
+    /// The models for this computer and the picked language. Nothing until they
+    /// were looked for once.
     private(set) var whisper: WhisperState?
     let language: Choices
     /// Names and words to listen for. `CodeArea` takes it for closed as `nil`.
@@ -32,7 +33,11 @@ final class VoiceModel {
         updates = core.whisperModels()
         read()
         language.changed = { [weak self] code in
-            self?.settings = core.pickVoiceLanguage(code: code)
+            guard let self else { return }
+            // `settings` alone is the constant above.
+            self.settings = core.pickVoiceLanguage(code: code)
+            // Some models know one language only.
+            read()
         }
     }
 

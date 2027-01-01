@@ -25,7 +25,7 @@ use crate::assets::{mono, system_ui, Icon};
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::faded;
 use crate::ui::icon::icon;
-use crate::ui::text::label;
+use crate::ui::text::{growing, label};
 use crate::ui::tooltip::titled;
 
 const RADIUS: f32 = 14.0;
@@ -94,6 +94,13 @@ fn light(ring: Ring, scale: f32) -> BoxShadow {
 }
 
 impl Cards {
+    /// Whether a node changes its size with every frame: it is still coming in, or
+    /// the map is zoomed.
+    fn grows(&self, node: &Node, cx: &App) -> bool {
+        let scene = self.scene.read(cx);
+        scene.is_zooming() || !scene.stage.has_come(node)
+    }
+
     /// How strong a node is while a filter may leave it out.
     fn strength(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let is_kept = self.scene.read(cx).stage.is_kept(node);
@@ -498,19 +505,23 @@ impl Render for Cards {
         let mut top = None;
         for column in &columns {
             let head = self.head(column, palette, window, cx);
-            nodes.extend(head.map(Div::into_any_element));
+            let grows = self.grows(&Node::Head(column.key.clone()), cx);
+            nodes.extend(head.map(|head| growing(grows, head).into_any_element()));
             for row in &column.rows {
                 let number = numbers.iter().position(|id| *id == row.id);
                 let number = number.map(|at| at + 1).filter(|number| *number <= 9);
                 let card = self.card(&row.id, row.state, number, palette, window, cx);
+                let grows = self.grows(&Node::Card(row.id.clone()), cx);
+                let card = card.map(|card| growing(grows, card).into_any_element());
                 if selected.as_ref() == Some(&row.id) {
                     top = card;
                 } else {
-                    nodes.extend(card.map(Stateful::into_any_element));
+                    nodes.extend(card);
                 }
             }
             let fold = self.fold(column, palette, window, cx);
-            nodes.extend(fold.map(Div::into_any_element));
+            let grows = self.grows(&Node::Fold(column.key.clone()), cx);
+            nodes.extend(fold.map(|fold| growing(grows, fold).into_any_element()));
         }
         let cursor = self.cursor(palette, window, cx);
         let mut looks = self.looks.values();

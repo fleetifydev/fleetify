@@ -105,6 +105,8 @@ pub struct TranscriptView {
     window: usize,
     rows: Vec<Row>,
     list: ListState,
+    /// Where it is in the window, from its top to its end, once it was drawn.
+    page: Option<(Pixels, Pixels)>,
     kept: Rc<Kept>,
     texts: Texts,
     typing: Typing,
@@ -251,6 +253,7 @@ impl TranscriptView {
             window: WINDOW,
             rows,
             list,
+            page: None,
             kept: Rc::default(),
             texts: Texts::default(),
             typing: Typing::default(),
@@ -834,6 +837,7 @@ impl TranscriptView {
             self.column(),
         )
         .read_as(self.reads)
+        .on_page(self.page)
     }
 
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1006,6 +1010,10 @@ impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.go_on(window, cx);
         self.texts.begin();
+        // The list can't be asked while it makes its rows. It has no height before
+        // it is drawn for the first time.
+        let page = self.list.viewport_bounds();
+        self.page = (page.size.height > px(0.0)).then(|| (page.top(), page.bottom()));
         let palette = palette(window, cx);
         let card = hsla(palette.theme.color.surface.card);
         // The messages end in a fade. It is only over them, so that the light in
@@ -1070,7 +1078,8 @@ impl Render for TranscriptView {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if let Some(text) = this.texts.selected() {
-                        menu::open(&cx.entity(), text, event.position, window, cx);
+                        let overlays = this.overlays(cx);
+                        menu::open(&cx.entity(), &overlays, text, event.position, window, cx);
                     }
                 }),
             )

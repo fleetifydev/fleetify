@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::chat::transcript::{Compose, TranscriptView};
+use crate::overlays::Overlays;
 use crate::shell::Cancel;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::pressable;
@@ -32,9 +33,11 @@ impl Focusable for SelectionMenu {
     }
 }
 
-/// Opens the menu for `text`, which is selected in `from`.
+/// Opens the menu for `text`, which is selected in `from`, over the window.
+/// `from` can't be read here: it is being updated by the click that opens it.
 pub fn open(
     from: &Entity<TranscriptView>,
+    overlays: &Entity<Overlays>,
     text: String,
     at: Point<Pixels>,
     window: &mut Window,
@@ -46,7 +49,6 @@ pub fn open(
         at,
         focus: cx.focus_handle(),
     });
-    let overlays = from.read(cx).overlays(cx);
     overlays.update(cx, |overlays, cx| overlays.open_menu(&menu, window, cx));
 }
 

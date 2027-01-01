@@ -9,12 +9,15 @@ struct WhisperModelsView: View {
 
     var body: some View {
         switch voice.whisper {
-        case .offered(let models):
-            VStack(spacing: 5) {
-                ForEach(models, id: \.id) { row($0) }
+        case .offered(let models, let note):
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(spacing: 5) {
+                    ForEach(models, id: \.id) { row($0) }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("On-device model")
+                if let note { VoiceNote(note) }
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("On-device model")
         case .unsupported:
             VoiceNote(
                 """

@@ -41,6 +41,8 @@ use crate::workspace;
 
 /// Of a wheel's notch of three lines, a browser makes 100 px.
 const LINE: f32 = 100.0 / 3.0;
+/// How long after its last step a zoom is over.
+const RESTS: Duration = Duration::from_millis(140);
 
 /// The chat of a session on the map.
 pub(super) struct Followed {
@@ -119,6 +121,10 @@ pub struct Scene {
     since: Since,
     origin: Point<Pixels>,
     settling: Option<Task<()>>,
+    /// How near the map was when it was last drawn.
+    zoom: f64,
+    /// Until the map rests at a zoom.
+    zooming: Option<Task<()>>,
     metering: Task<()>,
     welcoming: Task<()>,
     _looks_around: Task<()>,
@@ -166,6 +172,8 @@ impl Scene {
             since: Since::default(),
             origin: Point::default(),
             settling: None,
+            zoom: 0.0,
+            zooming: None,
             metering: Task::ready(()),
             welcoming: Task::ready(()),
             _looks_around: looks_around,
@@ -195,6 +203,7 @@ impl Scene {
             says,
         } = self.stage.stirred();
         if redraws {
+            self.note_zoom(cx);
             cx.notify();
         }
         if moves {
@@ -209,6 +218,27 @@ impl Scene {
         if let Some(id) = selected.map(str::to_owned) {
             self.dive(Inside::Agent(id), window, cx);
         }
+    }
+
+    /// Sees whether the map comes nearer or goes away. Once it rests, it is drawn
+    /// again as it is to stay.
+    fn note_zoom(&mut self, cx: &mut Context<Self>) {
+        let zoom = self.camera().2;
+        let before = std::mem::replace(&mut self.zoom, zoom);
+        if before == 0.0 || before == zoom {
+            return;
+        }
+        self.zooming = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESTS).await;
+            let _ = this.update(cx, |this, cx| {
+                this.zooming = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn is_zooming(&self) -> bool {
+        self.zooming.is_some()
     }
 
     /// Does something to the map, and sees to what it then asks for.
