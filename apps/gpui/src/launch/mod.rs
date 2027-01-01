@@ -45,6 +45,7 @@ pub use self::banners::{update, warning};
 use self::notification_area::{keeps_running, Asked as AskedAtIcon, Icon};
 use self::stage::Stage;
 use self::way_in::CENTRES;
+use crate::failed_start;
 use crate::state::Core;
 
 /// The window's size at the screens before the app, and at the app itself
@@ -577,9 +578,13 @@ impl Launch {
         });
         cx.spawn(async move |this, cx| {
             let opened = match opened.await {
-                Ok(window) => window.window_id(),
+                Ok(window) => {
+                    failed_start::has_window();
+                    window.window_id()
+                }
                 Err(error) => {
                     tracing::error!(error = format!("{error:#}"), "couldn't open the window");
+                    failed_start::has_no_window(&error);
                     cx.update(|cx| cx.quit());
                     return;
                 }

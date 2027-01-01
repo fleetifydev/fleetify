@@ -2,8 +2,8 @@
 //! clock.
 
 // ── links and files ─────────────────────────────────────────────────────────
-/// What the renderer is told for a link `open_external` won't open:
-/// anything but a web or email link (see `fleetify_backend::open_external`).
+/// What the user is told for a link that isn't opened: anything but a web or
+/// email link (see `fleetify_backend::open_external`).
 pub const LINK_REFUSED: &str = "This link can't be opened: only web and email links are supported.";
 
 pub async fn open_external(url: String) -> serde_json::Value {
@@ -12,6 +12,20 @@ pub async fn open_external(url: String) -> serde_json::Value {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(OpenError::Rejected(_)) => serde_json::json!({ "ok": false, "error": LINK_REFUSED }),
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/// `address` as an app may hand it to the system, or what the user is told when it
+/// may not. Every address that an app opens goes through here, whoever wrote it:
+/// another scheme, or a path, could start a program.
+pub fn link_to_open(address: &str) -> Result<String, &'static str> {
+    match fleetify_backend::open_external::validate_external_url(address) {
+        Ok(url) => Ok(url.into()),
+        Err(refused) => {
+            // Without the address, which may have a token in it.
+            tracing::warn!(%refused, "a link wasn't opened");
+            Err(LINK_REFUSED)
+        }
     }
 }
 
@@ -299,6 +313,66 @@ mod tests {
                 serde_json::json!({ "ok": false, "error": LINK_REFUSED }),
                 "{url:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn a_web_or_mail_link_opens_as_it_is_serialized() {
+        for (address, opens) in [
+            ("https://example.com/a?b=c#d", "https://example.com/a?b=c#d"),
+            ("http://localhost:5173/", "http://localhost:5173/"),
+            ("mailto:hello@example.com", "mailto:hello@example.com"),
+            (
+                "mailto:x@example.com?subject=Hi&body=x",
+                "mailto:x@example.com?subject=Hi&body=x",
+            ),
+            // What a remote or a page was signed in to with.
+            ("https://user:tok@example.com/x", "https://example.com/x"),
+            // PowerShell acts on these, where the app runs under WSL.
+            ("https://x.com/$(calc)", "https://x.com/%24(calc)"),
+        ] {
+            assert_eq!(link_to_open(address).as_deref(), Ok(opens), "{address}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_could_start_a_program_opens() {
+        for address in [
+            // Files, as a URL and as a path.
+            "file:///C:/Windows/System32/calc.exe",
+            "file:///Applications/Calculator.app",
+            "file://server/share/x.exe",
+            r"\\server\share\x.exe",
+            r"C:\Windows\System32\calc.exe",
+            "C:/Windows/System32/calc.exe",
+            "/Applications/Calculator.app",
+            "calc",
+            // A folder that is called as a page on GitHub.
+            "file:///Users/me/Downloads/github.com/owner/Evil.app",
+            r"\\server\github.com\owner\evil.exe",
+            // Other programs' own schemes.
+            "ssh://git@github.com/owner/name.git",
+            "git@github.com:owner/name.git",
+            "ms-msdt:/id x",
+            "search-ms:query=x",
+            "vbscript:x",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            // What a command line could act on.
+            "https://x%22&calc.exe&%22y.com/",
+            "http://$(calc).example/",
+            // Some mail programs attach what these name.
+            "mailto:x@example.com?attach=/home/u/.ssh/id_rsa",
+            "mailto:x@example.com?subject=Hi;attach=/etc/passwd",
+            "https://",
+            "",
+        ] {
+            assert_eq!(link_to_open(address), Err(LINK_REFUSED), "{address:?}");
         }
     }
 }

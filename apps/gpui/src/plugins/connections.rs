@@ -15,7 +15,7 @@ use super::kit::{button, ground, surface, words, Skin};
 use crate::github;
 use crate::settings::parts::{line, small_text, RED};
 use crate::settings::providers::kit::pill;
-use crate::state::{open_page, AppState};
+use crate::state::{open_link, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::tooltip::titled;
 
@@ -87,7 +87,7 @@ impl Connections {
         cx.spawn(async move |this, cx| {
             let Ok(Some(page)) = page.await else { return };
             let _ = this.update(cx, |this, cx| {
-                this.sign_ins.opened(&name, open_page(&page, cx));
+                this.sign_ins.opened(&name, open_link(&page, cx).is_ok());
                 this.catch_up(cx);
             });
         })

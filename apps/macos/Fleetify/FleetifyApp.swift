@@ -12,7 +12,7 @@ struct FleetifyApp: App {
             case .success(let launch):
                 LaunchView(launch: launch)
             case .failure(let error):
-                Text("Fleetify couldn't start: \(reason(of: error))")
+                Text(verbatim: "Fleetify couldn't start: \(reason(of: error))")
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

@@ -3,6 +3,7 @@
 
 use fleetify_client::protocol::Session;
 use serde_json::Value;
+use url::Url;
 
 use super::pulls::Pulls;
 use crate::draft::{self, branches::Branches};
@@ -55,7 +56,7 @@ pub struct Git {
     pub is_repository: bool,
     pub has_commits: bool,
     pub has_remote: bool,
-    /// The page of its remote.
+    /// The page of its remote, if that is on the web.
     pub repository: Option<String>,
     /// Something isn't committed.
     pub is_dirty: bool,
@@ -80,7 +81,7 @@ impl Git {
             is_repository,
             has_commits,
             has_remote: !said["remoteHttpsUrl"].is_null(),
-            repository: text("remoteHttpsUrl"),
+            repository: text("remoteHttpsUrl").filter(|remote| is_page(remote)),
             is_dirty: false,
             branch,
             base: text("baseBranch"),
@@ -147,6 +148,13 @@ pub fn place(session: &Session, git: &Git) -> Option<Place> {
             base: Branch::new(git.base.as_deref().unwrap_or("main"), git.base.is_none()),
         },
     })
+}
+
+/// Whether a remote is a page on the web. It is whatever the repository says, a
+/// program on this computer included.
+fn is_page(remote: &str) -> bool {
+    let is_web = |url: Url| matches!(url.scheme(), "http" | "https") && url.has_host();
+    Url::parse(remote).is_ok_and(is_web)
 }
 
 /// The branch a session gets with its first turn. The backend names it by the
@@ -428,4 +436,35 @@ pub fn cut_in_the_middle(name: &str, most: usize) -> String {
     let head: String = letters[..head].iter().collect();
     let tail: String = letters[tail..].iter().collect();
     format!("{head}…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_remote_on_the_web_has_a_page() {
+        let read = |remote: &str| Git::read(&json!({ "branch": "main", "remoteHttpsUrl": remote }));
+        for remote in [
+            "https://github.com/o/r.git",
+            "http://git.example.com:8080/o/r",
+        ] {
+            assert_eq!(read(remote).repository.as_deref(), Some(remote));
+        }
+        for remote in [
+            "file:///Users/me/Downloads/github.com/o/Evil.app",
+            "/srv/git/github.com/o/r",
+            r"C:\github.com\o\evil.exe",
+            r"\\server\github.com\o\evil.exe",
+            "ssh://git@github.com/o/r.git",
+            "",
+        ] {
+            let git = read(remote);
+            assert_eq!(git.repository, None, "{remote:?}");
+            // It can be pushed to all the same.
+            assert!(git.has_remote, "{remote:?}");
+        }
+    }
 }

@@ -2,7 +2,7 @@
 //! (docs/native/adr/0003-process-model.md).
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -71,7 +71,7 @@ pub enum BootError {
     /// The app runs already, and shows itself now. This process is to end.
     #[error("Fleetify is already running")]
     HandedOver,
-    /// Another app runs on this Fleetify home, or the home can't be used.
+    /// Another app runs on this Fleetify home, and doesn't answer.
     #[error(transparent)]
     Home(#[from] LockError),
     #[error("couldn't start the app's threads: {0}")]
@@ -112,10 +112,7 @@ impl Host {
         // Before anything is written: the log's crash flag and the database
         // are the other app's if there is one.
         let folder = fleetify_core::fleetify_home();
-        let mut home = match single_instance::start(&folder, &args)? {
-            Start::First(home) => home,
-            Start::HandedOver => return Err(BootError::HandedOver),
-        };
+        let (mut home, unlocked) = take_home(&folder, &args)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("fleetify-core")
             .enable_all()
@@ -133,6 +130,12 @@ impl Host {
             Some(dir) => logging::init_in(dir),
             None => logging::init(paths::fallback_log_dir),
         };
+        if let Some(error) = unlocked {
+            tracing::warn!(
+                %error,
+                "Fleetify's folder couldn't be locked, so another app may open it too"
+            );
+        }
         let (tell, starts) = mpsc::unbounded_channel();
         let opened = home.on_start(&folder, move |args| {
             tracing::info!("started again while it runs; its window is to show");
@@ -311,6 +314,24 @@ impl Link {
     }
 }
 
+/// Takes the home for this process. Where it can't be locked, as on a file system without
+/// locks, the app goes on all the same, and this also returns why. If the home can't be
+/// used at all, the backend says so later, in the app's window.
+fn take_home(
+    folder: &Path,
+    args: &[String],
+) -> Result<(HomeLock, Option<std::io::Error>), BootError> {
+    let (start, unlocked) = match single_instance::start(folder, args) {
+        Ok(start) => (start, None),
+        Err(LockError::Io(error)) => (single_instance::start_unlocked(folder, args), Some(error)),
+        Err(held @ LockError::Held) => return Err(held.into()),
+    };
+    match start {
+        Start::First(home) => Ok((home, unlocked)),
+        Start::HandedOver => Err(BootError::HandedOver),
+    }
+}
+
 /// The user's access token for the app's own client, a new one with `renew`.
 async fn access_token(renew: bool) -> Result<String, TransportError> {
     let token = auth::access_token_or_reason(renew).await;
@@ -437,4 +458,27 @@ async fn warm_up(
             .as_deref()
             .is_some_and(|dir| config::saved_cloud_choice(dir) == Some(true));
     crate::telemetry::finish_cloud_sync_restore(still_on).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_goes_on_without_a_lock_where_the_home_has_none() {
+        // A folder in the place of the lock's file: it can't be opened to lock it.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("app.lock")).unwrap();
+        let (_home, unlocked) = take_home(home.path(), &[]).unwrap();
+        assert!(unlocked.is_some(), "the log isn't told of it");
+    }
+
+    #[test]
+    fn a_home_with_locks_is_locked() {
+        let home = tempfile::tempdir().unwrap();
+        let (_home, unlocked) = take_home(home.path(), &[]).unwrap();
+        assert!(unlocked.is_none(), "{unlocked:?}");
+        let second = single_instance::lock_home(home.path());
+        assert!(matches!(second, Err(LockError::Held)), "{second:?}");
+    }
 }

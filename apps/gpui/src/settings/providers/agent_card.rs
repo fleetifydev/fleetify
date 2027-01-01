@@ -25,7 +25,7 @@ use super::kit::{
 use super::sign_in::{CommandSignIn, KeyForm, KeyFormNeeds, SignInPanel};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, line, Tone, Tones, RED};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::icon::icon;
 use crate::ui::mark::loader;
@@ -287,7 +287,9 @@ impl AgentCard {
             .font_weight(FontWeight::MEDIUM)
             .child(label("Download Python"))
             .child(icon(Icon::ExternalLink, 11.0))
-            .on_click(|_, _, cx| cx.open_url(PYTHON));
+            .on_click(|_, _, cx| {
+                open_page(PYTHON, cx);
+            });
         div()
             .flex()
             .flex_col()

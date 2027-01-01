@@ -567,9 +567,7 @@ final class TerminalSurface: NSView {
         case .select:
             guard terminal.screen?.selected() == nil else { return }
             terminal.screen?.selectNone()
-            if clicks == 1, let link = link(at: point), let url = URL(string: link.link.address) {
-                NSWorkspace.shared.open(url)
-            }
+            if clicks == 1, let link = link(at: point) { openPage(link.link.address) }
         }
     }
 

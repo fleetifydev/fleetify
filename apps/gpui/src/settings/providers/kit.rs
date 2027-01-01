@@ -25,7 +25,7 @@ use crate::assets::{mono, Icon};
 use crate::settings::parts::{
     button, dimmed_switch, filled, line, strong_line, Tone, Tones, DIMMED, RED,
 };
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{curve, hsla, Palette};
 use crate::ui::button::{pressable, ringed};
 use crate::ui::field;
@@ -461,7 +461,9 @@ pub fn link(
         .text_color(gpui::rgb(LINK))
         .child(label(text))
         .child(icon(Icon::ExternalLink, mark))
-        .on_click(move |_, _, cx| cx.open_url(&to))
+        .on_click(move |_, _, cx| {
+            open_page(&to, cx);
+        })
 }
 
 /// The state of a field that shows dots for what is typed.

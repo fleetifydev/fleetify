@@ -228,6 +228,8 @@ extension NSTextView {
         isAutomaticTextReplacementEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
         isAutomaticTextCompletionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
         inlinePredictionType = .no
         textContainer?.lineFragmentPadding = 0
         textContainer?.widthTracksTextView = true

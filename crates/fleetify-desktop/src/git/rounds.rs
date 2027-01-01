@@ -321,14 +321,27 @@ pub(crate) async fn current_branch_str(folder: &Path) -> Option<String> {
     }
 }
 
-/// `git@github.com:foo/bar.git` → `https://github.com/foo/bar.git` (HTTPS
-/// already passes through).
+/// `git@github.com:foo/bar.git` and `ssh://git@github.com/foo/bar.git` →
+/// `https://github.com/foo/bar.git` (HTTPS already passes through). Any other
+/// remote stays as it is: a folder, say, is no page.
 pub(super) fn ssh_to_https(url: &str) -> String {
     let u = url.trim();
     if let Some(rest) = u.strip_prefix("git@") {
         if let Some((host, path)) = rest.split_once(':') {
             return format!("https://{host}/{path}");
         }
+    }
+    let ssh = url::Url::parse(u).ok().filter(|url| url.scheme() == "ssh");
+    if let Some((host, path)) = ssh
+        .as_ref()
+        .and_then(|url| Some((url.host_str()?, url.path())))
+    {
+        // The user and the port are ssh's own. GitHub has a host for its port 443.
+        let host = match host {
+            "ssh.github.com" => "github.com",
+            host => host,
+        };
+        return format!("https://{host}{path}");
     }
     u.to_string()
 }

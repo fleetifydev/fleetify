@@ -24,7 +24,7 @@ use super::select::{Select, Shape};
 use crate::assets::{mono, Icon};
 use crate::overlays::Overlays;
 use crate::settings::parts::{filled, line};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::button::{pressable, ringed};
 use crate::ui::field;
@@ -167,7 +167,9 @@ impl SignInPanel {
                 .text_color(palette.med())
                 .child(underlined(says, palette))
                 .child(icon(Icon::ExternalLink, 11.0))
-                .on_click(move |_, _, cx| cx.open_url(&url))
+                .on_click(move |_, _, cx| {
+                    open_page(&url, cx);
+                })
         });
         let code = asked.code.filter(|_| is_waiting);
         let code = code.map(|code| self.code_to_confirm(code, palette, window, cx));

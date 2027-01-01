@@ -18,6 +18,7 @@ mod assets;
 mod chat;
 mod command_palette;
 mod draft;
+mod failed_start;
 mod feedback;
 mod fleet;
 mod github;
@@ -68,11 +69,20 @@ use crate::theme::Picked;
 /// # Errors
 ///
 /// When the app isn't installed and `FLEETIFY_HOME` isn't set, there is no
-/// display, or the core can't boot: another app runs on that home, or the home
-/// can't be used. A backend that fails to start is no error here: the window says
-/// so.
+/// display or nothing to draw with, or the core can't boot: another app runs on that
+/// home, and doesn't answer. The user was told then (`failed_start`). A backend that
+/// fails to start is no error here: the window says so.
 pub fn run(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
+    failed_start::watch();
     environment::prepare();
+    let ran = open(parts, updates);
+    if let Err(error) = &ran {
+        failed_start::tell(&format!("{error:#}"));
+    }
+    ran.context("Fleetify couldn't start")
+}
+
+fn open(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
     let folders = paths::folders().map_err(anyhow::Error::msg)?;
     let pulls = broadcast::Sender::new(PULL_EVENTS);
     let (sign_in_events, sign_ins) = mpsc::unbounded_channel();
@@ -88,7 +98,7 @@ pub fn run(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
     let app = application()?.with_assets(Assets);
     let mut host = match Host::boot(options) {
         Err(BootError::HandedOver) => return Ok(()),
-        host => host.context("couldn't start Fleetify's core")?,
+        host => host?,
     };
 
     let remembered = UiStateStore::open(&folders.data, host.handle().clone());
@@ -117,7 +127,7 @@ pub fn run(parts: AppParts, updates: UpdatesFrom) -> anyhow::Result<()> {
     // Not from `on_app_quit`, which gives up after 200 ms. On macOS, where the
     // app only runs in development, quitting ends the process before this.
     host.shutdown();
-    Ok(())
+    failed_start::ended_without_window()
 }
 
 /// GPUI, which without a display would run on with no window to be seen.

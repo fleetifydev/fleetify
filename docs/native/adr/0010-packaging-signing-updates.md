@@ -97,7 +97,9 @@ so the skeletons are shaped for it.
   start waits for that, for 20 seconds at most. So an app that restarts itself after an
   update gets its home, although the new process begins before the old one is gone.
 - **An app that has the lock but doesn't answer** isn't worked around. The second start says
-  that Fleetify is already running, and ends.
+  that another Fleetify has its folder open, and ends.
+- **A home that can't be locked**, as on a file system without locks, is used all the same, with
+  a warning in the log. The door still lets a second start find the first app.
 - **The legacy app** does the same in release builds, before it opens its log, and goes on
   without the lock where the home can't be locked at all, as it does today. A Tauri release
   with this has to be out before a native app ships.

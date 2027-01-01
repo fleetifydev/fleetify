@@ -44,14 +44,18 @@ const OPENED: &[u8] = b"opened";
 pub struct HomeLock {
     /// Closed before the lock goes: the next one has a door of its own.
     door: Option<Door>,
+    /// `None` where the home can't be locked ([`start_unlocked`]).
     #[allow(dead_code)]
-    file: File,
+    file: Option<File>,
 }
 
 /// Why a home couldn't be held.
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error("Fleetify is already running")]
+    #[error(
+        "another Fleetify has its folder open, but doesn't answer. Quit it, then open Fleetify \
+         again."
+    )]
     Held,
     #[error("couldn't lock Fleetify's folder: {0}")]
     Io(#[from] io::Error),
@@ -76,7 +80,10 @@ pub fn lock_home(home: &Path) -> Result<HomeLock, LockError> {
         .truncate(false)
         .open(home.join(LOCK_FILE))?;
     match file.try_lock() {
-        Ok(()) => Ok(HomeLock { file, door: None }),
+        Ok(()) => Ok(HomeLock {
+            file: Some(file),
+            door: None,
+        }),
         Err(TryLockError::WouldBlock) => Err(LockError::Held),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -94,7 +101,8 @@ pub fn args() -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`LockError::Held`] when another one has the home but doesn't answer.
+/// [`LockError::Held`] when another one has the home but doesn't answer, and
+/// [`LockError::Io`] when the home can't be locked ([`start_unlocked`]).
 pub fn start(home: &Path, args: &[String]) -> Result<Start, LockError> {
     let until = Instant::now() + WAITS;
     loop {
@@ -112,6 +120,19 @@ pub fn start(home: &Path, args: &[String]) -> Result<Start, LockError> {
             return Err(LockError::Held);
         }
         std::thread::sleep(LOOKS_EVERY);
+    }
+}
+
+/// As [`start`], for a home that can't be locked: one on a file system without locks,
+/// say. Another app on it is found only by its door, and a start doesn't wait for one
+/// that is about to end.
+pub fn start_unlocked(home: &Path, args: &[String]) -> Start {
+    match knock(&home.join(DOOR_FILE), args) {
+        Ok(()) => Start::HandedOver,
+        Err(_) => Start::First(HomeLock {
+            door: None,
+            file: None,
+        }),
     }
 }
 
@@ -274,4 +295,47 @@ fn write(file: &Path, text: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&next);
     }
     saved
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A home whose lock can't be taken, as where the file system has none: a folder is
+    /// in the place of its file.
+    fn home_without_locks() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(LOCK_FILE)).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_home_that_cant_be_locked_is_told_from_one_that_is_held() {
+        let home = home_without_locks();
+        let start = start(home.path(), &[]);
+        assert!(matches!(start, Err(LockError::Io(_))), "{start:?}");
+    }
+
+    #[test]
+    fn without_a_lock_the_app_starts_and_a_second_one_still_finds_it() {
+        let home = home_without_locks();
+        let Start::First(mut first) = start_unlocked(home.path(), &[]) else {
+            panic!("there is no other app");
+        };
+        let (tell, told) = mpsc::channel();
+        let hears = move |args| tell.send(args).unwrap();
+        first.on_start(home.path(), hears).unwrap();
+
+        let args = ["--again".to_owned()];
+        let second = start_unlocked(home.path(), &args);
+        assert!(matches!(second, Start::HandedOver), "{second:?}");
+        assert_eq!(told.recv_timeout(ANSWERS_IN).unwrap(), args);
+
+        // It is gone: the next one starts.
+        drop(first);
+        let third = start_unlocked(home.path(), &[]);
+        assert!(matches!(third, Start::First(_)), "{third:?}");
+    }
 }

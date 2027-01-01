@@ -26,7 +26,7 @@ use super::composer::Composer;
 use super::transcript::TranscriptView;
 use crate::assets::{mono, Icon, FAMILY};
 use crate::settings::Tab;
-use crate::state::{open_file, AppState};
+use crate::state::{open_file, open_page, AppState};
 use crate::theme::{cast, curve, hsla, palette, Palette};
 use crate::ui::body::{BodyField, Look};
 use crate::ui::button::pressable;
@@ -301,7 +301,9 @@ impl DetailsPanel {
             DetailDeed::ManageConnectors => {
                 state.update(cx, |state, cx| state.open_settings(Tab::Tools, cx));
             }
-            DetailDeed::OpenPage { url } => cx.open_url(url),
+            DetailDeed::OpenPage { url } => {
+                open_page(url, cx);
+            }
             DetailDeed::OpenFile { path } => {
                 open_file(&state, &self.session, path, None, window, cx);
             }
@@ -1606,7 +1608,7 @@ impl DetailsPanel {
             )
             .on_click(move |_, _, cx| {
                 if let Some(url) = &open {
-                    cx.open_url(url);
+                    open_page(url, cx);
                 }
             });
         let more = self.menu_button(
@@ -1698,7 +1700,9 @@ impl DetailsPanel {
                 .when(url.is_none(), |run| run.cursor_default())
                 .when_some(url, |run, url| {
                     run.hover(|run| run.bg(palette.fg(0.06)).text_color(palette.high()))
-                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .on_click(move |_, _, cx| {
+                            open_page(&url, cx);
+                        })
                 })
                 .child(dot(run.mark))
                 .child(div().flex().min_w_0().child(label(run.name.clone()).cut()))

@@ -21,7 +21,7 @@ use super::quick_menu::{self, placed, At, Entry, QuickMenu, Spot};
 use super::tasks::measured;
 use super::{empty, icon_of};
 use crate::assets::Icon;
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::button::pressable;
 use crate::ui::field::{field, hinted};
@@ -157,9 +157,8 @@ impl BrowserView {
             }
         });
         self.trouble = refusal(&address);
-        if self.trouble.is_none() {
+        if self.trouble.is_none() && open_page(&address, cx) {
             self.browser.visit(&address);
-            cx.open_url(&address);
             self.opened = Some(address);
         }
         cx.notify();

@@ -204,7 +204,7 @@ final class PluginsModel {
         Task { [weak self, core] in
             // Nobody waits for it any more once the page is gone.
             guard let page = await core.signIn(server: server), self != nil else { return }
-            core.opened(server: server, isOpen: openPage(page))
+            core.opened(server: server, isOpen: openPage(page, tells: false))
         }
     }
 

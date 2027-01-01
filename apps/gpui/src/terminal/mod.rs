@@ -21,6 +21,7 @@ use tokio::runtime::Handle;
 
 pub use dialog::{open, Ended};
 
+use crate::state::open_page;
 use crate::theme::{hsla, palette};
 use crate::ui::motion::Hover;
 
@@ -487,7 +488,7 @@ impl TerminalView {
                             let place = self.place(point);
                             let link = terminal.look(|screen| screen.link(place));
                             if let Some((address, _)) = link {
-                                cx.open_url(&address);
+                                open_page(&address, cx);
                             }
                         }
                     }

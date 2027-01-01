@@ -19,6 +19,7 @@ use super::detail::DetailPage;
 use super::kit::{button, edge, words, Skin};
 use crate::assets::mono;
 use crate::chat::markdown::{shared, task_box, BOX};
+use crate::state::open_page;
 use crate::theme::{hsla, Palette};
 use crate::ui::picture::{fetch, fitted, picture_at, Fetched};
 use crate::ui::rich::{rich, Look, Rich, Wrap};
@@ -208,9 +209,9 @@ impl Line {
 
 /// Goes where a link leads: only out of the app, as the files that it could
 /// name are none of the user's.
-fn follow(link: Option<&LinkTarget>, cx: &App) {
+fn follow(link: Option<&LinkTarget>, cx: &mut App) {
     if let Some(LinkTarget::External(address)) = link {
-        cx.open_url(address);
+        open_page(address, cx);
     }
 }
 

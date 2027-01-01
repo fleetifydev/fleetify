@@ -947,7 +947,7 @@ private struct DetailPullView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Press(pull.title, radius: 4, hint: "Open the pull request") {
-                        if let url = pull.url { details.show(url) }
+                        if let url = pull.url { openPage(url) }
                     } content: { isHovered in
                         Line(pull.title, 13.5)
                             .underline(isHovered)
@@ -996,7 +996,7 @@ private struct DetailPullView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(pull.runs.enumerated()), id: \.offset) { _, run in
                     Press(run.name, radius: 6) {
-                        if let url = run.url { details.show(url) }
+                        if let url = run.url { openPage(url) }
                     } content: { isHovered in
                         HStack(spacing: 9) {
                             DetailDot(mark: run.mark)

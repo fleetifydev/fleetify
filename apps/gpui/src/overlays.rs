@@ -1,8 +1,9 @@
 //! What opens over the window: a session's card, a menu, a dialog.
 
 use gpui::{
-    div, prelude::*, AnyView, App, AsyncWindowContext, Context, DismissEvent, Entity, EntityId,
-    FocusHandle, ManagedView, SharedString, Subscription, Window,
+    div, prelude::*, AnyView, AnyWindowHandle, App, AsyncWindowContext, Context, DismissEvent,
+    Entity, EntityId, FocusHandle, Global, ManagedView, SharedString, Subscription, WeakEntity,
+    Window,
 };
 use gpui_base::FocusTrapElement as _;
 
@@ -218,6 +219,32 @@ pub fn tell(
     // It fails only without the window, and then nobody can be told.
     let _ = cx.update(|window, cx| {
         overlays.update(cx, |overlays, cx| overlays.tell(title, why, window, cx));
+    });
+}
+
+/// Those over the app's window, for what has no other way to them.
+struct InWindow(AnyWindowHandle, WeakEntity<Overlays>);
+
+impl Global for InWindow {}
+
+/// Has [`tell_in_window`] use these from now on.
+pub fn use_in_window(overlays: &Entity<Overlays>, window: &Window, cx: &mut App) {
+    cx.set_global(InWindow(window.window_handle(), overlays.downgrade()));
+}
+
+/// Says that something went wrong, for what knows neither the window nor what is open
+/// over it. Before the user is in the app there is nowhere to say it.
+pub fn tell_in_window(title: &'static str, why: &'static str, cx: &mut App) {
+    let Some(InWindow(window, overlays)) = cx.try_global() else {
+        return;
+    };
+    let (window, overlays) = (*window, overlays.clone());
+    // The window may be what calls this.
+    cx.defer(move |cx| {
+        // It fails only without the window, and then nobody can be told.
+        let _ = window.update(cx, |_, window, cx| {
+            overlays.update(cx, |overlays, cx| overlays.tell(title, why, window, cx))
+        });
     });
 }
 

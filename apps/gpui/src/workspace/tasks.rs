@@ -22,7 +22,7 @@ use super::selecting::Selecting;
 use super::{empty, head_button};
 use crate::assets::{mono, Icon};
 use crate::chat::ink::{Ink, Kept};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::button::{pressable, ringed};
 use crate::ui::collapse::collapse;
@@ -451,8 +451,9 @@ impl TasksView {
                         .text_color(palette.dim())
                         .child(paragraph(fleetify_viewmodel::steps::shorten_paths(folder)))
                 });
-                let open = link("Open in Browser", palette)
-                    .on_click(move |_, _, cx| cx.open_url(&address));
+                let open = link("Open in Browser", palette).on_click(move |_, _, cx| {
+                    open_page(&address, cx);
+                });
                 detail.child(shown).children(folder).child(open)
             }
         }

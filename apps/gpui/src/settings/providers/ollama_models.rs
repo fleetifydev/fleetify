@@ -20,7 +20,7 @@ use super::kit::{lit, prose, title, typed, words, wrong, Boxed, GREEN};
 use super::select::{Select, Shape};
 use crate::assets::{mono, Icon};
 use crate::settings::parts::{button, line, Tones};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::field;
 use crate::ui::icon::icon;
@@ -476,7 +476,9 @@ impl Render for OllamaModels {
             ("Ollama library".into(), library),
             (".".into(), Look::default()),
         ])
-        .on_link(|_, _, cx| cx.open_url(LIBRARY));
+        .on_link(|_, _, cx| {
+            open_page(LIBRARY, cx);
+        });
         let field = Boxed::FIELD.show(&self.named, palette, window, cx).flex_1();
         let action = if named.is_empty() {
             let download = download(palette, 0.5, window, cx);

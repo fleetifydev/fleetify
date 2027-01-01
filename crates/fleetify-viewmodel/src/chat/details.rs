@@ -8,6 +8,7 @@ use fleetify_client::protocol::{McpServer, McpStatus, Session};
 use indexmap::IndexMap;
 use regex::{Captures, Regex};
 use serde_json::Value;
+use url::Url;
 
 use super::branches::Git;
 use super::brands;
@@ -915,6 +916,9 @@ fn agent(tool: &str) -> String {
 
 /// `owner/repository` of a page on GitHub.
 fn repository(url: &str) -> Option<&str> {
+    let page = Url::parse(url).ok()?;
+    // Another host may have it in its path.
+    page.host_str().filter(|host| *host == "github.com")?;
     let at = url.find("github.com")? + "github.com".len();
     let rest = url[at..].trim_start_matches([':', '/']);
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
@@ -1851,5 +1855,27 @@ fn pull_of(pull: &Status, facts: &Facts<'_>) -> DetailPull {
             }
             .to_owned()
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_page_on_github_itself_is_called_as_a_repository_there() {
+        for page in ["https://github.com/o/r", "https://github.com/o/r.git"] {
+            assert_eq!(repository(page), Some("o/r"), "{page}");
+        }
+        for page in [
+            "https://example.com/github.com/o/r",
+            "https://github.com.example.com/o/r",
+            "https://github.com@example.com/o/r",
+            "file:///Users/me/Downloads/github.com/o/Evil.app",
+            "https://github.com/o",
+            "https://github.com/o/r/pulls",
+        ] {
+            assert_eq!(repository(page), None, "{page}");
+        }
     }
 }

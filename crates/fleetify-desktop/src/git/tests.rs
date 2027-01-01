@@ -1380,6 +1380,35 @@ fn ssh_to_https_rewrites_git_url() {
     );
 }
 
+#[test]
+fn an_ssh_url_becomes_the_https_page_of_its_repository() {
+    for (remote, page) in [
+        ("ssh://git@github.com/o/r.git", "https://github.com/o/r.git"),
+        (
+            "ssh://git@github.com:22/o/r.git",
+            "https://github.com/o/r.git",
+        ),
+        ("ssh://github.com/o/r", "https://github.com/o/r"),
+        // GitHub's host for networks that only let port 443 through.
+        (
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "https://github.com/o/r.git",
+        ),
+    ] {
+        assert_eq!(ssh_to_https(remote), page, "{remote}");
+    }
+    // No page is made up for anything else.
+    for remote in [
+        "file:///srv/git/r.git",
+        "/srv/git/r.git",
+        r"C:\git\r",
+        r"\\server\share\r.git",
+        "ssh:r",
+    ] {
+        assert_eq!(ssh_to_https(remote), remote);
+    }
+}
+
 #[tokio::test]
 async fn get_context_returns_main_and_zero_diff_on_clean_repo() {
     if !git_available() {

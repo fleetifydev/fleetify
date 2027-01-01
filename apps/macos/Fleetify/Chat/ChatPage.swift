@@ -69,9 +69,7 @@ extension View {
     func followsLinks(of app: AppModel) -> some View {
         environment(\.followLink) { [weak app] link in
             switch link {
-            case .external(let address):
-                // The core lets through what leads to a page or to a mail.
-                if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+            case .external(let address): openPage(address)
             case .file(let file): app?.openFile(file.path, line: file.line)
             case .anchor, .blocked: break
             }

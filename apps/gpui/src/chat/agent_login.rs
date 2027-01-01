@@ -25,7 +25,7 @@ use crate::settings::providers::kit::{
     change, clear, primary, prose, redrawn_by, secret, typed, Boxed,
 };
 use crate::settings::providers::sign_in::{CommandSignIn, KeyForm, KeyFormNeeds, SignInPanel};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{curve, palette, Palette};
 use crate::ui::button::{pressable, ringed};
 use crate::ui::icon::icon;
@@ -398,7 +398,9 @@ impl Render for GeminiKey {
             .text_color(palette.med())
             .child(label(FROM))
             .child(icon(Icon::ExternalLink, 11.0))
-            .on_click(|_, _, cx| cx.open_url(GEMINI_KEYS));
+            .on_click(|_, _, cx| {
+                open_page(GEMINI_KEYS, cx);
+            });
         let error = self.error.as_ref();
         let error =
             error.map(|why| aside(format!("{why} {} needs a valid key.", self.name), palette));
