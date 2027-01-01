@@ -51,3 +51,15 @@ local-tinyasr = ["fleetify-desktop/local-tinyasr"]
 [target.'cfg(target_os = "linux")'.dependencies]
 # The desktop's settings, in the version GPUI reads them with.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+
+[target.'cfg(windows)'.dependencies]
+# The icon in the notification area, and the app's window out of view: GPUI has no call
+# for either. Both are already in the lockfile.
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

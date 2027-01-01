@@ -121,7 +121,7 @@ window's thread, and the screen passes the time in. It publishes no snapshots.
 | Where | What |
 |---|---|
 | `apps/gpui/src/lib.rs` | `fleetify_gpui::run(AppParts, …)`, the entry point; the binary passes `BasicIntelligence` and no session backends |
-| `launch/` | What is before the app: the splash, signing in, the first set-up, and the banners |
+| `launch/` | What is before the app: the splash, signing in, the first set-up, and the banners. Also the window itself, and `notification_area/`: Fleetify's icon on Windows, and the window out of view while it stays there |
 | `shell.rs`, `title_bar.rs`, `sidebar/` | The window: its title bar, the sidebar, the page |
 | `chat/`, `fleet/`, `workspace/`, `library/`, `plugins/`, `routines/`, `settings/`, `github/`, `remote/` | The screens |
 | `overlays.rs` | What opens over the window: one menu, the dialogs, the card. Gives the keyboard back afterwards |
@@ -290,7 +290,7 @@ says what is in them and what the script needs. The icons are in
 | Workflow | What |
 |---|---|
 | `ci.yml` | The format of every crate, the GPUI app's too; clippy on all the others on Windows, Linux and macOS; their tests on Windows; the scripts' tests |
-| `gpui-app.yml` | Clippy and a build of the GPUI app on Linux and Windows. It starts the app on both, waits for its backend and its window, and on Windows closes that and expects a clean end. Then it makes the packages, and installs and starts them |
+| `gpui-app.yml` | Clippy and a build of the GPUI app on Linux and Windows. It starts the app on both, waits for its backend and its window, and on Windows closes that: it has to keep running in the notification area, and to end with its window once the setting is off. Then it makes the packages, and installs and starts them |
 | `macos-app.yml` | Builds the macOS app, starts it, and keeps pictures of its window |
 | `deny.yml` | Licences, advisories and sources of every dependency in `Cargo.lock` |
 
@@ -310,8 +310,6 @@ tests hold it to that UI's recorded answers
 
 ## What 0.4.0 had and these don't
 
-- **On Windows, the icon in the notification area** and the setting that keeps Fleetify
-  running when its window closes: closing the window quits it. On macOS the setting is there.
 - **A web page beside the chat** in the GPUI app: a page opens in the user's own browser, and
   agents use the browser that nobody sees
   ([ADR-0008](adr/0008-webview-strategy.md)). The macOS app has it.
