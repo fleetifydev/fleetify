@@ -10,6 +10,7 @@ use crate::assets::Icon;
 use crate::chat::transcript::{Compose, TranscriptView};
 use crate::overlays::Overlays;
 use crate::shell::Cancel;
+use crate::state::open_page;
 use crate::theme::{cast, hsla, palette, Palette};
 use crate::ui::button::pressable;
 use crate::ui::icon::icon;
@@ -163,7 +164,7 @@ impl Render for SelectionMenu {
                     let query = [("q", this.text.as_str())];
                     let url = url::Url::parse_with_params("https://www.google.com/search", query);
                     if let Ok(url) = url {
-                        cx.open_url(url.as_str());
+                        open_page(url.as_str(), cx);
                     }
                 }),
             )

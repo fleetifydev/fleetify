@@ -8,6 +8,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class AppModel {
+    /// The app in the window, for what has no other way to it. Nobody is in it before
+    /// they are signed in.
+    private(set) static weak var inWindow: AppModel?
+
     @ObservationIgnored let core: Core
     /// Signs the user out.
     @ObservationIgnored weak var launch: LaunchModel?
@@ -154,6 +158,7 @@ final class AppModel {
         planner.tells = { [weak self] in self?.tell($0, $1) }
         put(servers.now.question)
         showChat()
+        Self.inWindow = self
     }
 
     // MARK: What the core tells

@@ -24,7 +24,7 @@ pub use self::kit::press;
 use crate::assets::Icon;
 use crate::mcp::McpStore;
 use crate::settings::parts::{filled, line, strong_line};
-use crate::state::{open_page, AppState};
+use crate::state::{open_link, AppState};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::actions::Actions;
 use crate::ui::button::faded;
@@ -192,9 +192,9 @@ impl Tools {
         let signing = cx.spawn_in(window, async move |this, cx| {
             let mut opened = page.await;
             if let Ok(page) = &opened {
-                match cx.update(|_, cx| open_page(page, cx)) {
-                    Ok(true) => {}
-                    Ok(false) => opened = Err(NO_PAGE.to_owned()),
+                match cx.update(|_, cx| open_link(page, cx)) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => opened = Err(NO_PAGE.to_owned()),
                     Err(_) => return,
                 }
             }

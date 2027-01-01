@@ -14,6 +14,27 @@ pub struct Editor {
     pub name: String,
 }
 
+/// An address that the app is to open.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkToOpen {
+    /// As the system may have it.
+    At { address: String },
+    /// It leads to no page and to no mail. `why` is for the user.
+    Refused { why: String },
+}
+
+/// Whether the system may open an address, whoever wrote it. Swift asks before each
+/// one that it hands over.
+#[uniffi::export]
+pub fn link_to_open(address: &str) -> LinkToOpen {
+    match system::link_to_open(address) {
+        Ok(address) => LinkToOpen::At { address },
+        Err(why) => LinkToOpen::Refused {
+            why: why.to_owned(),
+        },
+    }
+}
+
 /// What git says of a folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FolderChanges {

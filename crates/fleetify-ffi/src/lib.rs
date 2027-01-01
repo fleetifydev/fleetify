@@ -182,7 +182,7 @@ pub use library::{
     LibraryKind, LibraryLimits, LibraryLook, LibraryPart, LibraryPicked, LibraryPlugin, LibraryRow,
     LibraryRulePlace, LibraryScope, LibrarySection, LibraryTrigger, LibraryWriting,
 };
-pub use machine::{Editor, FolderChanges};
+pub use machine::{link_to_open, Editor, FolderChanges, LinkToOpen};
 pub use memories::{memory_words, MemoryBook, MemoryWords};
 pub use navigation::{Navigation, Page, Whereabouts};
 pub use palette::{Palette, PaletteDoes, PaletteLook, PaletteRow, PaletteSection};

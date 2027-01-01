@@ -22,13 +22,21 @@ extension View {
     }
 }
 
-/// Opens a page on the web, if `address` leads to one. The address is not the
-/// user's own: another scheme could start a program. False where nothing opens.
+/// Opens a page on the web, or a mail to write, and says so if `address` leads to
+/// neither. Every address that the app opens comes through here: it is not the user's
+/// own, and another scheme could start a program. False where nothing opens, which
+/// whoever passes `tells: false` says themselves.
 @MainActor
 @discardableResult
-func openPage(_ address: String) -> Bool {
-    guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()) else { return false }
-    return NSWorkspace.shared.open(url)
+func openPage(_ address: String, tells: Bool = true) -> Bool {
+    switch linkToOpen(address: address) {
+    case .at(let address):
+        guard let url = URL(string: address) else { return false }
+        return NSWorkspace.shared.open(url)
+    case .refused(let why):
+        if tells { AppModel.inWindow?.tell("Couldn't open the link", why) }
+        return false
+    }
 }
 
 /// A line of text on the web: `Words` with the height that CSS gives it.

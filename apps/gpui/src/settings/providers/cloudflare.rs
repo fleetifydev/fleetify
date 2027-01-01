@@ -20,7 +20,7 @@ use super::kit::{
 use super::models::KeyChanged;
 use crate::assets::Icon;
 use crate::settings::parts::{line, RED};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{hsla, palette, Palette};
 use crate::ui::field;
 use crate::ui::icon::icon;
@@ -204,7 +204,9 @@ impl CloudflareCard {
         let page = outlined(page, palette, true, window, cx)
             .child(icon(Icon::ExternalLink, 12.0))
             .child(label(page))
-            .on_click(|_, _, cx| cx.open_url(TOKEN_PAGE));
+            .on_click(|_, _, cx| {
+                open_page(TOKEN_PAGE, cx);
+            });
         let token = Boxed::FIELD
             .show(&self.token, palette, window, cx)
             .pr(px(32.0));

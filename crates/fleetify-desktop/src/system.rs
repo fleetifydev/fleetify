@@ -2,8 +2,8 @@
 //! clock.
 
 // ── links and files ─────────────────────────────────────────────────────────
-/// What the renderer is told for a link `open_external` won't open:
-/// anything but a web or email link (see `fleetify_backend::open_external`).
+/// What the user is told for a link that isn't opened: anything but a web or
+/// email link (see `fleetify_backend::open_external`).
 pub const LINK_REFUSED: &str = "This link can't be opened: only web and email links are supported.";
 
 pub async fn open_external(url: String) -> serde_json::Value {
@@ -12,6 +12,20 @@ pub async fn open_external(url: String) -> serde_json::Value {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(OpenError::Rejected(_)) => serde_json::json!({ "ok": false, "error": LINK_REFUSED }),
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+/// `address` as an app may hand it to the system, or what the user is told when it
+/// may not. Every address that an app opens goes through here, whoever wrote it:
+/// another scheme, or a path, could start a program.
+pub fn link_to_open(address: &str) -> Result<String, &'static str> {
+    match fleetify_backend::open_external::validate_external_url(address) {
+        Ok(url) => Ok(url.into()),
+        Err(refused) => {
+            // Without the address, which may have a token in it.
+            tracing::warn!(%refused, "a link wasn't opened");
+            Err(LINK_REFUSED)
+        }
     }
 }
 

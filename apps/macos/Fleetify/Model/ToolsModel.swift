@@ -127,7 +127,7 @@ final class ToolsModel {
             let why: String?
             switch start {
             case .page(let address):
-                why = openPage(address) ? nil : "The server names no page that can be opened."
+                why = openPage(address, tells: false) ? nil : "The server names no page that can be opened."
             case .refused(let reason): why = reason
             }
             if let why {

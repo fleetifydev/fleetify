@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use fleetify_client::protocol::{Attachment, Session};
 use fleetify_client::Client;
-use fleetify_content::links::{link_target, LinkTarget};
+use fleetify_content::links::LinkTarget;
 use fleetify_desktop::host::DesktopHost;
+use fleetify_desktop::system::link_to_open;
 use fleetify_host::agent_setup::{resume_chats, AgentSetup};
 use fleetify_host::backend_ready::BackendStart;
 use fleetify_host::browser::Browser;
@@ -50,7 +51,7 @@ use crate::launch::way_in::WayIn;
 use crate::launch::Launch;
 use crate::library::LibraryStore;
 use crate::mcp::McpStore;
-use crate::overlays::Overlays;
+use crate::overlays::{self, Overlays};
 use crate::plugins::PluginStore;
 use crate::remote::RemoteServers;
 use crate::settings::{Tab, VoiceModels};
@@ -997,20 +998,34 @@ pub fn follow_link(
     cx: &mut App,
 ) {
     match link {
-        LinkTarget::External(url) => cx.open_url(url),
+        LinkTarget::External(url) => {
+            open_page(url, cx);
+        }
         LinkTarget::File(file) => open_file(state, session, &file.path, file.line, window, cx),
         LinkTarget::Anchor(_) | LinkTarget::Blocked => {}
     }
 }
 
-/// Opens a page on the web, if `url` leads to one. The address is not the
-/// user's own: another scheme could start a program.
-pub fn open_page(url: &str, cx: &App) -> bool {
-    let target = link_target(url);
-    if let LinkTarget::External(url) = &target {
-        cx.open_url(url);
+/// Opens a page on the web, or a mail to write, and says so if `url` leads to
+/// neither.
+pub fn open_page(url: &str, cx: &mut App) -> bool {
+    let opened = open_link(url, cx);
+    if let Err(why) = opened {
+        overlays::tell_in_window("Couldn't open the link", why, cx);
     }
-    matches!(target, LinkTarget::External(_))
+    opened.is_ok()
+}
+
+/// The same for whoever says themselves that it didn't open. `Err` has why, for the
+/// user.
+pub fn open_link(url: &str, cx: &App) -> Result<(), &'static str> {
+    let url = link_to_open(url)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place that hands an address to the system, which was checked"
+    )]
+    cx.open_url(&url);
+    Ok(())
 }
 
 /// Keeps `shown` as `observed` is, until the state is gone.

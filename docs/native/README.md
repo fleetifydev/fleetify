@@ -115,6 +115,9 @@ window's thread, and the screen passes the time in. It publishes no snapshots.
    Every new licence exception is justified in an ADR.
 6. **Web content** in the app never gets the app's permissions or its token
    ([ADR-0008](adr/0008-webview-strategy.md)).
+7. **An address goes to the system through one check,** `fleetify_desktop::system::link_to_open`:
+   web and email links only, whoever wrote them. The GPUI app opens them with `open_page`
+   (`state.rs`), and the macOS app with `openPage` (`Chat/Parts.swift`).
 
 ## The GPUI app
 

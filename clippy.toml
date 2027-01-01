@@ -13,6 +13,9 @@ disallowed-methods = [
   { path = "open::with_detached", reason = "use fleetify_backend::open_external::{open_url, open_path}" },
   { path = "open::commands", reason = "use fleetify_backend::open_external::{open_url, open_path}" },
   { path = "open::with_command", reason = "use fleetify_backend::open_external::{open_url, open_path}" },
+  # GPUI hands over whatever it gets, and on Windows that starts programs.
+  { path = "gpui::App::open_url", reason = "use crate::state::open_page, which opens web and email links only" },
+  { path = "gpui::App::open_with_system", reason = "use fleetify_desktop::system::open_path, which opens folders and documents only" },
   # On Windows, a console program started from the app (a GUI program with no
   # console) gets a console window of its own unless it's started with
   # CREATE_NO_WINDOW, which the constructors in fleetify_core::process pass.

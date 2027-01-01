@@ -92,7 +92,7 @@ final class DetailsModel {
         switch deed {
         case .openFolder(let path): app.core.openFolder(folder: path)
         case .showFile(let path): app.core.showFolder(folder: path)
-        case .openPage(let url): show(url)
+        case .openPage(let url): openPage(url)
         case .openFile(let path): app.openFile(path)
         case .openSession(let id): app.open(id)
         case .openRun(let id): app.workspace.openRun(of: id, in: chat.session)
@@ -109,10 +109,6 @@ final class DetailsModel {
         case .editRules: rules = rules == nil ? core.rules() : nil
         case .copy(let text): copyToPasteboard(text)
         }
-    }
-
-    func show(_ url: String) {
-        if let url = URL(string: url) { NSWorkspace.shared.open(url) }
     }
 
     func saveRules() {

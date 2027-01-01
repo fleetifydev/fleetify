@@ -13,7 +13,7 @@ use super::devices::Devices;
 use super::parts::{button, card, filled, heading, line, medium, row, strong_line, value};
 use super::parts::{Tone, Tones, GREEN};
 use crate::assets::{mono, Icon};
-use crate::state::AppState;
+use crate::state::{open_page, AppState};
 use crate::theme::{palette, Palette};
 use crate::ui::icon::icon;
 use crate::ui::text::label;
@@ -187,7 +187,9 @@ impl Render for AccountPage {
         let change = medium(change)
             .child(label(CHANGE))
             .child(icon(Icon::ExternalLink, 12.0))
-            .on_click(|_, _, cx| cx.open_url(DASHBOARD));
+            .on_click(|_, _, cx| {
+                open_page(DASHBOARD, cx);
+            });
         const LEAVE: &str = "Sign out";
         let state = self.state.clone();
         let leave = medium(button(LEAVE, Tones::danger(), 7.0, true, window, cx))

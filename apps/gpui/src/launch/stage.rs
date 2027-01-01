@@ -13,7 +13,7 @@ use super::setup::SetUp;
 use super::way_in::{WayIn, CENTRES};
 use super::welcome::Welcome;
 use super::{Launch, Screen, LEAVES};
-use crate::overlays::Overlays;
+use crate::overlays::{use_in_window, Overlays};
 use crate::shell::{edges, Shell};
 use crate::state::AppState;
 use crate::theme::{curve, hsla, palette, Palette};
@@ -108,6 +108,7 @@ impl Stage {
                 if let Some(core) = core {
                     let launch = self.launch.clone();
                     let overlays = cx.new(|_| Overlays::default());
+                    use_in_window(&overlays, window, cx);
                     self.way_in = is_on_way_in.then(WayIn::new);
                     let way_in = self.way_in.clone();
                     let state = cx.new(|cx| {

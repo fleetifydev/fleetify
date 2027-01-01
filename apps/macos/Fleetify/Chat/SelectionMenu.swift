@@ -76,6 +76,6 @@ struct SelectionMenu: View {
         // A plus sign stays one there only when it is written out.
         let query = page.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         page.percentEncodedQuery = query
-        if let url = page.url { NSWorkspace.shared.open(url) }
+        if let url = page.url { openPage(url.absoluteString) }
     }
 }
