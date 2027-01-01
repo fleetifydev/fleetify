@@ -44,14 +44,18 @@ const OPENED: &[u8] = b"opened";
 pub struct HomeLock {
     /// Closed before the lock goes: the next one has a door of its own.
     door: Option<Door>,
+    /// `None` where the home can't be locked ([`start_unlocked`]).
     #[allow(dead_code)]
-    file: File,
+    file: Option<File>,
 }
 
 /// Why a home couldn't be held.
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error("Fleetify is already running")]
+    #[error(
+        "another Fleetify has its folder open, but doesn't answer. Quit it, then open Fleetify \
+         again."
+    )]
     Held,
     #[error("couldn't lock Fleetify's folder: {0}")]
     Io(#[from] io::Error),
@@ -76,7 +80,10 @@ pub fn lock_home(home: &Path) -> Result<HomeLock, LockError> {
         .truncate(false)
         .open(home.join(LOCK_FILE))?;
     match file.try_lock() {
-        Ok(()) => Ok(HomeLock { file, door: None }),
+        Ok(()) => Ok(HomeLock {
+            file: Some(file),
+            door: None,
+        }),
         Err(TryLockError::WouldBlock) => Err(LockError::Held),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -94,7 +101,8 @@ pub fn args() -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`LockError::Held`] when another one has the home but doesn't answer.
+/// [`LockError::Held`] when another one has the home but doesn't answer, and
+/// [`LockError::Io`] when the home can't be locked ([`start_unlocked`]).
 pub fn start(home: &Path, args: &[String]) -> Result<Start, LockError> {
     let until = Instant::now() + WAITS;
     loop {
@@ -112,6 +120,19 @@ pub fn start(home: &Path, args: &[String]) -> Result<Start, LockError> {
             return Err(LockError::Held);
         }
         std::thread::sleep(LOOKS_EVERY);
+    }
+}
+
+/// As [`start`], for a home that can't be locked: one on a file system without locks,
+/// say. Another app on it is found only by its door, and a start doesn't wait for one
+/// that is about to end.
+pub fn start_unlocked(home: &Path, args: &[String]) -> Start {
+    match knock(&home.join(DOOR_FILE), args) {
+        Ok(()) => Start::HandedOver,
+        Err(_) => Start::First(HomeLock {
+            door: None,
+            file: None,
+        }),
     }
 }
 

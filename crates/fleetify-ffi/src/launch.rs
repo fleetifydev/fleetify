@@ -12,7 +12,7 @@ use fleetify_host::account::{SignInEvent as Told, Standing};
 use fleetify_host::backend::AppParts;
 use fleetify_host::ui_state::UiStateStore;
 use fleetify_host::updates::UpdatesFrom;
-use fleetify_host::{environment, paths, BootError, Host, HostOptions, Link};
+use fleetify_host::{environment, failed_start, paths, BootError, Host, HostOptions, Link};
 use fleetify_viewmodel::account::{
     self, Account, ACCEPTS, PROMISE, SIGNING_IN, SIGN_IN, WHAT_IT_DOES, WORKS_WITH,
 };
@@ -81,12 +81,14 @@ pub(crate) struct Boot {
 /// # Errors
 ///
 /// When the app isn't installed and `FLEETIFY_HOME` isn't set, or the core can't
-/// boot: another app runs on that home, or the home can't be used.
+/// boot: another app runs on that home, and doesn't answer. Why is in the log as well.
 /// [`CoreError::HandedOver`] is none: the app that runs shows itself, and this
 /// process is to end.
 pub fn boot(parts: AppParts, updates: UpdatesFrom, locale: &str) -> Result<Arc<Launch>, CoreError> {
-    let not_booted = |reason| CoreError::NotBooted { reason };
-    let folders = paths::folders().map_err(|why| not_booted(why.to_owned()))?;
+    let not_booted = |why: &str| CoreError::NotBooted {
+        reason: failed_start::note(why),
+    };
+    let folders = paths::folders().map_err(not_booted)?;
     let pulls = broadcast::Sender::new(PULL_EVENTS);
     let (tell, told) = mpsc::unbounded_channel();
     let events = AppEvents {
@@ -99,7 +101,7 @@ pub fn boot(parts: AppParts, updates: UpdatesFrom, locale: &str) -> Result<Arc<L
     options.updates = updates;
     let mut host = Host::boot(options).map_err(|error| match error {
         BootError::HandedOver => CoreError::HandedOver,
-        error => not_booted(error.to_string()),
+        error => not_booted(&error.to_string()),
     })?;
     let starts = host.starts();
     let link = host.link().clone();

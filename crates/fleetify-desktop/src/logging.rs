@@ -229,6 +229,35 @@ fn file_appender(log_dir: &Path) -> Result<RollingFileAppender, InitError> {
         .build(log_dir)
 }
 
+/// Writes why the app couldn't start to today's file, as one more line. Without the
+/// log itself, which may not have begun: until the app has its home, the log and its
+/// crash flag are those of the app that runs. `log_dir` is the app's own log folder,
+/// or `None` for the system's.
+pub fn note_failed_start(log_dir: Option<PathBuf>, why: &str) -> io::Result<()> {
+    let known = LOG_DIR.get().cloned();
+    let dir = known.or(log_dir).or_else(friendly_log_dir);
+    let dir = dir.ok_or_else(|| io::Error::other("the system names no folder for the log"))?;
+    add_failed_start(&dir, why)
+}
+
+fn add_failed_start(dir: &Path, why: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    fleetify_core::private_fs::ensure_private_dir(dir)?;
+    // The name and the shape of what `file_appender` writes.
+    let now = chrono::Utc::now();
+    let file = dir.join(format!("{LOG_FILE_PREFIX}.{}", now.format("%Y-%m-%d")));
+    let mut line = json!({
+        "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        "level": "ERROR",
+        "fields": { "message": "the app couldn't start", "why": why },
+        "target": "fleetify",
+    })
+    .to_string();
+    line.push('\n');
+    let mut file = fs::File::options().append(true).create(true).open(file)?;
+    file.write_all(line.as_bytes())
+}
+
 /// Mark the shutdown as clean — called when the app exits, and by exits that may
 /// not get there. Safe to call multiple times.
 pub fn mark_clean_shutdown() {

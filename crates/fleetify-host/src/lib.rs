@@ -17,6 +17,7 @@ pub mod chat_export;
 pub mod containers;
 pub mod details;
 pub mod environment;
+pub mod failed_start;
 pub mod feedback;
 pub mod first_setup;
 pub mod github;

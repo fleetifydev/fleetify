@@ -30,6 +30,7 @@ pub mod installers;
 pub mod integrations_cache;
 pub mod keychain;
 pub mod logging;
+pub mod message;
 pub mod migration;
 pub mod ollama;
 pub mod pictures;

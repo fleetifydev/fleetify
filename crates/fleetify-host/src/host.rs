@@ -2,7 +2,7 @@
 //! (docs/native/adr/0003-process-model.md).
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -71,7 +71,7 @@ pub enum BootError {
     /// The app runs already, and shows itself now. This process is to end.
     #[error("Fleetify is already running")]
     HandedOver,
-    /// Another app runs on this Fleetify home, or the home can't be used.
+    /// Another app runs on this Fleetify home, and doesn't answer.
     #[error(transparent)]
     Home(#[from] LockError),
     #[error("couldn't start the app's threads: {0}")]
@@ -112,10 +112,7 @@ impl Host {
         // Before anything is written: the log's crash flag and the database
         // are the other app's if there is one.
         let folder = fleetify_core::fleetify_home();
-        let mut home = match single_instance::start(&folder, &args)? {
-            Start::First(home) => home,
-            Start::HandedOver => return Err(BootError::HandedOver),
-        };
+        let (mut home, unlocked) = take_home(&folder, &args)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("fleetify-core")
             .enable_all()
@@ -133,6 +130,12 @@ impl Host {
             Some(dir) => logging::init_in(dir),
             None => logging::init(paths::fallback_log_dir),
         };
+        if let Some(error) = unlocked {
+            tracing::warn!(
+                %error,
+                "Fleetify's folder couldn't be locked, so another app may open it too"
+            );
+        }
         let (tell, starts) = mpsc::unbounded_channel();
         let opened = home.on_start(&folder, move |args| {
             tracing::info!("started again while it runs; its window is to show");
@@ -308,6 +311,24 @@ impl Link {
     pub(crate) fn identity_changed(&self) -> impl Future<Output = ()> + Send + 'static {
         let services = self.services.clone();
         async move { services.identity_changed().await }
+    }
+}
+
+/// Takes the home for this process. Where it can't be locked, as on a file system without
+/// locks, the app goes on all the same, and this also returns why. If the home can't be
+/// used at all, the backend says so later, in the app's window.
+fn take_home(
+    folder: &Path,
+    args: &[String],
+) -> Result<(HomeLock, Option<std::io::Error>), BootError> {
+    let (start, unlocked) = match single_instance::start(folder, args) {
+        Ok(start) => (start, None),
+        Err(LockError::Io(error)) => (single_instance::start_unlocked(folder, args), Some(error)),
+        Err(held @ LockError::Held) => return Err(held.into()),
+    };
+    match start {
+        Start::First(home) => Ok((home, unlocked)),
+        Start::HandedOver => Err(BootError::HandedOver),
     }
 }
 
