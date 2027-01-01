@@ -22,7 +22,7 @@ unsound = "all"
 # cargo-deny warns about an ignore that no longer matches anything.
 ignore = [
   # chrono: unmaintained, every version.
-  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained with no fixed release; fleetify-app and fleetify-backend use it directly and through sqlx's chrono feature" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained with no fixed release; fleetify-backend, fleetify-desktop and fleetify-gpui use it directly and through sqlx's chrono feature" },
 
   # A fixed release exists, but fleetify-backend hasn't moved to it yet.
   # portable-pty: serial 0.4 and pin-utils (through nix 0.25), both
@@ -31,22 +31,6 @@ ignore = [
   # cursor-position query that 0.9's Windows ConPTY sends at startup.
   { id = "RUSTSEC-2017-0008", reason = "fleetify-backend stays on portable-pty 0.8 (fleetify-desktop is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
   { id = "RUSTSEC-2026-0441", reason = "fleetify-backend stays on portable-pty 0.8 (fleetify-desktop is on 0.9) until its PTY bridge answers 0.9's Windows ConPTY cursor-position query; bump tracked in the post-release backlog" },
-
-  # Upstream: the fix needs a dependency release Fleetify can't take yet.
-  { id = "RUSTSEC-2025-0075", reason = "tauri-utils upstream: unic-char-range (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
-  { id = "RUSTSEC-2025-0080", reason = "tauri-utils upstream: unic-common (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
-  { id = "RUSTSEC-2025-0081", reason = "tauri-utils upstream: unic-char-property (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
-  { id = "RUSTSEC-2025-0098", reason = "tauri-utils upstream: unic-ucd-version (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
-  { id = "RUSTSEC-2025-0100", reason = "tauri-utils upstream: unic-ucd-ident (unmaintained) via urlpattern 0.3, a tauri-utils 2.9 dependency" },
-  { id = "RUSTSEC-2024-0429", reason = "tauri upstream: glib 0.18's VariantStrIter is unsound; gtk-rs 0.18 is tauri 2's Linux GTK3 stack (tao, wry, muda) and Fleetify doesn't use VariantStrIter" },
-  { id = "RUSTSEC-2024-0370", reason = "tauri upstream: proc-macro-error (unmaintained, compile time only) via glib-macros and gtk3-macros 0.18, tauri 2's Linux GTK3 stack" },
-  # tao: fixed in 0.37.2, which takes tauri 2.12 and so a new port of the
-  # vendored tauri-runtime-wry patches. Only a dialog tied to a window asks for
-  # the display handle on Linux. Fleetify's own dialogs aren't tied to one, and
-  # the page may only call the dialog plugin's `open`, which isn't on Linux
-  # either: look at this again before allowing `save` or `message`, or giving a
-  # dialog a parent.
-  { id = "RUSTSEC-2026-0717", reason = "tauri upstream: tao before 0.37.2 (tauri 2.11 needs 0.35) doesn't check for a null X11 display in its raw display handle, which nothing in Fleetify asks for on Linux" },
 
   # GPUI upstream: gpui 0.3 (the Windows and Linux app, apps/gpui) reads fonts
   # with it, directly and through cosmic-text's fontdb. No known vulnerability.
@@ -60,20 +44,18 @@ ignore = [
   # settings with it. In the generator only, which no build of the app contains.
   { id = "RUSTSEC-2026-0374", reason = "uniffi upstream: basic-toml (unmaintained) via askama 0.16, in crates/fleetify-bindgen only, which runs while the macOS app is built" },
 
-  # zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5, the newest
-  # release for tauri 2.11 (see src-tauri/Cargo.toml): zbus 6 absorbed these
-  # crates. keyring upstream: keyring 3's optional secret-service 4 puts a
-  # zbus 4 copy of the same crates in Cargo.lock, which no build compiles.
-  { id = "RUSTSEC-2026-0370", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zvariant, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
-  { id = "RUSTSEC-2026-0371", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zbus_names, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
-  { id = "RUSTSEC-2026-0372", reason = "zbus-5 unmaintained via tauri-plugin-single-instance 2.4.5: zvariant_derive, merged into zbus 6; its zbus 4 copy in Cargo.lock is keyring upstream" },
-  # Fixed in zbus 6.9.0 alone; the plugin's newest release still needs zbus 5.
-  # On Linux the app uses zbus 5 for one thing: a second start asks the running
-  # copy, over the user's own session bus, to come to the front. A program of
-  # the same user could keep that from working, and nothing else. Remove this
-  # with the plugin's move to zbus 6; a zbus 6 in Cargo.lock has to be 6.9.0 or
-  # later, for this entry hides it too.
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fixed release, via tauri-plugin-single-instance 2.4.5: a program on the user's own session bus can keep a second start from reaching the running app" },
+  # GPUI upstream, on Linux only: gpui_platform_linux 0.3 and the app itself use
+  # ashpd 0.13 for the desktop's portals, and GPUI uses accesskit_unix 0.22 for
+  # screen readers. Both are on zbus 5, and zbus 6 absorbed these crates. keyring
+  # upstream: keyring 3's optional secret-service 4 puts a zbus 4 copy of the same
+  # crates in Cargo.lock, which no build compiles.
+  { id = "RUSTSEC-2026-0370", reason = "gpui upstream: zvariant 5 (unmaintained, merged into zbus 6) via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream" },
+  { id = "RUSTSEC-2026-0371", reason = "gpui upstream: zbus_names 4 (unmaintained, merged into zbus 6) via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream" },
+  { id = "RUSTSEC-2026-0372", reason = "gpui upstream: zvariant_derive 5 (unmaintained, merged into zbus 6) via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream" },
+  # Fixed in zbus 5.19.1 and 6.9.0. Cargo.lock has 6.9.0, and still 5.19.0: remove
+  # this with the update. A program of the same user could cut the app off from the
+  # desktop's portals and from screen readers, and nothing else.
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only: a program on the user's own session bus can cut the app off from the desktop's portals and screen readers; zbus 5.19.1 has the fix" },
 ]
 
 [licenses]
@@ -101,13 +83,9 @@ exceptions = [
   # rustls (reqwest, tokio-tungstenite). CDLA-Permissive-2.0 is a permissive
   # licence for data.
   { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
-  # webpki-root-certs is the same list as DER certificates. It comes with
-  # rustls-platform-verifier (reqwest 0.13's TLS for tauri-plugin-updater),
-  # which uses it on wasm32 only: no Fleetify build compiles it.
-  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
   # whisper-rs and whisper-rs-sys bind whisper.cpp for on-device voice
-  # dictation (src-tauri's default local-whisper feature). The Unlicense puts
-  # them in the public domain.
+  # dictation (the apps' local-whisper feature, on by default). The Unlicense
+  # puts them in the public domain.
   { allow = ["Unlicense"], crate = "whisper-rs" },
   { allow = ["Unlicense"], crate = "whisper-rs-sys" },
 ]
@@ -124,9 +102,8 @@ ignore = true
 multiple-versions = "warn"
 
 [sources]
-# crates.io only. vendor/tauri-runtime-wry is a path dependency (the root
-# Cargo.toml's [patch.crates-io]); a path crate has no registry or git source,
-# so this check accepts it without an entry.
+# crates.io only. vendor/tinyasr is a path dependency; a path crate has no
+# registry or git source, so this check accepts it without an entry.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

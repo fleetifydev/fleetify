@@ -43,14 +43,7 @@ Earlier versions keep the licence they were published under:
     and notice are in LICENSES/MIT.txt.
 The repository's git history records every change made to that code since.
 
-This product includes a modified copy of tauri-runtime-wry
-(https://github.com/tauri-apps/tauri), licensed under Apache-2.0 OR MIT,
-which carries these copyright notices:
-    Copyright 2019-2024 Tauri Programme within The Commons Conservancy
-    Copyright (c) 2017 - Present Tauri Apps Contributors
-See vendor/tauri-runtime-wry/.
-
-The native apps include a modified copy of tinyasr
+This product includes a modified copy of tinyasr
 (https://github.com/dkaraush/tinyasr) by dkaraush, licensed under the Apache
 License, Version 2.0. See vendor/tinyasr/. The models it runs, which the app
 downloads when the user asks for one, are under the same licence. They were
@@ -58,7 +51,7 @@ trained primarily on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3,
 ESPnet, CC BY 3.0). Silero VAD (https://github.com/snakers4/silero-vad), which
 comes with them, is under the MIT License.
 
-The native apps' math fonts (apps/gpui/assets/fonts/Math-*.ttf) are renamed
+Its math fonts (apps/gpui/assets/fonts/Math-*.ttf) are renamed
 copies of KaTeX's (https://github.com/KaTeX/KaTeX), licensed under the SIL
 Open Font License, Version 1.1, which carry these copyright notices:
     Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)
