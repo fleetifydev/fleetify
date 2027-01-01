@@ -1,4 +1,4 @@
-//! A session's chat (`chat/chat-view.tsx`).
+//! A session's chat.
 
 mod agent_login;
 mod cards;
@@ -275,8 +275,8 @@ impl ChatPage {
         self.session == session && self.draft == draft
     }
 
-    /// Whether nothing was said yet: the composer is in the middle of the
-    /// page then (`landing-layout.ts`).
+    /// Whether nothing was said yet: the composer is in the middle of the page
+    /// then.
     fn is_landing(&self, cx: &App) -> bool {
         let transcript = self.transcript.read(cx).transcript();
         self.draft.is_some() && draft::is_landing(transcript)

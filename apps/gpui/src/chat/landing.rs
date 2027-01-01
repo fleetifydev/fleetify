@@ -1,6 +1,5 @@
 //! A chat with nothing in it yet has the composer in the middle of the page,
-//! under a line of its own. It docks to the page's end with the first message
-//! (`chat/landing-layout.ts`).
+//! under a line of its own. It docks to the page's end with the first message.
 
 use std::time::{Duration, Instant};
 

@@ -8,7 +8,7 @@ use crate::services::routing::traits::{DecisionRouter, ProxyGateway};
 impl RoutingOrchestrator {
     /// Register an external decision router after construction. Used by
     /// the startup hydration path (Task 20) to plug in Not Diamond / Weave
-    /// once their credentials are resolved on the Tauri side. Registering
+    /// once their credentials are resolved by the host. Registering
     /// the builtin id is a no-op (the registry refuses to overwrite it).
     pub fn register_decision(&self, r: Arc<dyn DecisionRouter>) {
         self.decision.write().register(r);

@@ -1,4 +1,4 @@
-//! Scrolling that eases to where the wheel sends it (Lenis, in the React UI).
+//! Scrolling that eases to where the wheel sends it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

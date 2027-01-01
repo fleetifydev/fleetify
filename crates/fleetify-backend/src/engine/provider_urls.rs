@@ -9,8 +9,8 @@ pub(super) fn cloudflare_base_url_for_account(account_id: &str) -> String {
     format!("https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1")
 }
 
-/// Resolve the Workers AI base URL from the Cloudflare account id the Tauri
-/// shell pushed into the backend cache (`providers_setup::reload_backend` →
+/// Resolve the Workers AI base URL from the Cloudflare account id the
+/// host pushed into the backend cache (`providers_setup::reload_backend` →
 /// `/api/internal/providers/reload`, the same path the API keys ride).
 /// Returns `None` when not connected, so callers surface a "connect
 /// Cloudflare" error instead of firing a request at an unsubstituted

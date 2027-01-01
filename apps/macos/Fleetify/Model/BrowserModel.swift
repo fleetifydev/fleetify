@@ -4,7 +4,7 @@ import Observation
 import WebKit
 
 /// The browser beside the chats: one page for all sessions, for as long as its
-/// view is open (`workspace/views/browser-view.tsx`).
+/// view is open.
 ///
 /// A page gets nothing of the app's. Where it goes is asked of the core, and so
 /// is what its picker says, which only counts while the user picks

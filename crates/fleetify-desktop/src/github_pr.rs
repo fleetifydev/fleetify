@@ -1,9 +1,8 @@
 //! GitHub REST PR creation — link-path replacement for `gh pr create`.
 //!
-//! Called by
-//! `shell::git::create_pr` when the `gh` CLI isn't available and a
-//! GitHub link exists in the keychain (`shell::github_link::get_link`).
-//! Token comes from `github_link::get_link()` — never crosses IPC.
+//! Called by `git::create_pr` when the `gh` CLI isn't available and a
+//! GitHub link exists in the keychain (`github_link::get_link`), which the
+//! token comes from.
 //!
 //! Public entrypoint: `create_pr_via_link(folder, link, opts)`.
 

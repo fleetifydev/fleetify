@@ -1,5 +1,4 @@
-//! The branches the session works on, with the menus to change them
-//! (`git/branch-strip.tsx`, `git/branch-picker-menu.tsx`).
+//! The branches the session works on, with the menus to change them.
 
 use std::sync::Arc;
 use std::time::Duration;

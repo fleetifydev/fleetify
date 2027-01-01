@@ -287,8 +287,7 @@ private struct MeanwhileView: View {
 
 // MARK: Without Fleet
 
-/// What stands where Fleet would, in a build that comes without it
-/// (`fleet/fleet-unavailable.tsx`).
+/// What stands where Fleet would, in a build that comes without it.
 struct FleetUnavailable: View {
     private static let download = "https://github.com/fleetifydev/fleetify/releases/latest"
     private static let about = """

@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The dialog that sends feedback (`feedback-modal.tsx`).
+/// The dialog that sends feedback.
 struct FeedbackDialog: View {
     let feedback: FeedbackModel
     /// How high the window is.

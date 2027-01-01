@@ -18,7 +18,7 @@ pub(super) fn resolve_db_path(configured: &str) -> PathBuf {
 
 /// Whether a no-auth run (`FLEETIFY_NOAUTH=1`, debug-only) is on the shared
 /// home: `FLEETIFY_HOME` is unset or empty, as [`fleetify_core::fleetify_home`]
-/// reads it. A `dev:tauri:wt` instance is no-auth by default but sets
+/// reads it. An `npm run dev` instance is no-auth by default but sets
 /// `FLEETIFY_HOME`, so its home, and the `fleet.db` in it, are its own.
 fn noauth_on_shared_home(no_auth: bool, fleetify_home_var: Option<&str>) -> bool {
     no_auth && fleetify_home_var.is_none_or(str::is_empty)
@@ -59,7 +59,7 @@ mod db_path_tests {
 
     #[test]
     fn no_auth_is_on_the_shared_home_unless_fleetify_home_is_set() {
-        // A `dev:tauri:wt` instance is no-auth by default but sets
+        // An `npm run dev` instance is no-auth by default but sets
         // FLEETIFY_HOME, so it keeps `fleet.db` in a home of its own.
         for (no_auth, fleetify_home_var, want) in [
             (true, None, true),

@@ -5,8 +5,8 @@ import SwiftUI
 private let reveal = Motion.Easing.glide.animation(0.22)
 private let revealFade = Motion.Easing.ease.animation(0.2)
 
-/// What an agent did, a line for each tool call (`message/tool-rows.tsx`): one
-/// call, which opens onto what came of it.
+/// What an agent did, a line for each tool call: one call, which opens onto
+/// what came of it.
 struct StepRow: View {
     let step: ChatStep
 

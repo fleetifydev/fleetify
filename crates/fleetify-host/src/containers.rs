@@ -1,5 +1,4 @@
-//! Docker's containers on this computer, to pick one for a new session
-//! (`chat/docker-container-panel.tsx`).
+//! Docker's containers on this computer, to pick one for a new session.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

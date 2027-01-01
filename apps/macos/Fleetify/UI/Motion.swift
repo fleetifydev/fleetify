@@ -77,8 +77,8 @@ private struct Fades: ViewModifier {
     }
 }
 
-/// What folds away and back (`ui/collapse.tsx`): its height closes while it
-/// fades and lifts a little.
+/// What folds away and back: its height closes while it fades and lifts a
+/// little.
 struct Fold<Content: View>: View {
     let isOpen: Bool
     @ViewBuilder let content: Content

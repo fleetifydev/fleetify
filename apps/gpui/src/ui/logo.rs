@@ -1,5 +1,4 @@
-//! The logos of the agents and the routers (`ui/provider-logo.tsx`,
-//! `settings/routers/router-logo.tsx`).
+//! The logos of the agents and the routers.
 
 use std::collections::HashMap;
 use std::panic::Location;

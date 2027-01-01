@@ -1,5 +1,4 @@
-//! What a button says of itself when the pointer rests on it. The React UI
-//! leaves it to the browser (`title`), which draws the system's.
+//! What a button says of itself when the pointer rests on it.
 
 use std::time::{Duration, Instant};
 

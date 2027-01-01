@@ -3,7 +3,7 @@ import FleetifyCore
 import Observation
 import SwiftUI
 
-/// What a session's folder has changed (`workspace/panes/diff-view.tsx`).
+/// What a session's folder has changed.
 @MainActor
 @Observable
 final class ChangesModel {

@@ -4,7 +4,7 @@ import SwiftUI
 /// Of what ends or went wrong on this page.
 let voiceRed = rgb(0xef4444)
 
-/// Settings → Voice (`settings/voice/voice-section.tsx`).
+/// Settings → Voice.
 struct VoicePage: View {
     let app: AppModel
     @Bindable var voice: VoiceModel

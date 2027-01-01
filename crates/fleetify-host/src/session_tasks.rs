@@ -1,5 +1,5 @@
-//! What goes on beside the chats of the sessions
-//! (`workspace/panes/tasks-pane.tsx`), followed while somebody looks.
+//! What goes on beside the chats of the sessions, followed while somebody
+//! looks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

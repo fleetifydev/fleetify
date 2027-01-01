@@ -1,5 +1,4 @@
-//! How each agent is paid for, and how much of its plan it has used
-//! (`usage-store.ts`).
+//! How each agent is paid for, and how much of its plan it has used.
 //!
 //! Most agents run on a subscription: its price is flat, and what runs out are
 //! the plan's windows (five hours, a week). They are the account's, so every

@@ -1,5 +1,4 @@
-//! Writing a prompt, a skill, a subagent or a template, and changing one
-//! (`library/create-item-dialog.tsx`).
+//! Writing a prompt, a skill, a subagent or a template, and changing one.
 
 use fleetify_client::protocol::{LibraryDraft, LibraryItem, LibraryKind};
 use fleetify_viewmodel::library::{agents_for, cut_about, name_of_file, ItemForm, LONGEST_ABOUT};

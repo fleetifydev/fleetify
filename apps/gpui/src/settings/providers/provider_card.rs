@@ -1,4 +1,4 @@
-//! A provider that is reached with a key (`models/provider-card.tsx`).
+//! A provider that is reached with a key.
 
 use std::rc::Rc;
 

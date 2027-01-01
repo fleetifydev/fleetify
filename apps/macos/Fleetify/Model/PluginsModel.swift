@@ -272,7 +272,7 @@ class PluginForm: PageForm {
     }
 }
 
-/// Installing a plugin (`InstallDialog.tsx`).
+/// Installing a plugin.
 final class PluginInstallForm: PluginForm {
     let look: PluginOfferLook
     /// What is typed for its secrets, by their keys.
@@ -307,7 +307,7 @@ final class PluginInstallForm: PluginForm {
     }
 }
 
-/// Taking one away (`UninstallDialog.tsx`).
+/// Taking one away.
 final class PluginUninstallForm: PluginForm {
     let title: String
     @ObservationIgnored private let id: String
@@ -325,7 +325,7 @@ final class PluginUninstallForm: PluginForm {
     }
 }
 
-/// Adding a source (`AddSourceDialog.tsx`).
+/// Adding a source.
 final class PluginSourceForm: PluginForm {
     var repository = ""
     var name = ""

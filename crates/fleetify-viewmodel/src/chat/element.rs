@@ -1,5 +1,5 @@
 //! An element of a web page that the user picked in the browser, to say
-//! something about it (`lib/element-ref.ts`).
+//! something about it.
 
 use std::fmt::Write as _;
 

@@ -1,5 +1,4 @@
-//! What a server is added or changed with
-//! (`settings/remote/connection-dialog.tsx`).
+//! What a server is added or changed with.
 
 use fleetify_client::protocol::{ConfigHost, Server, ServerSetup, ServerTest};
 use fleetify_viewmodel::remote::{reached, where_it_is, Form, Source, MODES, POLICIES};
@@ -371,7 +370,7 @@ impl ServerDialog {
             .child(card(palette).child(row(SENDS).about(ABOUT).last().turned_by(turn)))
     }
 
-    /// What became of trying it out (`settings/remote/test-outcome.tsx`).
+    /// What became of trying it out.
     fn outcome(
         &self,
         palette: Palette,

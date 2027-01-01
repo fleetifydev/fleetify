@@ -1,5 +1,4 @@
-//! An agent's turn with its work folded into one line under its answer
-//! (`message/turn-fold.tsx`).
+//! An agent's turn with its work folded into one line under its answer.
 
 use std::time::Duration;
 

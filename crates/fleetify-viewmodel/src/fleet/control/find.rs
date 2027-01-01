@@ -1,5 +1,4 @@
-//! The control centre's search, and the commands it finds
-//! (`fleet-commands.ts`, and their list in `fleet-roots.tsx`).
+//! The control centre's search, and the commands it finds.
 
 use crate::fleet::layout::NodeState;
 use crate::fleet::map::CameraMode;

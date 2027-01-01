@@ -1,6 +1,5 @@
-//! The browser beside a chat (`workspace/views/browser-view.tsx`): what its
-//! address field makes of what is typed, the pages that were visited, and the
-//! dev servers that it offers.
+//! The browser beside a chat: what its address field makes of what is typed,
+//! the pages that were visited, and the dev servers that it offers.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;

@@ -1,5 +1,5 @@
-//! The card with what else there is to know of a plugin, beside the rest of
-//! its page (`InfoCard` in `detail/PluginDetailPage.tsx`).
+//! The card with what else there is to know of a plugin, beside the rest of its
+//! page.
 
 use fleetify_client::protocol::PluginDetail;
 use fleetify_viewmodel::library::agent_title;

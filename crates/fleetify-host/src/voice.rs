@@ -1,8 +1,7 @@
 //! What writes down speech: the models on this computer, Whisper's and
-//! TinyASR's, and the
-//! user's own keys (`settings/voice/voice-section.tsx`). There is one of
-//! [`WhisperModels`] for the whole app: a download goes on when its page
-//! closes. What an error says is for the user.
+//! TinyASR's, and the user's own keys. There is one of [`WhisperModels`] for
+//! the whole app: a download goes on when its page closes. What an error says
+//! is for the user.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

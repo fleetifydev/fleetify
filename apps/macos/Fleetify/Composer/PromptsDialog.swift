@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The saved prompts, to search and to send one (`prompts-picker.tsx`). Its keys
-/// are the window's.
+/// The saved prompts, to search and to send one. Its keys are the window's.
 struct PromptsDialog: View {
     let app: AppModel
     @Bindable var prompts: PromptsModel

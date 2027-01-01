@@ -1,6 +1,6 @@
 # Agent Bridges & the WebSocket Protocol
 
-How a chat turn flows from the renderer, through a **bridge** (the adapter for one
+How a chat turn flows from the app, through a **bridge** (the adapter for one
 provider/transport), back to the UI as a stream of events.
 
 > Related: [`PROVIDER_ARCHITECTURE.md`](PROVIDER_ARCHITECTURE.md) (how a bridge is
@@ -18,7 +18,7 @@ async fn abort(&self);
 ```
 
 `send_message` returns a **stream of `BridgeEvent`s**; the chat router forwards
-each one to the renderer over WebSocket. Every concrete bridge is a variant of
+each one to the app over WebSocket. Every concrete bridge is a variant of
 `AnyBridge` (`crates/fleetify-backend/src/bridges/mod.rs`):
 
 | Variant | Provider(s) | Transport family |
@@ -46,7 +46,7 @@ per-message overrides from the routing layer and the model picker.
 ## 2. `BridgeEvent` → WebSocket
 
 Bridges emit `BridgeEvent`s; `BridgeEvent::to_json()` (`bridges/mod.rs`) serializes
-each to the WS message the renderer consumes. The chat router publishes it to the
+each to the WS message the app consumes. The chat router publishes it to the
 session runtime, which logs it, adds `session_id` and `seq`, and writes it to every
 socket that follows the session.
 
@@ -70,7 +70,7 @@ socket that follows the session.
 
 ## 3. The WebSocket protocol
 
-One multiplexed socket (`ui/src/services/ws-manager.ts`) carries all sessions.
+One multiplexed socket (`crates/fleetify-client/src/live.rs`) carries all sessions.
 
 A turn belongs to the session's actor, not to the socket. A closed socket ends
 nothing. A socket only subscribes to sessions and sends them commands: the
@@ -78,7 +78,7 @@ session runtime (`crates/fleetify-session-runtime`) runs the turn, keeps its
 prompts and queued sends, and logs every event it sends, so a window that
 reconnects or reloads picks the turn up where it is.
 
-**Outbound (renderer → backend):**
+**Outbound (app → backend):**
 
 | `type` | Shape |
 |---|---|
@@ -93,14 +93,14 @@ reconnects or reloads picks the turn up where it is.
 | `subscribe` / `unsubscribe` | `{ session_ids }` multiplex management; `subscribe` also takes `resume: { <session_id>: { epoch, seq } }`, the last position the window has of each |
 
 Every row but `subscribe` / `unsubscribe` is a command, and also carries
-`command_id` (minted by the renderer) and `expires_at` (Unix ms). A command sent
+`command_id` (minted by the client) and `expires_at` (Unix ms). A command sent
 again with the same ID is carried out once, and one that arrives past its expiry
-is refused. The renderer gives a `send` 10 minutes and any other command 30
+is refused. The client gives a `send` 10 minutes and any other command 30
 seconds, and writes each again after a reconnect until the backend accepts or
 refuses it. An answer's `digest` is the one its prompt came with; an answer
 without one is refused.
 
-**Inbound (backend → renderer):** the `BridgeEvent` set above, plus
+**Inbound (backend → app):** the `BridgeEvent` set above, plus
 `tool_permission_request` (`{ id, digest, tool_name, tool_description, command,
 input, can_always_allow, always_key? }`: `command` is the command, path or raw
 input in full, `input` the input the tool runs with (Claude's tool input, Codex's
@@ -110,11 +110,11 @@ scope an "Always allow" to, and `always_key`, when it is true, what one "Always
 allow" covers), plus the
 **dispatch** family for Fleet's agent-to-agent protocol (`dispatch_ack`,
 `dispatch_incoming`, `dispatch_stream`, `dispatch_progress`, `dispatch_result`),
-and the **subagent** family (`subagent_start/progress/end`). Full union:
-`ui/src/types/chat.ts`.
+and the **subagent** family (`subagent_start/progress/end`). All of them:
+`crates/fleetify-client/src/protocol/frames.rs`.
 
 Every frame the runtime logs for a session carries that record's `seq`, its
-position in the session's event log; the renderer drops one it already has.
+position in the session's event log; the client drops one it already has.
 The prompt frames (`tool_permission_request`, `permission_request`,
 `ask_user_question`) carry the
 `digest` of the request. The runtime's own frames:
@@ -133,10 +133,11 @@ In the official Fleetify app, work that Fleet dispatches to agents is grouped an
 reported back to the session that asked; those frames are part of the dispatch
 family above.
 
-The renderer buffers `message_delta`/`thinking` on `requestAnimationFrame` (vsync,
-hard-capped per buffer) and finalizes the message on `status: done`. When its
-socket closes, it keeps a streaming turn on screen for 30 seconds while it
-reconnects, and resumes each session from the last position it has.
+The view models (`crates/fleetify-viewmodel/src/chat/`) publish what the frames
+change at most once per frame on screen, and finalize the message on
+`status: done`. When the socket closes, they keep a streaming turn on screen for
+30 seconds while the client reconnects, and it resumes each session from the last
+position it has.
 
 ---
 
@@ -248,7 +249,7 @@ exited is dropped so the next turn starts it again.
 
 ## 5. Permissions
 
-Dangerous tool calls route back to the renderer for approval; on timeout/error
+Dangerous tool calls route back to the app for approval; on timeout/error
 the default is **deny**.
 
 A prompt waits for its answer while no window is connected: a window that
@@ -299,5 +300,6 @@ Antigravity CLI the session id is agy's conversation id).
 | Turn flow + dispatch | `crates/fleetify-backend/src/routers/chat.rs` |
 | The WebSocket connection | `crates/fleetify-backend/src/routers/chat_conn.rs` |
 | Session runtime (actor, event log, commands, prompts) | `crates/fleetify-session-runtime/` |
-| WS client (renderer) | `ui/src/services/ws-manager.ts` |
-| WS message types | `ui/src/types/chat.ts` |
+| WS client | `crates/fleetify-client/src/live.rs`, `resume.rs` |
+| WS message types, as the client reads them | `crates/fleetify-client/src/protocol/` |
+| What the frames make of a chat | `crates/fleetify-viewmodel/src/chat/board.rs` and the files beside it |

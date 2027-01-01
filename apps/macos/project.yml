@@ -32,7 +32,7 @@ targets:
     platform: macOS
     sources:
       - path: Fleetify
-      - path: ../../src-tauri/icons/icon.icns
+      - path: ../../assets/icons/icon.icns
         group: Bundle
         buildPhase: resources
       # What the native apps share: the type, the icons and the agents' logos.

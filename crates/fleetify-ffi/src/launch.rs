@@ -1,5 +1,5 @@
-//! The app before and between its users (`App.tsx`): booting the core, finding out
-//! who is signed in, and signing in and out.
+//! The app before and between its users: booting the core, finding out who is
+//! signed in, and signing in and out.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};

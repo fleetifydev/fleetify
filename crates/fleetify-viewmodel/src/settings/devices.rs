@@ -1,5 +1,4 @@
-//! Where the account is signed in (`settings/account/devices-card.tsx`,
-//! `lib/account-devices.ts`).
+//! Where the account is signed in.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,7 +48,7 @@ pub struct Browser {
 }
 
 /// Another install of the account's with sessions open on it, which the sidebar
-/// lists (`layout/other-devices-section.tsx`).
+/// lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OtherDevice {

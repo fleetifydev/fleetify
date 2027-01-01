@@ -2,10 +2,10 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// A plugin's README or changelog, in markdown (`detail/markdown-image.tsx`). It
-/// has the look that today's page gives it: all of one size and colour, with no
-/// space between the parts. Whoever makes a plugin writes it, so a link leads only
-/// to the web, and a picture is loaded apart from the app.
+/// A plugin's README or changelog, in markdown. It has the look that today's page
+/// gives it: all of one size and colour, with no space between the parts. Whoever
+/// makes a plugin writes it, so a link leads only to the web, and a picture is
+/// loaded apart from the app.
 struct PluginProse: View {
     let page: PluginPageModel
     let text: String

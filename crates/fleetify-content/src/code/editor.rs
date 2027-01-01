@@ -1,6 +1,6 @@
-//! The colours that the editor of files has, which are others than those of
-//! code in a chat (`workspace/panes/files-editor.tsx`): keywords violet, control
-//! flow blue, strings green, numbers amber, comments grey.
+//! The colours that the editor of files has, which are others than those of code
+//! in a chat: keywords violet, control flow blue, strings green, numbers amber,
+//! comments grey.
 
 use super::theme::{Rule, Theme};
 

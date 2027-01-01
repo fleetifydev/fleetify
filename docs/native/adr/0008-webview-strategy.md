@@ -4,6 +4,9 @@
 - **Date:** 2026-12-07
 - **Related:** [0001](0001-ui-per-platform.md), [0003](0003-process-model.md), [0011](0011-identity-and-secrets.md), [0013](0013-minimum-os.md)
 
+> **2027-01-01:** the macOS app has its `WKWebView`. In the GPUI app a page opens in the user's own
+> browser, on Windows too, and wry is no dependency.
+
 ## Context
 
 The native UIs draw everything themselves, but two things stay web content:
@@ -20,7 +23,7 @@ panel's page through the shell (`read_embedded_page`,
 `navigate_embedded_page`). Agents' own browsing runs on the backend's shared
 headless Chromium (`crates/browser-mcp`), not in the panel.
 
-Two of the patches in [FLEETIFY_PATCH.md](../../../vendor/tauri-runtime-wry/FLEETIFY_PATCH.md)
+Two of the patches in `vendor/tauri-runtime-wry/FLEETIFY_PATCH.md`
 are security properties this ADR must keep:
 
 1. **postmessage-ipc:** a frame inside the app can't use the app page's

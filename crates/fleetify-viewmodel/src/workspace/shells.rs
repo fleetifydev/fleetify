@@ -1,5 +1,4 @@
-//! The terminals of the workspace (`workspace/panes/terminal-view.tsx`): each
-//! session has its own.
+//! The terminals of the workspace: each session has its own.
 
 use fleetify_client::protocol::Session;
 

@@ -1,6 +1,5 @@
-//! Signing in to the MCP servers of the plugins, for as long as their page shows
-//! (`detail/PluginConnections.tsx`). The user does it in the browser, whose page
-//! the app opens.
+//! Signing in to the MCP servers of the plugins, for as long as their page
+//! shows. The user does it in the browser, whose page the app opens.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

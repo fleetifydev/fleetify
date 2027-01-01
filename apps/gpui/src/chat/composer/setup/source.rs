@@ -1,5 +1,5 @@
 //! The menu that says where the session works: in a folder, in a clone of a
-//! repository, on a server, or in a container (`chat/git-source-tab.tsx`).
+//! repository, on a server, or in a container.
 
 use std::time::Duration;
 

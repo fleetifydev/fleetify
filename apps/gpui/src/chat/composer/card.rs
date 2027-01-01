@@ -1,6 +1,5 @@
-//! What opens from the mark next to the field (`PresenceCard` in
-//! `chat/presence.tsx`): the agent, what it did in this chat, how often the
-//! user was here lately, and what to ask next.
+//! What opens from the mark next to the field: the agent, what it did in this
+//! chat, how often the user was here lately, and what to ask next.
 
 use std::sync::Arc;
 use std::time::Duration;

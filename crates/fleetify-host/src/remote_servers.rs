@@ -1,6 +1,6 @@
-//! The user's servers, and ssh's questions while it connects to them
-//! (`stores/remote-store.ts`, `settings/remote/`). One for the whole app: it
-//! follows them for as long as it is there. What an error says is for the user.
+//! The user's servers, and ssh's questions while it connects to them. One for
+//! the whole app: it follows them for as long as it is there. What an error
+//! says is for the user.
 //!
 //! ssh's questions are answered with passwords: an answer goes to the backend,
 //! and is neither kept nor noted.

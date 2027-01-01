@@ -1,5 +1,4 @@
-//! What happened across the fleet, newest first (`activityOf` in
-//! `fleet-commands.ts`).
+//! What happened across the fleet, newest first.
 
 use std::cmp::Reverse;
 

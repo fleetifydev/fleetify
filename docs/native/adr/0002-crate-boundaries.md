@@ -4,12 +4,14 @@
 - **Date:** 2026-12-07
 - **Related:** [0001](0001-ui-per-platform.md), [0003](0003-process-model.md), [0004](0004-state-and-threads.md), [0005](0005-swift-bridge.md)
 
+> **2027-01-01:** the Tauri app is removed, and `src-tauri`, `ui` and the inventory with it.
+
 ## Context
 
 Two native UIs ([ADR-0001](0001-ui-per-platform.md)) must share everything that
 isn't drawing. Today that logic is spread over three places: the backend crates
 (already shared), `src-tauri/src/shell` (Rust, but tied to Tauri in places) and
-`ui/src` (TypeScript). The [inventory](../INVENTORY.md) classifies every piece.
+`ui/src` (TypeScript). An inventory classified every piece.
 
 ## Options
 
@@ -96,7 +98,7 @@ the workspace; two apps sit on top.
   the licence policy cover them. CI jobs that build `--workspace` must keep
   passing: `apps/gpui` brings system libraries and a long compile, so M6 decides
   whether it joins `default-members` and how the existing jobs keep their scope
-  (see the risks in the [README](../README.md#risks)).
+  (it has a [workflow of its own](../README.md#ci)).
 
 ## Consequences
 

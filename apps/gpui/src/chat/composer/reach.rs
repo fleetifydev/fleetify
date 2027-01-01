@@ -1,6 +1,5 @@
-//! What the agent's commands can reach (`chat/sandbox-control.tsx`), and the
-//! rules for its tools (`chat/tool-matrix-editor.tsx`), for an agent that can be
-//! told either.
+//! What the agent's commands can reach, and the rules for its tools, for an
+//! agent that can be told either.
 
 use std::time::Duration;
 

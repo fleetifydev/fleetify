@@ -1,7 +1,7 @@
-//! What an open card on the map tells of its session (`fleet-cards.tsx`,
-//! `card-timeline.ts`): what it needs or what broke, what it is after, how far
-//! it is, and its work as a tree. Each thing the user asked is a turn, and a
-//! turn branches into the steps the agent took and what it answered.
+//! What an open card on the map tells of its session: what it needs or what
+//! broke, what it is after, how far it is, and its work as a tree. Each thing
+//! the user asked is a turn, and a turn branches into the steps the agent took
+//! and what it answered.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// `content`, beside the mark of the agent that it is about
-/// (`message/agent-avatar.tsx`).
+/// `content`, beside the mark of the agent that it is about.
 struct Told<Content: View>: View {
     let tool: String?
     /// The agent is at it: its mark breathes.
@@ -46,7 +45,7 @@ private struct Halo: View {
     }
 }
 
-/// A session works on what it was given (`message/dispatch-cards.tsx`).
+/// A session works on what it was given.
 struct GivenCard: View {
     let who: OtherAgent
     let task: String?
@@ -133,7 +132,7 @@ private struct Doing: View {
     }
 }
 
-/// What came of the work (`message/dispatch-result-card.tsx`).
+/// What came of the work.
 struct GivenResultCard: View {
     let who: OtherAgent
     let folder: String?

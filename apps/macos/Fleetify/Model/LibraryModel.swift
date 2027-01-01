@@ -2,7 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The library while it takes the window (`library-page.tsx`).
+/// The library while it takes the window.
 @MainActor
 @Observable
 final class LibraryModel {
@@ -141,7 +141,7 @@ enum LibraryAct: String, CaseIterable {
 }
 
 /// What a prompt, a skill, a subagent, a template, a rule or a hook is written
-/// with (`library/create-item-dialog.tsx`, `rule-form.tsx`, `hook-form.tsx`).
+/// with.
 @MainActor
 @Observable
 final class LibraryFormModel: PageForm {

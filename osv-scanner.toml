@@ -18,38 +18,6 @@ id = "RUSTSEC-2026-0441"
 reason = "pin-utils is unmaintained (no known vulnerability) and comes only from fleetify-backend's portable-pty 0.8, through nix 0.25"
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2025-0075"
-reason = "unic-char-range is unmaintained (no known vulnerability), via urlpattern 0.3, a tauri-utils 2.9 dependency"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0080"
-reason = "unic-common is unmaintained (no known vulnerability), via urlpattern 0.3, a tauri-utils 2.9 dependency"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0081"
-reason = "unic-char-property is unmaintained (no known vulnerability), via urlpattern 0.3, a tauri-utils 2.9 dependency"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0098"
-reason = "unic-ucd-version is unmaintained (no known vulnerability), via urlpattern 0.3, a tauri-utils 2.9 dependency"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0100"
-reason = "unic-ucd-ident is unmaintained (no known vulnerability), via urlpattern 0.3, a tauri-utils 2.9 dependency"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0429"
-reason = "glib 0.18's VariantStrIter is unsound; gtk-rs 0.18 is tauri 2's Linux GTK3 stack (tao, wry, muda), and Fleetify doesn't use VariantStrIter"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0370"
-reason = "proc-macro-error is unmaintained and runs only at compile time, via glib-macros and gtk3-macros 0.18 in tauri 2's Linux GTK3 stack"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0717"
-reason = "tao before 0.37.2 doesn't check for a null X11 display in its raw display handle; tauri 2.11 needs tao 0.35, and nothing in Fleetify asks for that handle on Linux"
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0192"
 reason = "ttf-parser is unmaintained (no known vulnerability), via gpui 0.3 and cosmic-text's fontdb 0.23, in apps/gpui only"
 
@@ -63,16 +31,16 @@ reason = "basic-toml is unmaintained (no known vulnerability), via askama 0.16 i
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
-reason = "zvariant 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
+reason = "zvariant 5 is unmaintained (merged into zbus 6), via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0371"
-reason = "zbus_names 4 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
+reason = "zbus_names 4 is unmaintained (merged into zbus 6; no known vulnerability), via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
-reason = "zvariant_derive 5 is unmaintained (merged into zbus 6; no known vulnerability), via tauri-plugin-single-instance 2.4.5; its zbus 4 copy in Cargo.lock is keyring upstream"
+reason = "zvariant_derive 5 is unmaintained (merged into zbus 6; no known vulnerability), via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only; its zbus 4 copy in Cargo.lock is keyring upstream"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0724"
-reason = "zbus 5 has no fixed release (fixed in 6.9.0), via tauri-plugin-single-instance 2.4.5: a program on the user's own session bus can keep a second start from reaching the running app; a zbus 6 in Cargo.lock has to be 6.9.0 or later"
+reason = "zbus 5.19.0 via ashpd 0.13 and accesskit_unix 0.22, in apps/gpui on Linux only: a program on the user's own session bus can cut the app off from the desktop's portals and screen readers; zbus 5.19.1 has the fix"

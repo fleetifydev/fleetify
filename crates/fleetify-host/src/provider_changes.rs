@@ -1,6 +1,5 @@
 //! What the user changes about the agents and providers in the settings, where
-//! that takes more than one step (`settings/agents/*.tsx`,
-//! `settings/models/*.tsx`). What an error says is for the user.
+//! that takes more than one step. What an error says is for the user.
 
 use std::future::Future;
 use std::time::Duration;

@@ -1,4 +1,4 @@
-//! The cards that the chat answers a command with (`staff-message-cards.tsx`).
+//! The cards that the chat answers a command with.
 
 use std::time::Duration;
 

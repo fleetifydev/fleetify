@@ -39,8 +39,8 @@ const LAUNCH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Run an opener on its own thread and wait at most `wait` for its result.
 /// One still running by then has started the app: xdg-open without a
 /// desktop environment runs the browser in the foreground and returns only
-/// when it exits, which blocked the caller (an async worker, a Tauri
-/// command) for as long as the browser stayed open.
+/// when it exits, which blocked the caller (an async worker, a
+/// command of the UI) for as long as the browser stayed open.
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) fn wait_for_launch(
     open: impl FnOnce() -> io::Result<()> + Send + 'static,

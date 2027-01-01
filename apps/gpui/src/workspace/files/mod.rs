@@ -1,5 +1,4 @@
-//! The files of a session's folder: the one that shows, and beside it the tree
-//! (`workspace/panes/files-view.tsx`).
+//! The files of a session's folder: the one that shows, and beside it the tree.
 
 mod dialogs;
 mod find;

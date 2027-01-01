@@ -1,5 +1,5 @@
 //! What the shell commands of an agent run, for the details of its session:
-//! each program once, with its icon (`lib/command-icons.ts`).
+//! each program once, with its icon.
 
 /// The programs, and an icon of Lucide's for what they do.
 const ICONS: [(&[&str], &str); 62] = [

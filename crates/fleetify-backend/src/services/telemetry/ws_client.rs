@@ -74,7 +74,7 @@ fn ws_url_for(base: &str) -> String {
     format!("{url}/api/realtime/connect")
 }
 
-/// Bearer source. The host (Tauri shell or backend test harness)
+/// Bearer source. The host (the app or a test)
 /// provides a callback that returns the current Fleetify access token
 /// (or None if the user isn't signed in).
 /// Called when the cloud closes the socket because the owner signed this

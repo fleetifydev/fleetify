@@ -16,7 +16,7 @@ pub(super) fn summarize_pct(bytes: usize, k: usize) -> u32 {
 }
 
 /// `compaction_progress` envelope — interim % while the summariser runs.
-/// Field names MUST match `WSCompactionProgress` in `ui/src/types/chat.ts`.
+/// The clients read these field names.
 pub fn compaction_progress_event(session_id: &str, pct: u32, phase: &str) -> Value {
     serde_json::json!({
         "type": "compaction_progress",
@@ -28,8 +28,7 @@ pub fn compaction_progress_event(session_id: &str, pct: u32, phase: &str) -> Val
 
 /// `compaction_status` envelope — emitted the instant the marker is seen,
 /// BEFORE the (potentially slow) summariser runs, so the pill spins up
-/// immediately. Field names MUST match `WSCompactionStatus` in
-/// `ui/src/types/chat.ts`.
+/// immediately. The clients read these field names.
 pub fn compaction_status_event(session_id: &str, provider: &str, command: &str) -> Value {
     serde_json::json!({
         "type": "compaction_status",
@@ -40,8 +39,7 @@ pub fn compaction_status_event(session_id: &str, provider: &str, command: &str) 
     })
 }
 
-/// `compaction_done` success envelope. Field names MUST match
-/// `WSCompactionDone` in `ui/src/types/chat.ts`.
+/// `compaction_done` success envelope. The clients read these field names.
 pub fn compaction_done_event(
     session_id: &str,
     provider: &str,

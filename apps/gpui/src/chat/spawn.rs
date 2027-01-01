@@ -1,5 +1,4 @@
-//! The card on which Fleet asks where a new agent is to work
-//! (`chat/spawn-form-card.tsx`).
+//! The card on which Fleet asks where a new agent is to work.
 
 use std::time::Duration;
 

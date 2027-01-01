@@ -1,5 +1,4 @@
-//! The end of what ssh wrote, folded away under what it means
-//! (`settings/remote/error-details.tsx`).
+//! The end of what ssh wrote, folded away under what it means.
 
 use std::time::Duration;
 

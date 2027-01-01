@@ -399,7 +399,7 @@ pub async fn create_pr_via_gh(
         if rc != 0 {
             return step_fail("git add", err.trim(), &trace);
         }
-        // AI-generated commit message via shell::git_ai. Falls back to
+        // AI-generated commit message via `git_ai`. Falls back to
         // a static description when claude/codex/gemini CLIs aren't
         // available — never blocks the PR on a missing CLI.
         let is_initial = !owns_repo && !had_head;

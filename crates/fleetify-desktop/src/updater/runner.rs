@@ -17,7 +17,7 @@ use super::{
 };
 use crate::config::load_config_from;
 
-/// The target of the log lines, as in the Tauri app.
+/// The target of the log lines.
 const LOG_TARGET: &str = "fleetify.updater";
 
 /// A newer version, and where to get it.

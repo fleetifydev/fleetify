@@ -1,5 +1,5 @@
-//! What picks the model, or what carries the calls (`routers/role-switch.tsx`):
-//! a click puts one of those that are connected to use.
+//! What picks the model, or what carries the calls: a click puts one of those
+//! that are connected to use.
 
 use fleetify_viewmodel::settings::routers::{Role, Routers};
 use gpui::{div, prelude::*, px, relative, Context, Entity, FontWeight, SharedString, Window};

@@ -1,5 +1,5 @@
-//! The dialog in which the user writes a pull request (`git/pr-dialog.tsx`).
-//! Making it goes on without the dialog.
+//! The dialog in which the user writes a pull request. Making it goes on
+//! without the dialog.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,5 +1,5 @@
-//! Settings → Providers (`providers-section.tsx`): what new sessions start
-//! with, the agents, and the providers that are reached with a key.
+//! Settings → Providers: what new sessions start with, the agents, and the
+//! providers that are reached with a key.
 
 mod accounts;
 mod agent_card;

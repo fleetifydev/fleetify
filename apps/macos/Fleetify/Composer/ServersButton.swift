@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The servers whose tools the agent gets (`remote/servers-chip.tsx`): a button
-/// before "+", for those who have servers.
+/// The servers whose tools the agent gets: a button before "+", for those who
+/// have servers.
 struct ServersButton: View {
     let composer: ComposerModel
     let servers: ComposerServers

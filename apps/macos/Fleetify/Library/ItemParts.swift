@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-// What the forms of the library are made of (`library/create-item-dialog.tsx`).
+// What the forms of the library are made of.
 
 /// A form over the library. What it is filled in with scrolls where the window
 /// is too low for it.

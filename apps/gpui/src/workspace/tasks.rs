@@ -1,4 +1,4 @@
-//! What goes on beside a chat (`workspace/panes/tasks-pane.tsx`).
+//! What goes on beside a chat.
 
 use std::collections::HashMap;
 use std::rc::Rc;

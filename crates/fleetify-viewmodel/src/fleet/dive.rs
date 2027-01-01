@@ -1,6 +1,6 @@
 //! What stands in front of Fleet's map: the page of an agent or Fleet's own
 //! conversation, which the user dives into and comes out of again, or Fleet's
-//! chat in the map's place (`useDive` in `fleet/cockpit.tsx`).
+//! chat in the map's place.
 //!
 //! The camera goes into the card until that fills the view, and its page comes
 //! forward. On the way out it is the other way round.

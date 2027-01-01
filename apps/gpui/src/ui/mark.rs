@@ -15,8 +15,8 @@ use crate::assets::Icon;
 use crate::theme::curve;
 use crate::ui::icon::paint_svg;
 
-/// A turning arc on a faint ring (`ui/spinner.tsx`), `across` px wide, its
-/// lines `stroke` wide on a grid of 16.
+/// A turning arc on a faint ring, `across` px wide, its lines `stroke` wide on
+/// a grid of 16.
 pub fn spinner(across: f32, stroke: f32, color: Hsla) -> impl IntoElement {
     let radius = 8.0 - stroke / 2.0 - 0.5;
     let around = std::f32::consts::TAU * radius;

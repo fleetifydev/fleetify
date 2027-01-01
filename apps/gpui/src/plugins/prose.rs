@@ -1,7 +1,7 @@
-//! A plugin's README and changelog, in markdown (`detail/markdown-image.tsx`).
-//! They have the look that today's page gives them: all of one size and colour,
-//! with no space between the parts. Whoever makes a plugin writes them, so a
-//! link leads only to the web, and a picture is loaded apart from the app.
+//! A plugin's README and changelog, in markdown. They have the look that
+//! today's page gives them: all of one size and colour, with no space between
+//! the parts. Whoever makes a plugin writes them, so a link leads only to the
+//! web, and a picture is loaded apart from the app.
 
 use std::cell::Cell;
 use std::collections::HashMap;

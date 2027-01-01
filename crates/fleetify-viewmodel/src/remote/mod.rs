@@ -1,5 +1,5 @@
-//! The user's servers (`stores/remote-store.ts`): the saved ones with where
-//! each connection stands, and ssh's questions.
+//! The user's servers: the saved ones with where each connection stands, and
+//! ssh's questions.
 
 pub mod attached;
 pub mod folders;

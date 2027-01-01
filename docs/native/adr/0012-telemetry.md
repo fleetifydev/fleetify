@@ -4,6 +4,9 @@
 - **Date:** 2026-12-07
 - **Related:** [0002](0002-crate-boundaries.md), [0004](0004-state-and-threads.md)
 
+> **2027-01-01:** the interface's own events went with the Tauri app, and the view models don't emit
+> them yet. Only the backend's are sent ([ANALYTICS.md](../../ANALYTICS.md)).
+
 ## Context
 
 Fleetify has two telemetry channels, and [ANALYTICS.md](../../ANALYTICS.md) is

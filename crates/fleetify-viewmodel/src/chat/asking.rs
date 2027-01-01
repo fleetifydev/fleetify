@@ -1,6 +1,5 @@
 //! What the composer shows when the agent needs the user: the questions it
-//! asks, answered one by one, and the words of a permission prompt
-//! (`chat-input.tsx`, `permission-detail.tsx`).
+//! asks, answered one by one, and the words of a permission prompt.
 
 use std::sync::Arc;
 
@@ -158,8 +157,7 @@ fn answer(question: &Question, selected: Vec<String>) -> Answer {
     }
 }
 
-/// An agent's questions on one card, answered in any order and sent together
-/// (`ask-question-card.tsx`).
+/// An agent's questions on one card, answered in any order and sent together.
 #[derive(Debug, Clone)]
 pub struct Form {
     request: Arc<QuestionRequest>,

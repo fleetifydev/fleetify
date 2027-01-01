@@ -1,7 +1,7 @@
 //! Agent bridges. Phase 1d: ClaudeBridge (subprocess `claude
 //! --output-format stream-json`). Codex/OpenAI/SDK bridges are
 //! Phase 2 (spec II.6). The normalized `BridgeEvent` is the exact wire
-//! shape the `/ws/sessions` handler forwards (unchanged React client).
+//! shape the `/ws/sessions` handler forwards.
 
 pub mod account_env;
 pub mod acp;

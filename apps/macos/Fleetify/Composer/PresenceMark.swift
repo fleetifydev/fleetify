@@ -2,8 +2,8 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// The button before the field (`chat/presence.tsx`): its mark says what the
-/// agent is at. It opens a card of what the agent does and did.
+/// The button before the field: its mark says what the agent is at. It opens a
+/// card of what the agent does and did.
 struct PresenceButton: View {
     let composer: ComposerModel
 

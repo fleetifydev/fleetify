@@ -1,4 +1,4 @@
-//! The agents that run as programs (`agents-section.tsx`).
+//! The agents that run as programs.
 
 use std::time::{Duration, Instant};
 

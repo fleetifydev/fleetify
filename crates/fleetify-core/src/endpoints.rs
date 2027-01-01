@@ -8,8 +8,8 @@
 //!
 //! Release builds pin production `fleetify.dev` and ignore the environment,
 //! so a variable left in a user's shell can neither break sign-in nor point
-//! the app at another identity provider. Debug builds read the environment
-//! (`npm run dev:tauri` sets it) so development can use a local IdP.
+//! the app at another identity provider. Debug builds read the environment,
+//! so development can use a local IdP.
 
 /// Production identity-provider origin. better-auth serves under
 /// `{origin}/api/auth` and stamps that base into every token's `iss`.

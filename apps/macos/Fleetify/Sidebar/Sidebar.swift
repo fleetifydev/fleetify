@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The sidebar (`layout/sidebar.tsx`): the row beside the window's buttons, the
-/// pages, the agents, and who is signed in.
+/// The sidebar: the row beside the window's buttons, the pages, the agents, and
+/// who is signed in.
 struct Sidebar: View {
     let model: AppModel
 

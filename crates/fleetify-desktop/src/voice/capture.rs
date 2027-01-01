@@ -1,11 +1,10 @@
 //! Native microphone capture via cpal. Records PCM, downmixes to mono,
 //! resamples to 16 kHz, and encodes a 16-bit WAV — the same format the
-//! transcription engines expect — without touching the webview at all.
+//! transcription engines expect.
 //!
-//! This replaces the renderer-side getUserMedia + ScriptProcessorNode path
-//! so no browser-style permission dialog appears on Windows (WASAPI handles
-//! mic access as a trusted desktop app). macOS will show the system
-//! permission dialog the first time (NSMicrophoneUsageDescription in Info.plist).
+//! No permission dialog appears on Windows (WASAPI handles mic access as a
+//! trusted desktop app). macOS will show the system permission dialog the first
+//! time (NSMicrophoneUsageDescription in Info.plist).
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};

@@ -1,5 +1,4 @@
-//! Which agents wait for the user's word where no chat shows it
-//! (`waiting-notice.tsx`).
+//! Which agents wait for the user's word where no chat shows it.
 
 use std::collections::HashSet;
 use std::sync::Arc;

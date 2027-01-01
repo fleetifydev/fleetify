@@ -1,5 +1,5 @@
 //! Says at the window's corner that an agent waits for the user's word where no
-//! chat shows it (`waiting-notice.tsx`).
+//! chat shows it.
 
 use fleetify_viewmodel::sessions::waiting::{Waiting, WaitingLook, WaitingRow};
 use gpui::{div, prelude::*, px, Context, Div, Entity, FontWeight, Role, SharedString, Window};

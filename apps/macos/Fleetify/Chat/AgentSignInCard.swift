@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Signs an agent in, whose turn stopped because it isn't signed in
-/// (`components/chat/cli-login-card.tsx`).
+/// Signs an agent in, whose turn stopped because it isn't signed in.
 struct AgentSignInCard: View {
     let card: SignInCard
 

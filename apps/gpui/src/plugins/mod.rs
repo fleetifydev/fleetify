@@ -1,5 +1,5 @@
-//! The plugins (`marketplace/MarketplacePage.tsx`): what there is to install,
-//! what is installed, and where plugins come from.
+//! The plugins: what there is to install, what is installed, and where plugins
+//! come from.
 
 mod browse;
 mod card;

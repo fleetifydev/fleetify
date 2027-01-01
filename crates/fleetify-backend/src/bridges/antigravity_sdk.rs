@@ -237,14 +237,12 @@ impl AntigravitySdkBridge {
     /// Path to the JSON-stream sidecar script. Mirrors how the MCP
     /// sidecar binaries are resolved (per CLAUDE.md "MCP sidecar
     /// binaries are resolved relative to the running exe"). Worktree
-    /// dev builds keep the script next to `scripts/sidecars/`; release
-    /// builds bundle it under Tauri's resource_dir as
-    /// `resources/sidecars/`.
+    /// dev builds keep the script next to `scripts/sidecars/`; an installed
+    /// app would have it in the folder that `FLEETIFY_RESOURCE_DIR` names,
+    /// under `sidecars/`.
     fn resolve_sidecar_script() -> Option<PathBuf> {
-        // FLEETIFY_RESOURCE_DIR is set by the Tauri shell at setup()
-        // — points at the unpacked resources for a release build. In
-        // dev mode it's unset, so we walk up from CARGO_MANIFEST_DIR
-        // back to the workspace root.
+        // No app sets FLEETIFY_RESOURCE_DIR yet. In dev mode, without it, we
+        // walk up from CARGO_MANIFEST_DIR back to the workspace root.
         if let Ok(rd) = std::env::var("FLEETIFY_RESOURCE_DIR") {
             let p = Path::new(&rd)
                 .join("sidecars")

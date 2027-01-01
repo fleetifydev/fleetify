@@ -4,8 +4,8 @@ import SwiftUI
 /// `--c-danger`, which no theme says and is `#d44` then.
 let libraryRed = rgb(0xdd4444)
 
-/// The library (`library-page.tsx`), which takes the whole window: what the user
-/// wrote for the agents, and what the installed plugins bring.
+/// The library, which takes the whole window: what the user wrote for the
+/// agents, and what the installed plugins bring.
 struct LibraryPage: View {
     let app: AppModel
     let library: LibraryModel

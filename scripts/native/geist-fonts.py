@@ -2,9 +2,9 @@
 """Writes the Geist files the GPUI app ships: one TTF for each weight.
 
 GPUI draws every weight of a variable font as its default one on Linux
-(docs/native/adr/0009-design-and-motion-tokens.md), and the npm package the
-React UI uses has only variable files, one for each script. This cuts each of
-those at a weight and puts the scripts back together.
+(docs/native/adr/0009-design-and-motion-tokens.md), and the npm package has
+only variable files, one for each script. This cuts each of those at a weight
+and puts the scripts back together.
 
     pip install fonttools brotli
     npm ci

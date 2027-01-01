@@ -1,6 +1,5 @@
-//! The details of a session beside its chat (`SessionDetailsPanel` in
-//! `session-details.tsx`). What is in it comes from the view models as rows
-//! and their parts; this draws them.
+//! The details of a session beside its chat. What is in it comes from the view
+//! models as rows and their parts; this draws them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

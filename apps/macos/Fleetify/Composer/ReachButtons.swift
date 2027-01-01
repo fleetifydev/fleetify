@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// What the agent's commands can reach (`chat/sandbox-control.tsx`), for one that
-/// can be told that: a switch, or a button with a menu.
+/// What the agent's commands can reach, for one that can be told that: a switch,
+/// or a button with a menu.
 struct SandboxButton: View {
     let composer: ComposerModel
     let sandbox: Sandbox
@@ -64,8 +64,7 @@ struct SandboxMenu: View {
     }
 }
 
-/// The rules for the agent's tools (`chat/tool-matrix-editor.tsx`), for one that
-/// takes any.
+/// The rules for the agent's tools, for one that takes any.
 struct ToolsButton: View {
     let composer: ComposerModel
     let rules: ToolRules

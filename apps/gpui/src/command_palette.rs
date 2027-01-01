@@ -1,5 +1,5 @@
-//! The command palette (`command-palette.tsx`): goes to a session or a page,
-//! and gives an agent a task from anywhere.
+//! The command palette: goes to a session or a page, and gives an agent a task
+//! from anywhere.
 
 use std::cell::Cell;
 use std::rc::Rc;

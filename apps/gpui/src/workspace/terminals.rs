@@ -1,4 +1,4 @@
-//! The terminals of a session (`workspace/panes/terminal-view.tsx`).
+//! The terminals of a session.
 
 use std::cell::Cell;
 use std::collections::HashMap;

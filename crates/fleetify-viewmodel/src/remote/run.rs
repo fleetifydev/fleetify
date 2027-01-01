@@ -1,6 +1,6 @@
 //! Which agents run on a server or use its tools, and what a server allows
-//! them (`lib/remote-run.ts`). The backend decides that again; its words are
-//! the same, so that the app can say it ahead.
+//! them. The backend decides that again; its words are the same, so that the
+//! app can say it ahead.
 
 use fleetify_client::protocol::{ServerPolicy, Session};
 

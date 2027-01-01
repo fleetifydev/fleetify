@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The folders of a server, to pick one of them (`chat/remote-ssh-panel.tsx`,
-/// `chat/remote-folder-listing.tsx`).
+/// The folders of a server, to pick one of them.
 struct ServerFolderList: View {
     /// What a press in it does.
     struct Acts {

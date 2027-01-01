@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What can be done with a session from its card on the map
-/// (`fleet/fleet-tools.tsx`).
+/// What can be done with a session from its card on the map.
 struct FleetCardMenu: View {
     /// What it keeps free of the map's right and bottom edges.
     static let room = CGSize(width: 220, height: 130 + 260)

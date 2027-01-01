@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 import WebKit
 
-/// A web page beside a chat (`workspace/views/browser-view.tsx`).
+/// A web page beside a chat.
 struct BrowserPane: View {
     let app: AppModel
     let chat: ChatModel

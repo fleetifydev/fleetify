@@ -1,6 +1,5 @@
 //! "On other devices": the sessions that are open on the account's other
-//! installs (`layout/other-devices-section.tsx`). They run there, and can only be
-//! opened there.
+//! installs. They run there, and can only be opened there.
 
 use fleetify_viewmodel::sessions::list::RowState;
 use fleetify_viewmodel::settings::devices::{found, OtherDevice, OtherSession};

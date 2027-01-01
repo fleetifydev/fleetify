@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The sidebar of what takes the whole window (`layout/page-sidebar.tsx`): the
-/// way back, its name, its parts, and the account.
+/// The sidebar of what takes the whole window: the way back, its name, its
+/// parts, and the account.
 struct WindowSidebar<Rows: View>: View {
     let app: AppModel
     let title: String

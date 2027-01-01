@@ -1,5 +1,4 @@
-//! Who is signed in, and what the sign-in screen says
-//! (`onboarding/welcome-screen.tsx`).
+//! Who is signed in, and what the sign-in screen says.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

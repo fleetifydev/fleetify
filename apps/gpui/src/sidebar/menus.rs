@@ -1,5 +1,4 @@
-//! The menus of a session and of the whole list
-//! (`layout/session-context-menu.tsx`, `ListMenu` in `layout/sidebar.tsx`).
+//! The menus of a session and of the whole list.
 
 use fleetify_desktop::system;
 use fleetify_host::chat_export::Format;

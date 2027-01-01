@@ -1,6 +1,6 @@
 //! Faithful port of `app/routers/groups.py`. CRUD on the `groups` table
-//! (no per-user scope — original is global; the React sidebar's group
-//! tree relies on this exact shape).
+//! (no per-user scope — original is global; the sidebar's groups
+//! rely on this exact shape).
 
 use axum::extract::{Path, State};
 use axum::routing::get;

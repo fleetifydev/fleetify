@@ -1,6 +1,5 @@
-//! What an agent's commands can reach (`chat/sandbox-control.tsx`), and which of
-//! its tools it asks for (`chat/tool-matrix-editor.tsx`), for an agent that can
-//! be told either.
+//! What an agent's commands can reach, and which of its tools it asks for, for
+//! an agent that can be told either.
 
 use fleetify_client::protocol::Session;
 use serde::Deserialize;

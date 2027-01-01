@@ -1,6 +1,5 @@
-//! The light behind the screens before the app
-//! (`onboarding/onboarding-backdrop.tsx`): three soft pools of it, which drift
-//! slowly from side to side.
+//! The light behind the screens before the app: three soft pools of it, which
+//! drift slowly from side to side.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

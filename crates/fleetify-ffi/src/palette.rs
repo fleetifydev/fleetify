@@ -1,5 +1,5 @@
-//! The command palette (`command-palette.tsx`): goes to a session or a page, and
-//! gives an agent a task from anywhere.
+//! The command palette: goes to a session or a page, and gives an agent a task
+//! from anywhere.
 
 use std::future::poll_fn;
 use std::sync::{Mutex, MutexGuard, PoisonError};

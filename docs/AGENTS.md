@@ -66,9 +66,9 @@ you when a turn hits *"Authentication required"*.
 
 ## What the Install button runs
 
-The **Install** button (`shell_install_provider` in
+The **Install** button (`install_provider` in
 `crates/fleetify-desktop/src/installers.rs`) runs a fixed, built-in command per agent —
-never a string from the renderer:
+never a string from the UI:
 
 - **npm packages** (`NPM_PROVIDER_PKG`): `npm install -g <package>` for Claude
   Code, Codex, Kimi, OpenCode, GitHub Copilot, Kilo, Cline, Qwen Code and Pi (Pi
@@ -92,7 +92,7 @@ Qwen Code (`/auth`), Goose (`goose configure`), oh-my-pi and Pi (`/login`) and
 OpenClaw (`openclaw onboard`) sign in only inside their own full-screen terminal
 UI, which Fleetify can't drive out of sight. Their `cli_auth::login_spec` is
 `LoginKind::Command`: the provider card, the onboarding row and the chat card show
-the command to run in a terminal (`CommandSignIn`), and check again when you're
+the command to run in a terminal, and check again when you're
 back. The chat card resends the waiting message only once the agent reports
 signed in.
 
@@ -115,7 +115,10 @@ signed in.
    `installer_paths` when its installer puts the binary off the PATH.
 4. The Install button: `NPM_PROVIDER_PKG` or `SCRIPT_PROVIDER_INSTALLERS` in
    `crates/fleetify-desktop/src/installers.rs`.
-5. Renderer parity: the onboarding list (`onboarding-chat.tsx`), a
-   `ProviderLogo` case, `CLI_IDS` (`unified-model-picker.tsx`), the picker's
-   placeholder and label (`picker-groups.ts`), the scan bucket (`api.ts`,
-   `provider-install-state.ts`) and the `AgentTool` union (`types/session.ts`).
+5. The apps: in `crates/fleetify-viewmodel/src`, the first set-up's list
+   (`first_setup/providers.rs`), the models known before the agent is asked and
+   whether it is asked at all (`KNOWN`, `ASKED` and `CATALOGUED` in
+   `agents/models.rs`), its name on Fleet's map (`fleet/face.rs`) and what it can do
+   on a server (`remote/run.rs`, `remote/words.rs`); and its logo in
+   `apps/gpui/assets/logos`, which both apps show (`apps/gpui/src/ui/logo.rs`,
+   `apps/macos/Fleetify/UI/Logo.swift`).

@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The command palette (`command-palette.tsx`): goes to a session or a page, and
-/// gives an agent a task from anywhere. Its keys are the window's.
+/// The command palette: goes to a session or a page, and gives an agent a task
+/// from anywhere. Its keys are the window's.
 struct PaletteView: View {
     static let width: CGFloat = 640
     private static let radius: CGFloat = 14

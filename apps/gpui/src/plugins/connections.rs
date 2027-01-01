@@ -1,4 +1,4 @@
-//! The sign-ins of the plugins' MCP servers (`detail/PluginConnections.tsx`).
+//! The sign-ins of the plugins' MCP servers.
 
 use fleetify_host::mcp_servers;
 use fleetify_host::plugin_sign_ins::{list_error, PluginSignIns};

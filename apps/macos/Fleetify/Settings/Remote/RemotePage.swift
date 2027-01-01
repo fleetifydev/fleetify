@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Settings → Remote (`settings/remote-section.tsx`).
+/// Settings → Remote.
 struct RemotePage: View {
     let app: AppModel
     let remote: RemoteModel

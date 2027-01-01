@@ -2,8 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 /// The question about the dashboard sync, for who went through the first set-up
-/// before that asked it (`onboarding/dashboard-sync-notice.tsx`). It can only be
-/// answered. Until then nothing is sent.
+/// before that asked it. It can only be answered. Until then nothing is sent.
 struct SyncNotice: View {
     let app: AppModel
     let question: SetUpSyncQuestion

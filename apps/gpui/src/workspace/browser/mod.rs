@@ -1,5 +1,5 @@
-//! Web pages beside a chat (`workspace/views/browser-view.tsx`). This window
-//! can't hold a web page so far, so that a page opens in the user's own browser
+//! Web pages beside a chat. This window can't hold a web page so far, so that a
+//! page opens in the user's own browser
 //! (docs/native/adr/0008-webview-strategy.md); what leads to one is here.
 
 mod menu;

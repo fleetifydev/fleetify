@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://fleetify.dev"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="ui/public/logo-mark-light.svg">
-    <source media="(prefers-color-scheme: light)" srcset="ui/public/logo-mark-dark.svg">
-    <img src="ui/public/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/logo-mark-light.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icons/logo-mark-dark.svg">
+    <img src="assets/icons/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
   </picture></a>
 </p>
 
@@ -38,8 +38,8 @@ Birden fazla kodlama ajanıyla çalışmak; terminaller, branch'ler ve paneller 
 
 ## Gereksinimler
 
-- **Ücretsiz bir Fleetify hesabı.** Kendi derledikleriniz de dâhil, release derlemeleri giriş yapmanızı ister; oturumlarınız, kayıtlı API anahtarlarınız ve fleetify.dev paneliniz bu hesaba bağlıdır. `npm run dev:tauri:wt` ile başlatılan geliştirme derlemelerinde giriş adımı atlanır.
-- **macOS 11 ve üstü, Windows 10/11 ya da Linux.** Linux'ta WebKitGTK 4.1 gerekir: Ubuntu 22.04, Debian 12 ve sonrası uygundur.
+- **Ücretsiz bir Fleetify hesabı.** Kendi derledikleriniz de dâhil, release derlemeleri giriş yapmanızı ister; oturumlarınız, kayıtlı API anahtarlarınız ve fleetify.dev paneliniz bu hesaba bağlıdır. `npm run dev` ile başlatılan geliştirme derlemelerinde giriş adımı atlanır.
+- **macOS 14 ve üstü, Windows 10/11 ya da Linux.** Linux'ta 64 bit x86 gerekir: Ubuntu 22.04, Debian 12 ve sonrası uygundur.
 - **Bir ajan ya da model:** Claude Code, Codex ya da OpenCode gibi bir CLI ajanı, OpenAI ya da Anthropic gibi bir sağlayıcının API anahtarı veya bilgisayarınızda çalışan Ollama. Kurulum adımları [docs/AGENTS.md](docs/AGENTS.md) ve [docs/PROVIDERS.md](docs/PROVIDERS.md)'de.
 
 ## Kurulum
@@ -62,13 +62,12 @@ Paketleri sürüm sayfasından kendiniz de indirebilirsiniz. Paketler macOS'ta k
 
 ## Kaynaktan derleme
 
-Derlemek için Git, Node 22, Rust (stable, rustup ile) ve işletim sisteminize göre bazı paketler (CMake ve libclang dâhil) gerekir. Tam liste [CONTRIBUTING.md](CONTRIBUTING.md#development-setup)'de.
+Derlemek için Git, Node 22, Rust (rustup ile) ve işletim sisteminize göre bazı paketler (CMake ve libclang dâhil; Mac'te ayrıca Xcode ve XcodeGen) gerekir. Tam liste [CONTRIBUTING.md](CONTRIBUTING.md#development-setup)'de.
 
 ```bash
 git clone https://github.com/fleetifydev/fleetify.git
 cd fleetify
-npm ci
-npm run dev:tauri:wt   # debug derlemesi: ayrı veri klasörü, giriş adımı yok
+npm run dev   # debug derlemesi: ayrı veri klasörü, giriş adımı yok
 ```
 
 İlk çalıştırma tüm Rust kodunu derlediği için biraz sürer. Kendi derlediğiniz bir release derlemesi de Fleetify hesabı ister.

@@ -1,6 +1,6 @@
-//! What a card says of its session (`fleet/card-face.tsx`). Its text keeps its
-//! size on screen while the camera moves, and on a closed card as much is shown
-//! as then fits. On an open one, everything else is under it.
+//! What a card says of its session. Its text keeps its size on screen while the
+//! camera moves, and on a closed card as much is shown as then fits. On an open
+//! one, everything else is under it.
 
 use fleetify_viewmodel::fleet::face::{
     short, Face, FaceServer, Graphic, Lines, Note, Room, Row, RowTone, Segment, Tick, TickKind,

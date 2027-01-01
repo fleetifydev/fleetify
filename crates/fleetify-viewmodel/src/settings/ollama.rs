@@ -1,5 +1,4 @@
-//! The models that can be pulled into Ollama, and how the pulls go
-//! (`settings/models/ollama-model-browser.tsx`).
+//! The models that can be pulled into Ollama, and how the pulls go.
 
 use std::collections::{BTreeMap, BTreeSet};
 

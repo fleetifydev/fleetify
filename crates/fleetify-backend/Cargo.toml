@@ -68,7 +68,7 @@ which = "8"
 walkdir = "2"
 glob = "0.3"
 # Antigravity SDK bridge reads `GEMINI_API_KEY` from the OS keyring under
-# `Fleetify-Provider-antigravity-sdk` — same store the Tauri shell writes
+# `Fleetify-Provider-antigravity-sdk` — same store the app writes
 # to via providers_link, so a single source of truth flows through.
 # One feature set for every crate (fleetify-desktop, fleet-wipe): Keychain on macOS,
 # Credential Manager on Windows, Secret Service on Linux. Plain `linux-native`
@@ -107,8 +107,8 @@ dbus-secret-service = "4"
 
 # Windows-only: read the user's canonical (Machine + User) registry PATH so
 # spawned CLI agents get the clean PATH a fresh terminal would have — NOT the
-# bloated runtime PATH our deep launch chain (npm -> cross-env -> tauri ->
-# cargo) accumulates (~17k chars / 180 entries on a dev box). cmd.exe — which
+# bloated runtime PATH our deep launch chain (npm -> node -> cargo)
+# accumulates (~17k chars / 180 entries on a dev box). cmd.exe — which
 # runs the agents' npm `.cmd` shims and their internal `chcp`/shell-outs —
 # truncates a PATH over 8191 chars, dropping `node`/`git` and killing the agent
 # at startup ("ACP stream closed: 'node' is not recognized").
@@ -127,7 +127,7 @@ xxhash-rust = { version = "0.8", default-features = false, features = ["xxh64"] 
 
 [features]
 # Helpers for the tests of a crate that depends on this one, which turns this
-# on from its `[dev-dependencies]` (src-tauri does): `cli_sessions::detach_pool`
+# on from its `[dev-dependencies]` (fleetify-desktop does): `cli_sessions::detach_pool`
 # and `test_support`.
 # Never part of a normal build, where nothing may take the backend's database
 # away from the folder check.

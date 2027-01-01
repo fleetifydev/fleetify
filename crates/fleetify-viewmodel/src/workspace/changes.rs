@@ -1,5 +1,5 @@
-//! What a session's folder has changed (`workspace/panes/diff-view.tsx`): a git
-//! diff by its files, and which of its lines show.
+//! What a session's folder has changed: a git diff by its files, and which of
+//! its lines show.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

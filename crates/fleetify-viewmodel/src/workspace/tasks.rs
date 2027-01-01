@@ -1,6 +1,5 @@
-//! What goes on beside a chat (`workspace/panes/tasks-pane.tsx`): the agents
-//! that its agent gave work to, the commands it left running, and the dev
-//! servers that it started.
+//! What goes on beside a chat: the agents that its agent gave work to, the
+//! commands it left running, and the dev servers that it started.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

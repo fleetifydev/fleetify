@@ -1,5 +1,4 @@
-//! What the library's dialogs are made of (`library/create-item-dialog.tsx`,
-//! `rule-form.tsx`, `hook-form.tsx`). Their buttons change at once.
+//! What the library's dialogs are made of. Their buttons change at once.
 
 use fleetify_client::protocol::{LibraryDraft, LibraryScope};
 use gpui::{

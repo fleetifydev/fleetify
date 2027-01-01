@@ -1,5 +1,5 @@
-//! The sheet of the map's keys, at its right (`.fr-help` in
-//! `fleet/fleet-roots.tsx`). It lists what works in this app so far.
+//! The sheet of the map's keys, at its right. It lists what works in this app
+//! so far.
 
 use std::time::Duration;
 

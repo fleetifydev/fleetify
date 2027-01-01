@@ -1,5 +1,5 @@
-//! Fleetify's own releases as a [`Source`] of updates, by the rules the Tauri
-//! app has: an endpoint says which version is the newest and where it is, and
+//! Fleetify's own releases as a [`Source`] of updates, by these
+//! rules: an endpoint says which version is the newest and where it is, and
 //! the file there has to be signed with the release key, under the version that
 //! was announced. That answer isn't signed itself, so without the version in
 //! the signature an old release could be passed off as a new one. The file also
@@ -34,8 +34,7 @@ pub struct Channel {
     /// `{{arch}}`, `{{current_version}}` and `{{bundle_type}}` stand for what
     /// runs here.
     pub endpoints: Vec<String>,
-    /// The release key: a minisign public key file in base64, as Tauri's
-    /// `plugins.updater.pubkey` is.
+    /// The release key: a minisign public key file in base64.
     pub key: String,
     /// Whether an update may come over plain HTTP. For the rehearsal of a release,
     /// whose server is on the same computer; no build that leaves it has this.

@@ -1,7 +1,6 @@
 //! Another place to work for a session that is there already, as today's app
 //! offers it where nothing was said yet, and where a server refused a turn: the
-//! row over the composer comes back until something was picked in it
-//! (`chat/chat-view.tsx`).
+//! row over the composer comes back until something was picked in it.
 
 use fleetify_host::{introduction, new_session};
 use fleetify_viewmodel::draft::Draft;

@@ -1,7 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// The command palette while it is open (`command-palette.tsx`).
+/// The command palette while it is open.
 @MainActor
 @Observable
 final class PaletteModel {

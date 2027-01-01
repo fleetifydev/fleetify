@@ -1,6 +1,5 @@
 //! The question about the dashboard sync, for who went through the first set-up
-//! before that asked it (`onboarding/dashboard-sync-notice.tsx`). Until it is
-//! answered nothing is sent.
+//! before that asked it. Until it is answered nothing is sent.
 
 use fleetify_desktop::config::saved_cloud_choice;
 use fleetify_host::telemetry::choose_cloud_sync;

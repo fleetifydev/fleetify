@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What the agent of a session remembers (`workspace/panes/memories-view.tsx`).
+/// What the agent of a session remembers.
 struct MemoriesPane: View {
     let app: AppModel
     let chat: ChatModel

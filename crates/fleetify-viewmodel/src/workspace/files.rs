@@ -1,5 +1,5 @@
-//! The files of a session's folder (`workspace/panes/files-view.tsx`): the tree
-//! of its folders as rows, what git says of them, and what was searched for.
+//! The files of a session's folder: the tree of its folders as rows, what git
+//! says of them, and what was searched for.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

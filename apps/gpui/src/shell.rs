@@ -1,5 +1,5 @@
-//! The window's layout (`layout/app-shell.tsx`): the title bar over the
-//! sidebar and the page, and what opens over them.
+//! The window's layout: the title bar over the sidebar and the page, and what
+//! opens over them.
 
 use std::time::Duration;
 
@@ -77,7 +77,7 @@ pub struct OpenView(pub View);
 #[action(namespace = fleetify, no_json)]
 pub struct PressGit(pub GitKey);
 
-/// The shortcuts of `lib/keyboard-shortcuts.ts` for what is in this app.
+/// The app's keyboard shortcuts.
 pub fn bind_keys(cx: &mut App) {
     chat::bind_keys(cx);
     fleet::bind_keys(cx);

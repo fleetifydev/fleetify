@@ -1,5 +1,4 @@
-//! What the cards say that the chat answers a command with
-//! (`staff-message-cards.tsx`).
+//! What the cards say that the chat answers a command with.
 
 use serde_json::Value;
 

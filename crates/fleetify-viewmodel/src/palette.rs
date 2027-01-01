@@ -1,5 +1,4 @@
-//! The command palette: what it lists, and what is found in it
-//! (`command-palette.tsx`).
+//! The command palette: what it lists, and what is found in it.
 
 use std::sync::Arc;
 

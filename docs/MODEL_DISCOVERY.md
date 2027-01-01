@@ -12,25 +12,25 @@ remote catalog — and how those feed the unified picker.
 
 ## 1. Three sources, one precedence
 
-For any provider tile, `buildPickerGroups` (`ui/src/lib/picker-groups.ts`) resolves
-the model list with this precedence:
+For any provider tile, `groups` (`crates/fleetify-viewmodel/src/agents/models.rs`)
+resolves the model list with this precedence:
 
 ```
-dynamicModels[id]  (runtime-discovered)   ▶  highest
+found[id]  (runtime-discovered)           ▶  highest
    else  catalog default_models           ▶  curated, static
-      else  CLI_MODELS[id]  fallback       ▶  hardcoded, last resort
+      else  KNOWN[id]  fallback            ▶  hardcoded, last resort
 ```
 
 - **`default_models`** — curated `ModelSpec`s in the catalog (most HTTP providers,
   GitHub Copilot, Antigravity SDK).
-- **`CLI_MODELS`** — a hardcoded fallback in `picker-groups.ts` for CLI agents
+- **`KNOWN`** — a hardcoded fallback in the same file for CLI agents
   whose models are baked into the binary (Claude Code, Codex, Kimi) and a
   last-resort placeholder for live-model agents (e.g. Hermes' `"Hermes (configured
   model)"`, the Antigravity CLI's `"Antigravity (configured model)"`). The
   startup preload (§4) loads every list before the main UI, so the placeholder
   shows only for an agent nothing is known about: no probe has ever found its
   models, and neither the remote catalog nor the snapshot lists it.
-- **`dynamicModels`** — discovered at runtime; **overrides** the others when
+- **`found`** — discovered at runtime; **overrides** the others when
   present. Two backend endpoints feed it (below); both fall back to the remote
   catalog when their live source comes back empty.
 
@@ -43,7 +43,7 @@ dynamicModels[id]  (runtime-discovered)   ▶  highest
 For agents whose real catalog lives in the binary, not the registry. Returns
 `{ id, models:[{id,label}] }`; an **empty list** is the documented "discovery
 unavailable" signal (agent not installed / not logged in, nothing known) → the
-renderer keeps its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
+app keeps its static fallback. TTL-cached (120 s); `?refresh=1` bypasses.
 
 The cache (`agent_models.rs`) keeps, per live-probe agent, the list its last
 successful probe found, and writes it to `$FLEETIFY_HOME/models-cache/agents/<id>.json`
@@ -74,8 +74,8 @@ The Grok Build probe likewise deletes the empty session Grok saved
 `kimi-code`, …), or a live-probe agent with no list from a probe, now or
 before, falls through to the remote catalog. A live-probe agent then falls
 back to the embedded snapshot (`assets/models-snapshot.json`,
-`snapshot_catalog`) before its `CLI_MODELS` placeholder; the baked-lineup
-agents keep their offline `CLI_MODELS` list.
+`snapshot_catalog`) before its `KNOWN` placeholder; the baked-lineup
+agents keep their offline `KNOWN` list.
 
 Hermes is special: it fans **one agent across multiple authenticated providers**.
 `list_provider_models` shells to the Hermes venv Python
@@ -113,36 +113,30 @@ The key-less baseline both endpoints fall back to: the published lineup from
 
 When an ACP agent cold-starts, its `session/new` result includes the offered
 models. The bridge emits a `BridgeEvent::AvailableModels { models, current }`,
-which becomes the WS `available_models_update` message. The renderer stores it in
-`chat-store.dynamicModels[sessionId]`. This is the **freshest** list for the
+which becomes the WS `available_models_update` message. The session's chat
+keeps it. This is the **freshest** list for the
 *running* session's provider.
 
 ---
 
-## 4. The dual feed: toolbar (HTTP) + composer (WS)
+## 4. The dual feed: discovery (HTTP) + the running session (WS)
 
 The picker is fed from **both** paths, which must be reconciled:
 
-1. **HTTP discovery** — `ui/src/stores/discovered-models-store.ts` keeps one
-   app-wide cache. `preload` fills it at startup with every list, live-probe
-   agents included (below). `hydrate` runs once per app run for the
-   remote-catalog agents (`claude-code`, `codex-cli`, `kimi-code`) and the
-   connected HTTP providers, a no-op after `preload`; `discoverLive` runs when
-   a picker opens and refreshes the live-probe agents (`opencode`,
-   `grok-build`, `github-copilot`, `hermes-agent`, and the generic ACP
-   agents, `antigravity-cli` among them), each a local CLI or ACP probe.
+1. **HTTP discovery** — `AgentsVm` (`crates/fleetify-viewmodel/src/agents/vm.rs`)
+   keeps one app-wide `Lineup`. `preload` fills it at startup with every list,
+   live-probe agents included (below); `discover` asks all of them again, each
+   live-probe agent a local CLI or ACP probe.
 2. **Startup** — the backend probes every installed live-probe agent at boot
    (`prewarm_agent_models`, started from `boot/warmup.rs`), each on its own.
-   The renderer holds its splash for the lists before it shows the main UI
-   (`App.tsx` → `ui/src/lib/startup-models.ts` → `preload`, with `?cached=1`),
-   for at most `STARTUP_MODELS_TIMEOUT_MS` (8 s): a request joins a probe
+   The app waits for the lists before it shows the main UI (`preload`, with
+   `?cached=1` for the live-probe agents): a request joins a probe
    still running, and a later start is answered at once from the lists kept
    on disk while the boot probes refresh them. So the first picker open shows
    the real list instead of a placeholder.
-3. **Running-session WS list** — `chat-store.dynamicModels[sessionId]`.
+3. **Running-session WS list** — what the agent said in that session.
 
-These are **unioned** (not replaced) into the `dynamicModels` map passed to
-`buildPickerGroups`: the discovered catalog (which for Hermes spans *all*
+These are **unioned** (not replaced) in `Lineup::groups`: the discovered catalog (which for Hermes spans *all*
 providers) is kept, and any live session models not already present are appended.
 (Replacing collapsed Hermes' multi-provider list to just the active provider on a
 running session.)
@@ -151,8 +145,9 @@ running session.)
 
 ## 5. The unified picker
 
-`ui/src/components/chat/unified-model-picker.tsx` renders three columns —
-**Providers | Models | Effort** — from `buildPickerGroups`'s output:
+Two places show the groups. Settings → Providers has three columns —
+**Providers | Models | Effort** — and the composer's run panel the same above the
+permissions and the usage:
 
 - In the official app, **Auto** is the first rail (see [`ROUTING.md`](ROUTING.md)).
 - **CLI agents** use `display_name` verbatim; **HTTP providers** use short brand
@@ -161,9 +156,8 @@ running session.)
 
 ### Hermes' provider sub-selector
 
-A `PickerGroup` may carry an optional `providers: [{id,label}]`. For Hermes,
-`buildPickerGroups` extracts the distinct providers from the `provider:model` id
-prefixes (only when there's more than one) with friendly labels. The picker then
+For Hermes, `Group::sources` extracts the distinct providers from the
+`provider:model` id prefixes with friendly labels. The picker then
 renders a **provider dropdown** above the model list and filters models to the
 selected provider, defaulting to the active model's provider. Picking
 `copilot:gpt-5.5` round-trips through `session/set_model`, which Hermes resolves
@@ -173,18 +167,12 @@ back into a provider+model switch.
 
 ## 6. Applying a pick
 
-`onPickModel(groupId, modelId)`:
-
 - **Active session** → patches `session.model_name` (+ `tool` on a cross-provider
-  switch) and, for live ACP agents, calls `wsManager.switchModel` to switch the
+  switch) and, for live ACP agents, sends `model_switch` to switch the
   running session in place.
-- **Composer / Fleet hub (no session yet)** → writes the pick into the composer
-  field (`setComposerField`), which the picker reads back when there's no
-  effective session, and which seeds the session on creation.
-
-The chip face (provider logo + label) and the dispatch `tool` are reconciled by
-`resolveModelChip` / `resolveDispatchTool` so the toolbar and composer never
-disagree.
+- **A session that isn't started yet** → the draft keeps the pick
+  (`crates/fleetify-viewmodel/src/draft/mod.rs`) and seeds the session with it on
+  creation.
 
 ---
 
@@ -192,12 +180,12 @@ disagree.
 
 | Concern | File |
 |---|---|
-| Picker group builder + precedence + Hermes providers | `ui/src/lib/picker-groups.ts` |
-| The 3-column picker + provider dropdown | `ui/src/components/chat/unified-model-picker.tsx` |
+| Picker groups + precedence + Hermes providers | `crates/fleetify-viewmodel/src/agents/models.rs` |
+| The 3-column picker + provider dropdown | `apps/gpui/src/settings/providers/picker.rs`, `apps/macos/Fleetify/Settings/Providers/ModelPicker.swift` |
+| The composer's run panel | `apps/gpui/src/chat/composer/run_panel.rs`, `apps/macos/Fleetify/Composer/RunPanel.swift` |
 | Discovery endpoints + pre-warm | `crates/fleetify-backend/src/routers/providers/`, `crates/fleetify-backend/src/boot/warmup.rs` |
-| Startup gate (splash) | `ui/src/App.tsx`, `ui/src/lib/startup-models.ts` |
+| Startup gate (splash) | `crates/fleetify-host/src/models.rs` |
 | Hermes multi-provider inventory | `crates/fleetify-backend/src/bridges/hermes.rs` |
-| WS `available_models_update` | `crates/fleetify-backend/src/bridges/mod.rs`, `ui/src/services/ws-manager.ts` |
+| WS `available_models_update` | `crates/fleetify-backend/src/bridges/mod.rs` |
 | Remote catalog fetch + disk cache | `crates/fleetify-backend/src/services/model_catalog/remote.rs` (`fetch_remote_catalog`) |
-| App-wide discovered-models cache | `ui/src/stores/discovered-models-store.ts` |
-| Toolbar / composer discovery + merge | `ui/src/components/chat/session-toolbar.tsx`, `ui/src/components/chat/chat-input.tsx` |
+| App-wide discovery + merge | `crates/fleetify-viewmodel/src/agents/vm.rs` |

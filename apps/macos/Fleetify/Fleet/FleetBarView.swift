@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The bar on the composer under Fleet's map (`fleet/fleet-cards.tsx`): who a
-/// message goes to, what is known of them, and what can be done from here.
+/// The bar on the composer under Fleet's map: who a message goes to, what is
+/// known of them, and what can be done from here.
 struct FleetBarView: View {
     let app: AppModel
     let map: FleetMapModel

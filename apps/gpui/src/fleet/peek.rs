@@ -1,5 +1,5 @@
 //! Fleet's voice on the composer: one line of what it said last, and the last
-//! exchange in full over it (`FleetLine` in `fleet/fleet-cards.tsx`).
+//! exchange in full over it.
 
 use std::rc::Rc;
 use std::sync::Arc;

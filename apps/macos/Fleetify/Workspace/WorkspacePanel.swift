@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What is open beside a chat, in tabs (`workspace/panes/tabs.tsx`).
+/// What is open beside a chat, in tabs.
 struct WorkspacePanel: View {
     let app: AppModel
     let chat: ChatModel

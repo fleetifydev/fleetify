@@ -1,5 +1,4 @@
-//! A container for a new session: one that runs, or one that Fleetify starts
-//! (`chat/docker-container-panel.tsx`, `lib/…-target.ts`).
+//! A container for a new session: one that runs, or one that Fleetify starts.
 
 use fleetify_client::protocol::{
     ContainerFolder, ContainerRecipe, ContainerSource, DockerContainer, DockerImage, DockerStatus,

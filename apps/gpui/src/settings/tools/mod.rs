@@ -1,5 +1,4 @@
-//! Settings → Tools & MCPs: the MCP servers that every agent gets
-//! (`settings/mcp-section.tsx`).
+//! Settings → Tools & MCPs: the MCP servers that every agent gets.
 
 mod bundle;
 mod card;

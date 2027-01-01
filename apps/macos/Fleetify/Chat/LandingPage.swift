@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The messages and the composer of a chat. One with nothing in it yet has the
 /// composer in the middle of the page, under a line of its own; it docks to the
-/// page's end with the first message (`chat/landing-layout.ts`).
+/// page's end with the first message.
 struct LandingPage: View, Animatable {
     let app: AppModel
     let chat: ChatModel

@@ -3,7 +3,7 @@
 //! The session's `project_path` carries the target. A plain filesystem
 //! path means the host. A `docker://` marker means inside an already
 //! running container — the marker is produced by the Container tab of
-//! the source picker (`docker-container-panel.tsx`).
+//! the source picker.
 //!
 //! A server session reads its target from its row's columns (see
 //! `Session::exec_target`); its `project_path` holds only a display marker,

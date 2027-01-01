@@ -28,8 +28,8 @@ pub const HEALTH_PATH: &str = "/healthz";
 
 /// Build the axum app. Single origin: `/healthz`, `/api/*` (auth'd),
 /// `/events/status` SSE, the CSP report route, and, with `ui`, the release
-/// UI's files as the fallback ([`crate::ui`]). No CORS: the app's pages come
-/// from this origin (or, in dev, through the Vite proxy). [`access::guard`]
+/// UI's files as the fallback ([`crate::ui`]). No CORS: a UI that is served here
+/// comes from this origin. [`access::guard`]
 /// wraps all of it, the UI files and the 404s included.
 pub fn app(state: AppState, ui: Option<UiAssets>, policy: AccessPolicy) -> Router {
     // The routes this build's intelligence adds (none in the basic build,

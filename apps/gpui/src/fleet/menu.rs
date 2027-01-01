@@ -1,5 +1,4 @@
-//! What can be done with a card without opening it (`.fr-menu` in
-//! `fleet/fleet-roots.tsx`).
+//! What can be done with a card without opening it.
 
 use std::future::Future;
 use std::rc::{Rc, Weak};

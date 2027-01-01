@@ -1,4 +1,4 @@
-//! Which of a provider's models are offered (`model-picker-checklist.tsx`).
+//! Which of a provider's models are offered.
 
 use fleetify_client::protocol::ListedModel;
 use fleetify_desktop::providers;

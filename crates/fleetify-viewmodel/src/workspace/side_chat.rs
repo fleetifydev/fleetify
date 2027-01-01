@@ -1,6 +1,5 @@
-//! A side chat (`lib/side-chat.ts`, `workspace/panes/side-chat-view.tsx`):
-//! questions about a session beside its chat, each answered once by the
-//! session's own agent from what the session has done so far.
+//! A side chat: questions about a session beside its chat, each answered once
+//! by the session's own agent from what the session has done so far.
 
 use fleetify_client::protocol::{SideAnswered, SideEvent};
 

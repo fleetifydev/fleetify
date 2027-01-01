@@ -1,5 +1,5 @@
 //! How an agent works, to change it there: what it may do without asking, its
-//! effort and its budget (`fleet/card-controls.tsx`).
+//! effort and its budget.
 
 use std::future::Future;
 use std::time::Duration;

@@ -1,4 +1,4 @@
-//! The account's row and its menu (`layout/account-footer.tsx`).
+//! The account's row and its menu.
 
 use fleetify_desktop::system;
 use fleetify_host::ui_state::ThemeMode;

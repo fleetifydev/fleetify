@@ -1,7 +1,6 @@
 //! The services that route, and what the user changes about them in the
-//! settings (`hooks/use-router-config.ts`, `routers/router-card.tsx`). One for
-//! the whole app: what was begun goes on when the page closes. What an error
-//! says is for the user.
+//! settings. One for the whole app: what was begun goes on when the page
+//! closes. What an error says is for the user.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

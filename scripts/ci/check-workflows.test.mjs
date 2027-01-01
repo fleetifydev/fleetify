@@ -8,8 +8,8 @@
  * release: a job that runs cargo first installs it with `rustup toolchain
  * install`, which reads the file when given no toolchain name. A floating
  * `stable` would change the compiler and its lints under an unchanged tree.
- * A job runs cargo when a step calls it, the Tauri CLI or the sidecar build,
- * directly or through an npm script. Nothing may outrank the file either:
+ * A job runs cargo when a step calls it or the sidecar build, directly or
+ * through an npm script. Nothing may outrank the file either:
  * rustup puts a `+toolchain` argument, RUSTUP_TOOLCHAIN and `rustup override`
  * before it.
  *
@@ -140,16 +140,12 @@ const scriptOf = (step) => (typeof step.run === "string" ? step.run : "");
 const stepLabel = (step, i) => `step ${i + 1} (${step.name ?? step.uses ?? scriptOf(step).split("\n")[0]})`;
 
 /**
- * Whether a line of shell runs cargo itself: it calls cargo or the Tauri CLI
- * (but for its signer, which signs files and builds nothing), or a script of
- * the repo's that calls them: the sidecar build (build-sidecars.mjs, `npm run
- * build:sidecars`), whose `--check` only reads the config, and
- * dev-tauri-wt.mjs, which starts `tauri dev`.
+ * Whether a line of shell runs cargo itself: it calls cargo, or the script of
+ * the repo's that calls it, the sidecar build (build-sidecars.mjs, `npm run
+ * build:sidecars`).
  */
 const lineRunsCargo = (line) =>
-  /(^|[\s;&|(])cargo(\s|$)/.test(line) ||
-  (/(^|[\s;&|(])tauri(\s|$)/.test(line) && !/(^|\s)tauri signer\s/.test(line)) ||
-  (/(build-sidecars|dev-tauri-wt)\.mjs|build:sidecars/.test(line) && !line.includes("--check"));
+  /(^|[\s;&|(])cargo(\s|$)/.test(line) || /build-sidecars\.mjs|build:sidecars/.test(line);
 
 let packageScripts;
 

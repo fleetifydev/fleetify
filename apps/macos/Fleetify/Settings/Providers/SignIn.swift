@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// A sign-in as it goes (`cli-login/cli-login-panel.tsx`).
+/// A sign-in as it goes.
 struct SignInPanel: View {
     let signIn: AgentSignIn
     /// The agent's.
@@ -129,8 +129,7 @@ private struct SignInLine<Content: View>: View {
     var body: some View { HStack(spacing: 7) { content } }
 }
 
-/// How to sign an agent in that does it in its own terminal app
-/// (`cli-login/command-sign-in.tsx`).
+/// How to sign an agent in that does it in its own terminal app.
 struct CommandSignIn: View {
     let name: String
     let command: String
@@ -164,8 +163,7 @@ struct CommandSignIn: View {
     }
 }
 
-/// Takes the key of a provider that an agent is to use
-/// (`cli-login/provider-key-form.tsx`).
+/// Takes the key of a provider that an agent is to use.
 struct KeyFormView: View {
     let app: AppModel
     @Bindable var form: KeyForm

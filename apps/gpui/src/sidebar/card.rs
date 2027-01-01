@@ -1,5 +1,4 @@
-//! The card beside a session's row while the pointer rests on it
-//! (`layout/session-preview-card.tsx`, `session-hover-preview.tsx`).
+//! The card beside a session's row while the pointer rests on it.
 
 use std::path::PathBuf;
 use std::time::Duration;

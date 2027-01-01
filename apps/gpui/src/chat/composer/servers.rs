@@ -1,5 +1,5 @@
-//! The servers whose tools the agent gets (`remote/servers-chip.tsx`): a button
-//! before "+", for those who have servers, with a menu over the composer.
+//! The servers whose tools the agent gets: a button before "+", for those who
+//! have servers, with a menu over the composer.
 
 use std::time::Duration;
 

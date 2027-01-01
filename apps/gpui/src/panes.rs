@@ -1,5 +1,5 @@
-//! Chats side by side (`chat/chat-surface.tsx`, `chat/split-pane-grid.tsx`), and
-//! what a session that is dragged from the sidebar does over a chat.
+//! Chats side by side, and what a session that is dragged from the sidebar does
+//! over a chat.
 
 use std::cell::Cell;
 use std::rc::Rc;

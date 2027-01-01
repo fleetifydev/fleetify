@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What goes on beside a chat (`workspace/panes/tasks-pane.tsx`).
+/// What goes on beside a chat.
 struct TasksPane: View {
     let app: AppModel
     let chat: ChatModel

@@ -1,5 +1,5 @@
-//! The panel that a model is picked in: providers, models and effort beside
-//! one another (`chat/unified-model-picker.tsx`).
+//! The panel that a model is picked in: providers, models and effort beside one
+//! another.
 
 use std::cell::Cell;
 use std::rc::Rc;

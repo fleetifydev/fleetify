@@ -24,7 +24,6 @@ const plan = (argv, { env = {}, hostTriple = LINUX } = {}) => planBuild({ argv, 
 describe("planBuild", () => {
   test("no flags: a debug build for the host, where cargo puts it by default", () => {
     assert.deepEqual(plan([]), {
-      check: false,
       release: false,
       profile: "debug",
       triple: LINUX,
@@ -45,7 +44,6 @@ describe("planBuild", () => {
 
   test("--release --target for the other macOS arch: cargo builds for it, into the target's own folder", () => {
     assert.deepEqual(plan(["--release", "--target", INTEL_MAC], { hostTriple: ARM_MAC }), {
-      check: false,
       release: true,
       profile: "release",
       triple: INTEL_MAC,
@@ -61,38 +59,6 @@ describe("planBuild", () => {
     assert.equal(p.triple, WINDOWS);
     assert.equal(plan([], { hostTriple: WINDOWS }).exe, ".exe");
     assert.equal(plan([], { hostTriple: ARM_MAC }).exe, "");
-  });
-
-  test("TAURI_ENV_TARGET_TRIPLE equal to the host: cargo builds as it would without it", () => {
-    const p = plan(["--release"], { env: { TAURI_ENV_TARGET_TRIPLE: LINUX } });
-    assert.equal(p.triple, LINUX);
-    assert.equal(p.cargoTarget, null);
-    assert.equal(p.outDir, "target/release");
-  });
-
-  test("TAURI_ENV_TARGET_TRIPLE for another target: cargo builds for that target", () => {
-    const p = plan(["--release"], {
-      env: { TAURI_ENV_TARGET_TRIPLE: INTEL_MAC },
-      hostTriple: ARM_MAC,
-    });
-    assert.equal(p.triple, INTEL_MAC);
-    assert.equal(p.cargoTarget, INTEL_MAC);
-    assert.equal(p.outDir, "target/x86_64-apple-darwin/release");
-  });
-
-  test("an empty TAURI_ENV_TARGET_TRIPLE counts as unset", () => {
-    const p = plan([], { env: { TAURI_ENV_TARGET_TRIPLE: "" } });
-    assert.equal(p.triple, LINUX);
-    assert.equal(p.cargoTarget, null);
-  });
-
-  test("an explicit --target wins over TAURI_ENV_TARGET_TRIPLE", () => {
-    const p = plan(["--target", INTEL_MAC], {
-      env: { TAURI_ENV_TARGET_TRIPLE: ARM_MAC },
-      hostTriple: ARM_MAC,
-    });
-    assert.equal(p.triple, INTEL_MAC);
-    assert.equal(p.cargoTarget, INTEL_MAC);
   });
 
   test("an explicit --target equal to the host still goes to cargo", () => {
@@ -122,13 +88,8 @@ describe("planBuild", () => {
     // The triple names the staged files: no path, no space, no shell syntax.
     for (const triple of [`${LINUX}; true`, `${LINUX} `, "$(true)", "a/b"]) {
       assert.throws(() => plan(["--target", triple]), /not a target triple/, triple);
-      assert.throws(() => plan([], { env: { TAURI_ENV_TARGET_TRIPLE: triple } }), /not a target triple/, triple);
+      assert.throws(() => plan([], { hostTriple: triple }), /not a target triple/, triple);
     }
-  });
-
-  test("--check: the drift check", () => {
-    assert.equal(plan(["--check"]).check, true);
-    assert.equal(plan([]).check, false);
   });
 
   test("CARGO_TARGET_DIR moves the folder cargo writes to", () => {

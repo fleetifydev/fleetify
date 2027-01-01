@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// A message, whatever it is (`message-content.tsx`, `message/`).
+/// A message, whatever it is.
 struct MessageView: View, Equatable {
     let message: ChatMessage
 
@@ -353,7 +353,7 @@ struct Turning: View {
     }
 }
 
-/// The answer that is being written (`streaming-message.tsx`).
+/// The answer that is being written.
 struct LiveAnswerView: View {
     let answer: LiveAnswer
 
@@ -444,7 +444,7 @@ private struct SystemLine: View {
     }
 }
 
-/// An error in the chat (`chat-error.tsx`).
+/// An error in the chat.
 struct Failure: View {
     let title: String
     let why: String

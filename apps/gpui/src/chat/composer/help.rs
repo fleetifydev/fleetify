@@ -1,5 +1,4 @@
-//! What `/help` shows: the shortcuts and the slash commands
-//! (`help-dialog.tsx`).
+//! What `/help` shows: the shortcuts and the slash commands.
 
 use fleetify_viewmodel::help::{Help, HelpCommand, HelpCommands, HelpShortcuts, TABS};
 use gpui::{

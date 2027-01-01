@@ -1,4 +1,4 @@
-//! How a repository is written (`lib/git-url.ts`).
+//! How a repository is written.
 
 use std::sync::LazyLock;
 

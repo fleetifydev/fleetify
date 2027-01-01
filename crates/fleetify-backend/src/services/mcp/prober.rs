@@ -50,10 +50,8 @@ pub struct ToolDescriptor {
     pub input_schema: Option<Value>,
 }
 
-/// Canonical MCP status — serializes to exactly the tokens the
-/// renderer's status pill (`mcp-card.tsx`) and composer dot
-/// (`chat-input.tsx`) consume. Single source of truth: the backend
-/// emits these; the store passes them straight through.
+/// Canonical MCP status — serializes to exactly the tokens the clients read
+/// (`fleetify_client::protocol::McpStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpStatus {

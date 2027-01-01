@@ -1,5 +1,5 @@
-//! How speech becomes text (`settings/voice/voice-section.tsx`): which engine
-//! writes it down, in which language, and the models on this computer.
+//! How speech becomes text: which engine writes it down, in which language, and
+//! the models on this computer.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

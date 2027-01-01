@@ -1,5 +1,5 @@
-//! HTTP clients for the services the app runs on this machine: its embedded
-//! backend, and in debug builds the Vite dev server.
+//! HTTP clients for the services the app runs on this machine, its embedded
+//! backend first of all.
 //!
 //! reqwest sends requests through the proxy named in `HTTP_PROXY`,
 //! `HTTPS_PROXY` or `ALL_PROXY` (or their lowercase forms), and hyper-util's
@@ -8,16 +8,14 @@
 //! backend and the window would stay on "Starting Fleetify…"; with one that
 //! is, provider keys and the internal secret would cross it in plaintext.
 //!
-//! Every client that talks to the app's own backend, in the shell and in the
+//! Every client that talks to the app's own backend, in the app and in the
 //! MCP sidecars, starts from [`http_client_builder`]. Clients that reach the
 //! internet (providers, the issuer, GitHub) don't: they keep honouring the
 //! user's proxy.
 //!
-//! WebKitGTK, the webview on Linux, sends its page loads, the app's own
-//! included, through the proxy in `http_proxy` or `HTTP_PROXY` too, unless
-//! the host is in the no-proxy list. So on Linux the shell adds the loopback
-//! hosts to `NO_PROXY` and `no_proxy` with [`no_proxy_with_loopback`] before
-//! the first webview starts. The processes the app starts inherit the list.
+//! On Linux the app also adds the loopback hosts to `NO_PROXY` and `no_proxy`
+//! with [`no_proxy_with_loopback`] as it starts. The processes it starts
+//! inherit the list.
 
 /// A reqwest client builder for calls to a service the app runs on this
 /// machine. It never uses a proxy, whatever the environment says, and keeps an

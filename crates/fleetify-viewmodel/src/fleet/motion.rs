@@ -1,5 +1,5 @@
-//! How the map comes in and moves from one placement to the next
-//! (`fleet-roots.tsx`): the nodes spring, the lines draw themselves.
+//! How the map comes in and moves from one placement to the next: the nodes
+//! spring, the lines draw themselves.
 //!
 //! On the first show the hub arrives alone, then the lines grow out of it, the
 //! first project's first. A project's name lands as its line gets there, and

@@ -512,7 +512,7 @@ pub async fn push(folder: &Path) -> Value {
 /// "John Doe <john.doe@fleetify.local>" the desktop UI signs in as when
 /// `FLEETIFY_NOAUTH=1`. It is NOT a real committer and must never reach a
 /// repo's git config — otherwise every commit made in that working tree
-/// (the snapshot-before-archive in `sidebar.tsx`, agent commits, and the
+/// (the snapshot before a session is archived, agent commits, and the
 /// developer's own commits) is attributed to "John Doe". GitHub's
 /// squash-merge then folds that author into a phantom `Co-authored-by:`
 /// trailer, which is why merged PRs showed "3 people".

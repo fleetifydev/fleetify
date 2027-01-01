@@ -1,5 +1,4 @@
-//! The server that a session runs on, in the chat's head
-//! (`remote/run-indicator.tsx`).
+//! The server that a session runs on, in the chat's head.
 
 use std::cell::Cell;
 use std::rc::Rc;

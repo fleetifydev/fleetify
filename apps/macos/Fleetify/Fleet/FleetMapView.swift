@@ -1,10 +1,10 @@
 import FleetifyCore
 import SwiftUI
 
-/// Fleet's page (`fleet/fleet-roots.tsx`): the agents' cards around the hub, by
-/// project, and in front of them what the user dived into. Before there is an
-/// agent, it is what they can start with, or Fleet's own chat, which is also
-/// there when they want that. The composer is the same on all of them.
+/// Fleet's page: the agents' cards around the hub, by project, and in front of
+/// them what the user dived into. Before there is an agent, it is what they can
+/// start with, or Fleet's own chat, which is also there when they want that.
+/// The composer is the same on all of them.
 struct FleetMapPage: View {
     let app: AppModel
     /// How wide the window is.

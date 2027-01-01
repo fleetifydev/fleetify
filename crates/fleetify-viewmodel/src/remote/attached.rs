@@ -1,5 +1,4 @@
-//! The servers whose tools a session's agent gets, as the composer shows them
-//! (`remote/servers-chip.tsx`).
+//! The servers whose tools a session's agent gets, as the composer shows them.
 
 use fleetify_client::protocol::{Attachment, Server, ServerPolicy, ToAttach};
 

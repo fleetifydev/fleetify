@@ -423,8 +423,8 @@ pub(super) struct NextRoundReq {
 /// session (its cwd follows on the next turn), then tear down the merged
 /// round's worktree + its local branch. Repoint happens BEFORE teardown so the
 /// session is never pointing at a missing directory (create-before-remove —
-/// zero window). LOCAL git + DB only; remote-branch deletion is the renderer's
-/// best-effort job (auth lives in the Tauri shell).
+/// zero window). LOCAL git + DB only; remote-branch deletion is the app's
+/// best-effort job (auth lives there).
 pub(super) async fn next_round_worktree(
     State(st): State<AppState>,
     AuthUser(user): AuthUser,

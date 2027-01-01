@@ -1,6 +1,5 @@
-//! What an open card shows under its face (`MissionBody` in
-//! `fleet/fleet-cards.tsx`). It is part of the map, so all of it is as large as
-//! the camera makes it.
+//! What an open card shows under its face. It is part of the map, so all of it
+//! is as large as the camera makes it.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

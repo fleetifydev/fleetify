@@ -1,5 +1,4 @@
-//! What is in a plugin, in words (`install/InstallDialog.tsx`,
-//! `install/InventoryReview.tsx`, `detail/PluginDetailPage.tsx`).
+//! What is in a plugin, in words.
 
 use fleetify_client::protocol::{
     Declares, PluginInventory, PluginManifest, PluginServer, ProviderDeclares,

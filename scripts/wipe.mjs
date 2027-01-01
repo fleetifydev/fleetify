@@ -6,17 +6,18 @@
  *   1. `~/.fleetify/`              — the sessions DB (`fleet.db`), telemetry
  *                                    outbox, device.json, plugin_state.json,
  *                                    installed plugins.
- *   2. App config + webview data   — `fleet.config.json` PLUS the webview's
- *                                    localStorage / IndexedDB / cookies. These
- *                                    sit in different dirs per OS:
+ *   2. App config + web view data  — `fleet.config.json` and `ui-state.json`,
+ *                                    PLUS the localStorage / IndexedDB / cookies
+ *                                    of the web view that Fleetify ran in up to
+ *                                    0.4.0. These sit in different dirs per OS:
  *                                      win:   %APPDATA%/com.fleetify.app +
  *                                             %LOCALAPPDATA%/com.fleetify.app
  *                                      mac:   ~/Library/Application Support +
  *                                             ~/Library/WebKit +
  *                                             ~/Library/HTTP Storages (+ caches)
  *                                      linux: ~/.local/share/com.fleetify.app
- *                                             (the WebKitGTK *data* dir — NOT
- *                                             ~/.cache, which is just cache).
+ *                                             (settings and data; ~/.cache is
+ *                                             just cache).
  *   3. OS credential store         — every entry whose service is `Fleetify`
  *                                    or `Fleetify-*` (OIDC refresh token,
  *                                    `Fleetify-GitHub`, `Fleetify-Voice`,
@@ -66,22 +67,21 @@ if (plat === "win32") {
   const LOCALAPPDATA = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
   targets.push(
     {
-      label: "Tauri config",
+      label: "settings",
       path: path.join(APPDATA, "com.fleetify.app"),
     },
     {
-      label: "WebView2 user data",
+      label: "web view data of 0.4.0 and earlier",
       path: path.join(LOCALAPPDATA, "com.fleetify.app"),
     },
   );
 } else if (plat === "darwin") {
-  // macOS (WKWebView). Application Support holds fleet.config.json, but the
-  // webview's cookies / localStorage / IndexedDB live under ~/Library/WebKit
-  // and ~/Library/HTTP Storages — NOT in ~/Library/Caches. Clearing only the
-  // cache left the session (and cookies) intact, so the app stayed signed in.
+  // Application Support holds fleet.config.json. Cookies / localStorage /
+  // IndexedDB of the browser beside a chat, and of the whole app up to 0.4.0, live
+  // under ~/Library/WebKit and ~/Library/HTTP Storages — NOT in ~/Library/Caches.
   targets.push(
     {
-      label: "Tauri config + data",
+      label: "settings + data",
       path: path.join(home, "Library", "Application Support", "com.fleetify.app"),
     },
     {
@@ -93,7 +93,7 @@ if (plat === "win32") {
       path: path.join(home, "Library", "HTTP Storages", "com.fleetify.app"),
     },
     {
-      label: "WebView (WebKit) cache",
+      label: "caches",
       path: path.join(home, "Library", "Caches", "com.fleetify.app"),
     },
     {
@@ -106,22 +106,19 @@ if (plat === "win32") {
     },
   );
 } else {
-  // Linux (WebKitGTK). The webview's PERSISTENT state — localStorage, cookies,
-  // IndexedDB, HSTS — AND the app's own fleet.config.json live in the XDG
-  // *data* dir (~/.local/share/<id>), NOT the cache dir. The old script only
-  // cleared ~/.config + ~/.cache (usually absent), so the real data survived
-  // and the app reopened on the previous account. Clear the data dir first.
+  // fleet.config.json, and what the web view of 0.4.0 and earlier kept, live in
+  // the XDG *data* dir (~/.local/share/<id>), NOT the cache dir.
   targets.push(
     {
-      label: "WebView + app data",
+      label: "settings + data",
       path: path.join(home, ".local", "share", "com.fleetify.app"),
     },
     {
-      label: "Tauri config (legacy)",
+      label: "settings (legacy)",
       path: path.join(home, ".config", "com.fleetify.app"),
     },
     {
-      label: "WebView cache",
+      label: "caches",
       path: path.join(home, ".cache", "com.fleetify.app"),
     },
   );

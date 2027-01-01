@@ -6,6 +6,7 @@ Every release is published on the [Releases page](https://github.com/fleetifydev
 - [macOS](#macos)
 - [Windows](#windows)
 - [Linux](#linux)
+- [Coming from 0.4.0 or earlier](#coming-from-040-or-earlier)
 - [Updates](#updates)
 - [Verify a download](#verify-a-download)
 - [Uninstall](#uninstall)
@@ -20,7 +21,7 @@ The install scripts install the latest release, or the one you name. Each downlo
 curl -fsSL https://fleetify.dev/install.sh | sh
 ```
 
-On macOS it installs Fleetify.app for your Mac, Apple silicon or Intel, into `/Applications`, or into `~/Applications` if you can't write to `/Applications`, replacing an earlier copy. Quit Fleetify first, with **Fleetify → Quit Fleetify** or ⌘Q: closing its window keeps it running, and the script stops while Fleetify runs from the copy it would replace. On Linux it installs the AppImage as `~/.local/bin/fleetify`, with a menu entry; the AppImage needs FUSE 2, as [Linux](#linux) explains. Options go after `sh -s --`:
+On macOS it installs Fleetify.app for your Mac, Apple silicon or Intel, into `/Applications`, or into `~/Applications` if you can't write to `/Applications`, replacing an earlier copy. Quit Fleetify first, with **Fleetify → Quit Fleetify** or ⌘Q: closing its window keeps it running, and the script stops while Fleetify runs from the copy it would replace. On Linux it installs the AppImage as `~/.local/bin/fleetify`, with a menu entry; the AppImage needs FUSE, as [Linux](#linux) explains. Options go after `sh -s --`:
 
 ```bash
 curl -fsSL https://fleetify.dev/install.sh | sh -s -- --deb             # the .deb, through sudo apt-get
@@ -44,18 +45,16 @@ $env:FLEETIFY_VERSION = "0.2.1"; irm https://fleetify.dev/install.ps1 | iex
 
 ## macOS
 
-Fleetify runs on macOS 11 or later. Its macOS build is signed with Fleetify's own certificate rather than one issued by Apple, and Apple hasn't notarized it, so macOS can't verify it and asks you to allow it once.
+Fleetify runs on macOS 14 (Sonoma) or later, on Apple silicon and Intel. Its macOS build is signed with Fleetify's own certificate rather than one issued by Apple, and Apple hasn't notarized it, so macOS can't verify it and asks you to allow it once.
 
 1. Download the `.dmg` for your Mac: the `aarch64` one for Apple silicon, the `x64` one for an Intel Mac.
 2. Open the `.dmg` and drag **Fleetify** into **Applications**.
 3. Open Fleetify. macOS refuses to open it and says it can't verify the app. Close the warning, without moving Fleetify to the Trash.
-4. Open the security settings:
-   - macOS 13 or later: choose **Apple menu → System Settings**, click **Privacy & Security** in the sidebar, and scroll down to **Security**;
-   - macOS 11 or 12: choose **Apple menu → System Preferences → Security & Privacy**, then click **General**.
+4. Choose **Apple menu → System Settings**, click **Privacy & Security** in the sidebar, and scroll down to **Security**.
 5. Next to the message about Fleetify, click **Open**, then **Open Anyway**; on some versions the first button already reads **Open Anyway**. The button is there for about an hour after you tried to open the app.
 6. When macOS asks for your login password, enter it, then click **OK**. If it shows its warning once more, click **Open**.
 
-macOS saves Fleetify as an exception, so it opens normally from then on. On macOS 14 and earlier you can instead Control-click Fleetify in the Applications folder in Finder and choose **Open**; macOS 15 removed that shortcut for apps that aren't notarized.
+macOS saves Fleetify as an exception, so it opens normally from then on. On macOS 14 you can instead Control-click Fleetify in the Applications folder in Finder and choose **Open**; macOS 15 removed that shortcut for apps that aren't notarized.
 
 ### The microphone permission
 
@@ -67,7 +66,7 @@ Fleetify runs on Windows 10 and 11, 64-bit. Its installer isn't signed, so Micro
 
 1. Download the installer, the file that ends in `x64-setup.exe`. Your browser may warn that the file isn't commonly downloaded. In Microsoft Edge, choose **…** next to the download, then **Keep**, **Show more** and **Keep anyway**; other browsers offer a similar **Keep** option.
 2. Open it. Windows shows **Windows protected your PC**. Click **More info**: the dialog shows the file name and **Unknown publisher**. Check the file name, then click **Run anyway**.
-3. Follow the installer. It installs Fleetify for your user account only, in `%LOCALAPPDATA%\Fleetify`, so it doesn't ask for administrator rights. If Windows lacks the Microsoft Edge WebView2 runtime, which Fleetify needs, the installer downloads it.
+3. Follow the installer. It installs Fleetify for your user account only, in `%LOCALAPPDATA%\Fleetify`, so it doesn't ask for administrator rights.
 
 If there's no **Run anyway** button, a policy set by your organisation blocks apps that SmartScreen doesn't recognise. SmartScreen may warn again when you download a later version by hand, since every unsigned release starts with no reputation.
 
@@ -79,9 +78,9 @@ To run Fleetify then, you have to turn it off: **Windows Security → App & brow
 
 ## Linux
 
-Fleetify runs on 64-bit x86 Linux with WebKitGTK 4.1, which Ubuntu 22.04, Debian 12 and newer releases provide. It comes in three packages.
+Fleetify runs on 64-bit x86 Linux with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 and newer releases, on Wayland or X11. It draws with Vulkan, or with OpenGL ES where there is no Vulkan driver. It comes in three packages.
 
-**AppImage**, for most distributions, with nothing to install:
+**AppImage**, for most distributions. It uses the system's own libraries, which a desktop such as GNOME or KDE has:
 
 ```bash
 chmod +x Fleetify_*_amd64.AppImage
@@ -90,7 +89,7 @@ chmod +x Fleetify_*_amd64.AppImage
 
 Keep the AppImage in a folder you own, such as `~/Applications`, so that it can replace itself when it updates.
 
-AppImages need FUSE 2. If yours doesn't start and the error mentions FUSE or `libfuse.so.2`, install it:
+An AppImage opens itself with FUSE. If yours doesn't start and the error mentions FUSE or `libfuse.so.2`, install it:
 
 - Ubuntu 24.04 or later, Debian 13 or later: `sudo apt install libfuse2t64`
 - Ubuntu 22.04, Debian 12: `sudo apt install libfuse2`
@@ -111,9 +110,23 @@ sudo dnf install ./Fleetify-*.x86_64.rpm      # Fedora
 sudo zypper install ./Fleetify-*.x86_64.rpm   # openSUSE
 ```
 
-The package manager also installs WebKitGTK and the other libraries Fleetify needs. The packages aren't GPG-signed: zypper says so and asks what to do, and answering **i** (ignore) installs the package.
+The package manager also installs the libraries Fleetify needs. The packages aren't GPG-signed: zypper says so and asks what to do, and answering **i** (ignore) installs the package.
 
 Fleetify keeps your sign-in and your API keys in the desktop's keyring, the Secret Service that GNOME Keyring and KWallet provide. Most desktops run one; without one, Fleetify can't save them.
+
+## Coming from 0.4.0 or earlier
+
+From 0.5.0 on, Fleetify is a native app. It takes the place of the one you have: update, or install it over the old one. Quit the old one first if you install by hand.
+
+- **What comes over:** your sessions, your sign-in and API keys, and your settings. The new app reads them where the old one kept them.
+- **On Fedora 45 and later 0.4.0 can't install the update,** as its way of doing that now asks for a signature that the `.rpm` doesn't have. It stays as it is. Install the new version [by hand](#linux) once with `dnf`; later updates work.
+- **On macOS 11, 12 and 13 the new version doesn't open.** 0.4.0 doesn't know that and offers the update all the same: turn off **Settings → General → Updates → Automatic updates**, and don't choose **Restart to update**. If it's too late, install 0.4.0 again. It stays available on the [Releases page](https://github.com/fleetifydev/fleetify/releases), and with one line:
+
+  ```bash
+  curl -fsSL https://fleetify.dev/install.sh | sh -s -- --version 0.4.0
+  ```
+
+- **On Windows, closing the window now quits Fleetify.** There is no icon in the notification area.
 
 ## Updates
 
@@ -125,16 +138,13 @@ How the update installs:
 
 - **macOS:** Fleetify replaces itself where it is installed. If you can't write to that folder, macOS asks for an administrator's password. The microphone permission should carry over, as [above](#the-microphone-permission).
 - **Windows:** Fleetify closes, the installer runs with a progress window, and then it starts Fleetify again.
-- **Linux:** the AppImage replaces itself, so keep it in a folder you own. A `.deb` or `.rpm` install updates through `dpkg` or `rpm`, which install a system package, so Linux asks for your password.
+- **Linux:** the AppImage replaces itself, so keep it in a folder you own. A `.deb` or `.rpm` install updates through the system's package manager (`apt-get`, `dnf` or `zypper`), so Linux asks for your password.
 
 ## Closing the window
 
-On Windows and macOS, closing Fleetify's window keeps Fleetify running, and your agents keep working:
+**On macOS,** closing Fleetify's window keeps Fleetify running, and your agents keep working. It stays in the Dock: click its Dock icon to open the window again. To quit, press ⌘Q, or right-click the Dock icon and choose **Quit**. To make closing the window quit Fleetify, turn off **Settings → General → Window → Keep Fleetify running when you close the window**.
 
-- **Windows:** Fleetify stays in the notification area, at the right end of the taskbar, where Windows may put its icon under the **^** arrow. Click the icon to open the window again. To quit, right-click it and choose **Quit Fleetify**. If Fleetify couldn't add its icon, closing the window quits it, and **Settings → General → Window** says so.
-- **macOS:** Fleetify stays in the Dock. Click its Dock icon to open the window again. To quit, press ⌘Q, or right-click the Dock icon and choose **Quit**.
-
-To make closing the window quit Fleetify, turn off **Settings → General → Window → Keep Fleetify running when you close the window**. On Linux, closing the window quits Fleetify.
+**On Windows and Linux,** closing the window quits Fleetify.
 
 ## Verify a download
 
@@ -166,38 +176,38 @@ gh attestation verify <file> --repo fleetifydev/fleetify --signer-workflow fleet
 Uninstalling removes the app but not your data, and it changes nothing on fleetify.dev: your account stays, and so does what dashboard sync already sent.
 
 - **macOS:** quit Fleetify, then drag **Fleetify** from **Applications** to the Trash.
-- **Windows:** open **Settings → Apps → Installed apps** (on Windows 10, **Apps & features**), then choose **Fleetify → Uninstall**. In the uninstaller, **Delete the application data** also removes Fleetify's settings and webview data, the two `com.fleetify.app` folders listed below.
+- **Windows:** open **Settings → Apps → Installed apps** (on Windows 10, **Apps & features**), then choose **Fleetify → Uninstall**. In the uninstaller, **Delete the application data** also removes Fleetify's settings, the two `com.fleetify.app` folders listed below.
 - **Linux:** delete the AppImage, or remove the package with `sudo apt remove fleetify`, `sudo dnf remove fleetify` or `sudo zypper remove fleetify`.
 
 ### Remove your data
 
-Quit Fleetify first: on Windows and macOS, closing its window [keeps it running](#closing-the-window). Fleetify's own data, such as your sessions and chat history (`fleet.db`), your Library, installed plugins, MCP servers, device ID and telemetry queues, is in `~/.fleetify`, or in the folder `FLEETIFY_HOME` names if you set it. The rest depends on your OS.
+Quit Fleetify first: on macOS, closing its window [keeps it running](#closing-the-window). Fleetify's own data, such as your sessions and chat history (`fleet.db`), your Library, installed plugins, MCP servers, device ID and telemetry queues, is in `~/.fleetify`, or in the folder `FLEETIFY_HOME` names if you set it. The rest depends on your OS.
 
 **macOS:**
 
 - `~/.fleetify`
 - settings: `~/Library/Application Support/com.fleetify.app`
-- webview data and caches: `~/Library/WebKit/com.fleetify.app`, `~/Library/HTTP Storages/com.fleetify.app` and `~/Library/Caches/com.fleetify.app`
+- web pages' data and caches: `~/Library/WebKit/com.fleetify.app`, `~/Library/HTTP Storages/com.fleetify.app` and `~/Library/Caches/com.fleetify.app`
 - logs: `~/Library/Logs/Fleetify`
 - window state and preferences, if present: `~/Library/Saved Application State/com.fleetify.app.savedState` and `~/Library/Preferences/com.fleetify.app.plist`
-- the built-in browser's profile: the `fleetify-browser-…` folders in `$TMPDIR`
+- the agents' browser's profile: the `fleetify-browser-…` folders in `$TMPDIR`
 - credentials: open **Keychain Access**, search for `Fleetify`, and delete the items named `Fleetify` and `Fleetify-…`: your sign-in, the GitHub link, and the voice, provider and router API keys.
 
 **Windows:**
 
 - `%USERPROFILE%\.fleetify`
 - settings: `%APPDATA%\com.fleetify.app`
-- webview data: `%LOCALAPPDATA%\com.fleetify.app`
+- what the web view of 0.4.0 and earlier kept, if you had it: `%LOCALAPPDATA%\com.fleetify.app`
 - logs: `%LOCALAPPDATA%\Fleetify\logs`. The uninstaller leaves them, and with them the `%LOCALAPPDATA%\Fleetify` folder.
-- the built-in browser's profile: the `fleetify-browser-…` folders in `%TEMP%`
+- the agents' browser's profile: the `fleetify-browser-…` folders in `%TEMP%`
 - credentials: open **Control Panel → Credential Manager → Windows Credentials**, and remove each generic credential whose name contains `Fleetify`, such as `refresh_token.Fleetify`.
 
 **Linux:**
 
 - `~/.fleetify`
-- settings and webview data: `~/.local/share/com.fleetify.app`, and the cache in `~/.cache/com.fleetify.app`
+- settings: `~/.local/share/com.fleetify.app`, and a cache in `~/.cache/com.fleetify.app` if you had 0.4.0 or earlier
 - logs: `~/.local/state/fleetify/logs`
-- the built-in browser's profile: the `fleetify-browser-…` folders in `/tmp`, or in `$TMPDIR` if it is set
+- the agents' browser's profile: the `fleetify-browser-…` folders in `/tmp`, or in `$TMPDIR` if it is set
 - credentials: in your keyring app, such as **Passwords and Keys** (Seahorse) or **KWallet Manager**, search for `Fleetify` and delete the items it finds. Fleetify also caches them in the kernel keyring, which clears when you restart.
 
 If you set `XDG_DATA_HOME`, `XDG_CACHE_HOME` or `XDG_STATE_HOME`, the Linux folders are under those instead.

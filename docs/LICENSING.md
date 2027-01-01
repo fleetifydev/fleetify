@@ -118,8 +118,7 @@ you start: see [Commercial licences](#commercial-licences).
   own work, under the licence you choose.
 - **Third-party components.** The libraries Fleetify uses keep their own
   licences. Each release lists them in THIRD-PARTY-NOTICES, and the modified
-  copies in `vendor/` keep theirs: tauri-runtime-wry Apache-2.0 OR MIT, and
-  tinyasr Apache-2.0.
+  copy in `vendor/` keeps its own: tinyasr, Apache-2.0.
 - **The Fleetify name and logo.** See [TRADEMARKS.md](../TRADEMARKS.md).
 
 ## Earlier versions

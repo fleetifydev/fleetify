@@ -44,22 +44,21 @@ pub enum StartFailure {
     /// `serve` returned `Err` (the error and its causes),
     /// or its task ended without a report.
     Backend(String),
-    /// A release build found no UI files to serve, so the backend was never
-    /// started: it would have served a blank window (see `shell::ui_files`).
+    /// The app's window loads its UI from the backend, and there are no files of
+    /// it to serve, so the backend was never started: the window would have
+    /// stayed blank. The native apps draw their own windows.
     UiFilesMissing(UiFilesMissing),
-    /// The window's app origin couldn't be granted its IPC permissions (the
+    /// The page in the app's window couldn't be granted its permissions (the
     /// error, or the panic's message), so the backend was never started: the
-    /// release UI could call none of the app's commands (see
-    /// `startup_window::grant_app_origin`).
+    /// page could call none of the app's commands. Not in the native apps
+    /// either.
     Permissions(String),
 }
 
-/// Why a release build has no UI files to serve.
+/// Why there are no UI files to serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiFilesMissing {
-    /// The binary has none embedded: a release build compiled without
-    /// `tauri build` (a plain `cargo build --release`), which embeds
-    /// nothing and expects Vite.
+    /// The binary has none embedded.
     NotEmbedded,
     /// The embedded files have no `index.html`.
     NoIndexHtml,
@@ -68,9 +67,7 @@ pub enum UiFilesMissing {
 impl fmt::Display for UiFilesMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotEmbedded => f.write_str(
-                "this build has no UI files embedded (a release binary needs `tauri build`)",
-            ),
+            Self::NotEmbedded => f.write_str("this build has no UI files embedded"),
             Self::NoIndexHtml => {
                 f.write_str("the UI files embedded in this build have no index.html")
             }
@@ -475,6 +472,57 @@ mod tests {
                 backend_url(port, path),
                 format!("http://127.0.0.1:8765{path}")
             );
+        }
+    }
+
+    #[test]
+    fn the_clients_of_the_apps_own_backend_never_use_a_proxy() {
+        // reqwest's own builders use the proxy in HTTP_PROXY / ALL_PROXY,
+        // with no exemption for loopback. Built at run time so this test's
+        // own source doesn't match.
+        let shared = format!("fleetify_core::loopback::{}()", "http_client_builder");
+        let proxied = [
+            format!("reqwest::Client::{}()", "new"),
+            format!("reqwest::Client::{}()", "builder"),
+            format!("Client::{}()", "default"),
+        ];
+        for (file, source) in [
+            (
+                "crates/fleetify-host/src/providers_setup.rs",
+                include_str!("providers_setup.rs"),
+            ),
+            (
+                "crates/fleetify-host/src/routing_setup.rs",
+                include_str!("routing_setup.rs"),
+            ),
+            (
+                "crates/fleetify-host/src/backend_ready.rs",
+                include_str!("backend_ready.rs"),
+            ),
+            (
+                "crates/memory-mcp/src/main.rs",
+                include_str!("../../memory-mcp/src/main.rs"),
+            ),
+            (
+                "crates/dispatch-mcp/src/main.rs",
+                include_str!("../../dispatch-mcp/src/main.rs"),
+            ),
+            (
+                "crates/browser-mcp/src/main.rs",
+                include_str!("../../browser-mcp/src/main.rs"),
+            ),
+        ] {
+            assert!(
+                source.contains(&shared),
+                "{file} doesn't build its client with {shared}"
+            );
+            for builder in &proxied {
+                assert!(
+                    !source.contains(builder.as_str()),
+                    "{file} builds a client with {builder}, which sends the app's \
+                     secrets through a proxy from the environment: use {shared}"
+                );
+            }
         }
     }
 }

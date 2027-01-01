@@ -37,12 +37,12 @@ gpui-base = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["gif", "png", "webp"] }
 
 [build-dependencies]
-# The icon of the Windows program, as tauri-build does it.
+# The icon of the Windows program.
 embed-resource = "3"
 
 [features]
 default = ["local-whisper", "local-tinyasr"]
-# Speech to text on this computer, as in src-tauri. It builds whisper.cpp, which
+# Speech to text on this computer. It builds whisper.cpp, which
 # takes CMake, a C++ compiler and libclang.
 local-whisper = ["fleetify-desktop/local-whisper"]
 # A smaller model beside Whisper, for one language at a time. It is Rust alone.

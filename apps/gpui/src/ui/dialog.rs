@@ -1,5 +1,4 @@
-//! A question over the whole window (`ui/confirm-dialog.tsx`), and the one
-//! with a field, which the React UI leaves to the browser (`prompt`).
+//! A question over the whole window, and the one with a field.
 
 use std::time::Duration;
 

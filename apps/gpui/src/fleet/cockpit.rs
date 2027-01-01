@@ -1,7 +1,6 @@
 //! The page of an agent that the user dived into: its conversation under one
 //! line that sums up the run, and what goes into the header over it: who it is
-//! and what can be done with it (`FleetCockpit` in `fleet/cockpit.tsx`,
-//! `AgentControls` in `fleet/card-controls.tsx`).
+//! and what can be done with it.
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};

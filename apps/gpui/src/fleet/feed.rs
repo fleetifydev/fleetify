@@ -1,5 +1,4 @@
-//! What happened across the fleet, at the right of the map (`ActivityPanel` in
-//! `fleet/fleet-tools.tsx`).
+//! What happened across the fleet, at the right of the map.
 
 use std::time::Duration;
 

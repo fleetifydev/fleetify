@@ -139,9 +139,8 @@ Cloudflare account id and the saved Ollama and Ollama Cloud URLs.
 
 Sonar models emit `citations` + `search_results` arrays alongside the streamed
 text. `PerplexityBridge` parses them into `BridgeEvent::Citation` /
-`BridgeEvent::SearchResult`; the renderer buffers them and renders a
-`<CitationCard>` footer (a globe glyph + title + hostname + snippet) per
-source. No favicon is fetched, so no third party learns the cited hosts.
+`BridgeEvent::SearchResult`, and the chat shows a card per source (title,
+hostname and snippet). No favicon is fetched, so no third party learns the cited hosts.
 
 ## Test Connection
 

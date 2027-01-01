@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Fleet's composer where it belongs, with what is over and under it: at the end
 /// of the map, or on the page of Fleet's own chat, in its middle until something
-/// was said (`chat/landing-layout.ts`).
+/// was said.
 struct FleetColumn: View {
     let app: AppModel
     let map: FleetMapModel
@@ -186,7 +186,7 @@ private struct Swap: ViewModifier {
 
 // MARK: Before anything was said
 
-/// What stands over the composer (`LandingHeadline` in `chat/landing-extras.tsx`).
+/// What stands over the composer.
 private struct FleetHello: View {
     static let height: CGFloat = 163.2
     static let highest: CGFloat = 180

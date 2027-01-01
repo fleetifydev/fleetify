@@ -1,5 +1,5 @@
 //! What a tool was given and what it answered, made ready for the card of its
-//! call (`message/tool-detail.tsx`, `tool-views.tsx`).
+//! call.
 
 use serde_json::{Map, Value};
 

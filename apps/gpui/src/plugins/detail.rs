@@ -1,4 +1,4 @@
-//! The page of one plugin (`detail/PluginDetailPage.tsx`).
+//! The page of one plugin.
 
 use std::cell::Cell;
 

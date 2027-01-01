@@ -77,8 +77,8 @@ pub(super) fn ensure_gitignore_initial(folder: &Path) {
 }
 
 /// Make sure git ignores `.fleetify-worktrees/` for the repo rooted at
-/// `folder`. Public because the Tauri shell's Create PR pipeline has to run
-/// it too: that path does a `git add -A`, which is where an unignored
+/// `folder`. Public because the Create PR pipeline of `fleetify-desktop` has to
+/// run it too: that path does a `git add -A`, which is where an unignored
 /// worktree dir gets staged as an embedded git repository.
 pub fn ensure_worktrees_ignored(folder: &Path) {
     let target = WORKTREES_DIRNAME.trim_end_matches('/');

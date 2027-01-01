@@ -1,5 +1,5 @@
-//! Chats side by side (`stores/app-store.ts`, `chat/split-pane-grid.tsx`): a
-//! session that is dropped at the edge of a chat goes beside it.
+//! Chats side by side: a session that is dropped at the edge of a chat goes
+//! beside it.
 
 /// How many there are at most.
 pub const MOST: usize = 4;

@@ -6,6 +6,10 @@
   without Sparkle, and the first releases have no paid certificates
 - **Related:** [0003](0003-process-model.md), [0005](0005-swift-bridge.md), [0013](0013-minimum-os.md)
 
+> **2027-01-01:** the Tauri app is removed, and 0.5.0, the first native release, comes right after
+> 0.4.0. The Tauri release that was to come before it, with the home's lock, the package manager's
+> update and the check of macOS's version, isn't made.
+
 ## Context
 
 Today's releases are Tauri bundles (`src-tauri/tauri.conf.json`): `app` and

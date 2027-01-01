@@ -1,5 +1,4 @@
-//! The Ollama of this computer, or the one its address leads to
-//! (`models/ollama-config-card.tsx`).
+//! The Ollama of this computer, or the one its address leads to.
 
 use std::rc::Rc;
 use std::sync::Arc;

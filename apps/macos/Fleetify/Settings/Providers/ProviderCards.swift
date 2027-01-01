@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The providers that are reached with a key, and local models
-/// (`models-section.tsx`).
+/// The providers that are reached with a key, and local models.
 struct ProviderCardsView: View {
     let app: AppModel
     let providers: ProviderCards
@@ -32,7 +31,7 @@ struct ProviderCardsView: View {
 
 // MARK: A provider with a key
 
-/// One of them (`models/provider-card.tsx`).
+/// One of them.
 private struct ProviderCardView: View {
     let app: AppModel
     @Bindable var card: ProviderCard
@@ -119,7 +118,7 @@ private struct ProviderCardView: View {
 
 // MARK: Which models are offered
 
-/// The models of a provider, which can be ticked (`models/model-checklist.tsx`).
+/// The models of a provider, which can be ticked.
 private struct ChecklistView: View {
     @Bindable var list: Checklist
 
@@ -177,7 +176,7 @@ private struct ChecklistView: View {
 
 // MARK: Cloudflare
 
-/// Workers AI (`models/cloudflare-card.tsx`).
+/// Workers AI.
 private struct CloudflareCardView: View {
     @Bindable var card: CloudflareCard
 

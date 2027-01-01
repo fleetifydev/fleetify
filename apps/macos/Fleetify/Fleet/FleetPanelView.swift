@@ -2,9 +2,8 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// A page with Fleet's panel at its right, against the window's edge
-/// (`layout/app-shell.tsx`). While that opens or closes, the page makes room for
-/// it, and it keeps its width.
+/// A page with Fleet's panel at its right, against the window's edge. While that
+/// opens or closes, the page makes room for it, and it keeps its width.
 struct FleetBeside<Page: View>: View {
     let app: AppModel
     /// How wide the window is.

@@ -1,8 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// What goes on beside a chat (`workspace/panes/tasks-pane.tsx`), while it
-/// shows.
+/// What goes on beside a chat, while it shows.
 @MainActor
 @Observable
 final class TasksModel {

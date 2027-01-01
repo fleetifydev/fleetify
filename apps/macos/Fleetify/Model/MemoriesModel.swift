@@ -2,7 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// What the agent of a session remembers (`workspace/panes/memories-view.tsx`).
+/// What the agent of a session remembers.
 @MainActor
 @Observable
 final class MemoriesModel {

@@ -142,7 +142,7 @@ async fn list_installed() -> Json<Value> {
     use crate::services::extensions::plugins::{manifest, state};
     // Resolve the plugins dir via the same FLEETIFY_HOME-aware helper the
     // installer writes through — a hardcoded ~/.fleetify here would hide
-    // every install made by a dev:tauri:wt / FLEETIFY_HOME instance.
+    // every install made by an `npm run dev` / FLEETIFY_HOME instance.
     let plugins_dir = fleetify_core::fleetify_home().join("plugins");
     let Ok(rd) = std::fs::read_dir(&plugins_dir) else {
         return Json(Value::Array(Vec::new()));

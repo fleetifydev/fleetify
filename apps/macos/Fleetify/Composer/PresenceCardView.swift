@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// What opens from the mark before the field (`PresenceCard` in
-/// `chat/presence.tsx`): the agent, what it did in this chat, how often the user
-/// was here lately, and what to ask next.
+/// What opens from the mark before the field: the agent, what it did in this
+/// chat, how often the user was here lately, and what to ask next.
 struct PresenceCardView: View {
     let composer: ComposerModel
     let card: PresenceCard

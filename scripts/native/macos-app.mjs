@@ -7,20 +7,18 @@
 //   npm run build:macos             # only build it
 //   npm run build:macos -- --release
 //
+// `npm run dev` is the same on a Mac as `npm run dev:macos`.
+//
 // Development instances run next to each other and next to an installed
-// Fleetify: each slot has a port, 8865 + slot, and a folder,
-// ~/.fleetify-native-<slot>. The slot comes from the worktree's name, as for
-// `npm run dev:tauri:wt`, and is 0 in the main checkout
-// (docs/native/adr/0003-process-model.md).
+// Fleetify: each slot has a port and a folder of its own (scripts/dev-slot.mjs).
 //
 // Without a sign-in, unless FLEETIFY_NOAUTH=0 is set. A release build isn't run:
 // it has no such mode, and can't be signed for others here.
 
-import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import { resolveSlot } from "../dev-tauri-env.mjs";
+import { resolveSlot, slotEnv } from "../dev-slot.mjs";
 import { buildCore, run } from "./macos-core.mjs";
 
 const app = path.resolve(import.meta.dirname, "../../apps/macos");
@@ -39,16 +37,6 @@ function build(options) {
   return path.join(products, "Build/Products", configuration, "Fleetify.app");
 }
 
-/** The environment of development slot `slot`. */
-function slotEnv(slot) {
-  return {
-    ...process.env,
-    FLEETIFY_HOME: path.join(os.homedir(), `.fleetify-native-${slot}`),
-    FLEETIFY_BACKEND_PORT: String(8865 + slot),
-    FLEETIFY_NOAUTH: process.env.FLEETIFY_NOAUTH ?? "1",
-  };
-}
-
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -65,8 +53,8 @@ try {
   if (values["build-only"]) {
     console.log(`[macos-app] built ${bundle}`);
   } else {
-    const env = slotEnv(slot);
-    console.log(`[macos-app] slot ${slot} (${source}): port ${env.FLEETIFY_BACKEND_PORT}, ${env.FLEETIFY_HOME}`);
+    const { backendPort, fleetifyHome, env } = slotEnv(slot);
+    console.log(`[macos-app] slot ${slot} (${source}): port ${backendPort}, ${fleetifyHome}`);
     run(path.join(bundle, "Contents/MacOS/Fleetify"), [], { env });
   }
 } catch (error) {

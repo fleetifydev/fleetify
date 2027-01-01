@@ -1,6 +1,6 @@
 //! Fleet's own chat before anything was said in it: the greeting over the
 //! composer, and under it ways to start and the programs that this computer
-//! has (`LandingHeadline` and `LandingStarts` in `chat/landing-extras.tsx`).
+//! has.
 
 use std::time::Duration;
 

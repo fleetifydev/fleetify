@@ -1,5 +1,5 @@
-//! A closed card's face: what the map says of a session, and how much of that
-//! a card has room for (`fleet-cards.tsx`, `card-face.tsx`).
+//! A closed card's face: what the map says of a session, and how much of that a
+//! card has room for.
 //!
 //! A card has one size on the map, so the map never moves as the camera zooms.
 //! Its text is drawn at a size that reads about the same at any zoom

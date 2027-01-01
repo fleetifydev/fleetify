@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Settings → Theme (`theme/theme-mode-cards.tsx`, `chat/chat-style-picker.tsx`).
+/// Settings → Theme.
 struct ThemeTab: View {
     let app: AppModel
 

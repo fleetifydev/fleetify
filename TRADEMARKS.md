@@ -32,11 +32,12 @@ If you distribute a modified version of Fleetify, give it its own identity, so
 that nobody takes it for Fleetify or for an official build:
 
 - **Name.** Don't call it Fleetify, or anything easily confused with it.
-- **Logo.** Replace the Fleetify logo and icons in `ui/public/`,
-  `src-tauri/icons/` and `ui/src/components/brand/` (the in-app mark is inline SVG
-  in `logo-mark.tsx`).
-- **App identifier.** Change `com.fleetify.app` (`identifier` in
-  `src-tauri/tauri.conf.json`). It identifies official builds.
+- **Logo.** Replace the Fleetify logo and icons in `assets/icons/`, the logo
+  `apps/gpui/assets/logos/drawn/fleetify.svg`, and the mark that the apps draw
+  themselves (`apps/gpui/src/ui/mark.rs`, `apps/macos/Fleetify/UI/Marks.swift`).
+- **App identifier.** Change `com.fleetify.app` (`PRODUCT_BUNDLE_IDENTIFIER` in
+  `apps/macos/project.yml`, and `IDENTIFIER` in
+  `crates/fleetify-host/src/paths.rs`). It identifies official builds.
 - **Update endpoint.** If your build enables the updater, point it at your own
   endpoint, never at Fleetify's update server.
 

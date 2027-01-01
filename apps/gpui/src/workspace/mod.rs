@@ -1,4 +1,4 @@
-//! What is open beside a chat, in tabs (`workspace/panes/tabs.tsx`).
+//! What is open beside a chat, in tabs.
 
 mod agent;
 mod browser;

@@ -1,6 +1,5 @@
 //! A goal for Fleet over the composer: the plan of who does what, for the user
-//! to agree to, and then how far the agents are (`chat/chat-view.tsx`,
-//! `plan-preview-card.tsx` and `batch-progress-card.tsx`).
+//! to agree to, and then how far the agents are.
 
 use std::mem::{discriminant, Discriminant};
 use std::time::Duration;

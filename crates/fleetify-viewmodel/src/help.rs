@@ -1,5 +1,5 @@
-//! What `/help` lists (`help-dialog.tsx`): the shortcuts that work in this app,
-//! and the slash commands.
+//! What `/help` lists: the shortcuts that work in this app, and the slash
+//! commands.
 
 use fleetify_client::protocol::SlashCommand;
 

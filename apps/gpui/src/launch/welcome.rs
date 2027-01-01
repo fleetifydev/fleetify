@@ -1,5 +1,5 @@
-//! The sign-in screen (`onboarding/welcome-screen.tsx`): what Fleetify is, the
-//! button to sign in, and what it works with.
+//! The sign-in screen: what Fleetify is, the button to sign in, and what it
+//! works with.
 //!
 //! As the app starts, Fleetify's mark comes in alone, large and in the middle.
 //! It rests a moment, then dissolves towards the user, and the page fades in
@@ -429,7 +429,7 @@ impl Lockup {
     }
 }
 
-/// Fleetify's mark and name (`onboarding/launch-lockup.tsx`).
+/// Fleetify's mark and name.
 pub fn lockup(size: Lockup, palette: Palette) -> Div {
     let color = hsla(palette.theme.color.text.page);
     div()

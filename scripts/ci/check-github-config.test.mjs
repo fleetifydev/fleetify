@@ -76,18 +76,6 @@ const ECOSYSTEMS = {
 const groupKey = ({ dependencyType, updateTypes }) =>
   `${dependencyType ?? "*"}: ${[...updateTypes].sort().join(", ")}`;
 
-/**
- * Crates Dependabot must leave alone. The workspace patches tauri-runtime-wry
- * from vendor/, so a Tauri upgrade means reapplying the patches by hand.
- */
-const CARGO_IGNORED = ["tauri", "tauri-*", "wry", "tao"];
-
-/**
- * npm packages that must stay on the Rust tauri crate's major.minor, because
- * `tauri build` rejects a mismatch: Dependabot may bring them patches only.
- */
-const NPM_TAURI = "@tauri-apps/*";
-
 /** The field types GitHub's form schema allows. */
 const FIELD_TYPES = ["markdown", "textarea", "input", "dropdown", "checkboxes", "upload"];
 
@@ -270,28 +258,6 @@ describe("dependabot.yml", () => {
     for (const ecosystem of Object.keys(ECOSYSTEMS)) {
       assert.deepEqual(entryFor(ecosystem).cooldown, { "default-days": 14 }, `${ecosystem} must have cooldown: default-days: 14`);
     }
-  });
-
-  yamlTest(`leaves ${CARGO_IGNORED.join(", ")} to manual upgrades`, () => {
-    const ignore = entryFor("cargo").ignore ?? [];
-    for (const name of CARGO_IGNORED) {
-      const rule = ignore.find((r) => r["dependency-name"] === name);
-      assert.ok(rule, `cargo doesn't ignore ${name}`);
-      // Narrowed to some versions or update types, the rule would let the rest through.
-      assert.equal(rule.versions, undefined, `the ${name} rule must ignore every version`);
-      assert.equal(rule["update-types"], undefined, `the ${name} rule must ignore every update type`);
-    }
-  });
-
-  yamlTest(`keeps ${NPM_TAURI} on the Rust crate's minor: majors and minors ignored, patches let through`, () => {
-    const rule = (entryFor("npm").ignore ?? []).find((r) => r["dependency-name"] === NPM_TAURI);
-    assert.ok(rule, `npm doesn't ignore ${NPM_TAURI}`);
-    assert.equal(rule.versions, undefined, `the ${NPM_TAURI} rule must not be narrowed to some versions`);
-    assert.deepEqual(
-      [...(rule["update-types"] ?? [])].sort(),
-      ["version-update:semver-major", "version-update:semver-minor"],
-      `the ${NPM_TAURI} rule must ignore exactly the major and minor updates`,
-    );
   });
 });
 

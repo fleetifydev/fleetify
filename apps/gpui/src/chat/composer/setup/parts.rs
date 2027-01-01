@@ -1,5 +1,4 @@
-//! What the row over the composer and its menus are made of (`Chip`, `Menu`
-//! and `MenuRow` in `chat/session-toolbar.tsx`).
+//! What the row over the composer and its menus are made of.
 
 use std::cell::Cell;
 use std::rc::Rc;

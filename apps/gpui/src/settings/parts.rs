@@ -1,5 +1,4 @@
-//! What the settings pages are made of (`settings/general/_primitives.tsx`,
-//! `settings/settings-ui.css`).
+//! What the settings pages are made of.
 
 use std::time::Duration;
 

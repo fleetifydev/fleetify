@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The part of the source's menu for servers (`chat/remote-ssh-panel.tsx`,
-/// `chat/remote-folder-listing.tsx`): a folder on one is picked, for the agent to
-/// run there or to use the server's tools.
+/// The part of the source's menu for servers: a folder on one is picked, for the
+/// agent to run there or to use the server's tools.
 struct RemoteTab: View {
     let app: AppModel
     let composer: ComposerModel

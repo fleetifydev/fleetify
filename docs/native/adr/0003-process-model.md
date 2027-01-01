@@ -4,6 +4,8 @@
 - **Date:** 2026-12-07
 - **Related:** [0002](0002-crate-boundaries.md), [0004](0004-state-and-threads.md), [0008](0008-webview-strategy.md), [0011](0011-identity-and-secrets.md)
 
+> **2027-01-01:** the Tauri app is removed. Development slots are in `scripts/dev-slot.mjs`.
+
 ## Context
 
 Today the Tauri process does everything: `setup()` in `src-tauri/src/lib.rs`
@@ -94,8 +96,7 @@ Option 1 now, with room for an in-process transport later.
   desktop crate's OIDC flow, or runs with `FLEETIFY_NOAUTH=1` on its own
   `FLEETIFY_HOME` in a debug build.
 - The legacy app starts the backend with `fleetify-host`'s functions since M2.
-  The steps around it still exist twice; the [README](../README.md#m2-progress)
-  lists them.
+  The steps around it still exist twice.
 - **One host per process.** Much of the moving shell code keeps process-wide
   state today (auth tokens, the tracked backend, PTY registries, watchers);
   the host is a singleton, which matches the one-app-per-user rule.

@@ -1,5 +1,4 @@
-//! What is filled in to add or change an MCP server
-//! (`settings/mcp-edit-dialog.tsx`).
+//! What is filled in to add or change an MCP server.
 
 use fleetify_client::protocol::McpServer;
 use serde_json::{json, Map, Value};

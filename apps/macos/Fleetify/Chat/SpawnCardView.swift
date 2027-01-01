@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The card on which Fleet asks where a new agent is to work
-/// (`chat/spawn-form-card.tsx`).
+/// The card on which Fleet asks where a new agent is to work.
 struct SpawnCardView: View {
     /// The message that it is in.
     let message: String

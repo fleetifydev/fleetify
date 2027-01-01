@@ -195,3 +195,6 @@ pub async fn apply_preflight_fix(folder: String, action: String, data: Option<Va
 
     json!({ "ok": false, "error": format!("unsupported preflight action: {action}") })
 }
+
+#[cfg(test)]
+mod tests;

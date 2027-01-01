@@ -413,4 +413,184 @@ mod tests {
         let to_set = cert_env_to_set(Some(empty), Some(mine), everything);
         assert!(to_set.is_empty(), "{to_set:?}");
     }
+
+    fn downloading(downloaded: u64, total: Option<u64>) -> UpdateStatus {
+        UpdateStatus::Downloading {
+            version: "0.2.1".into(),
+            downloaded,
+            total,
+        }
+    }
+
+    #[test]
+    fn status_serialises_for_the_renderer() {
+        let version = || "0.2.1".to_string();
+        let cases = [
+            (UpdateStatus::Disabled, r#"{"state":"disabled"}"#),
+            (UpdateStatus::Idle, r#"{"state":"idle"}"#),
+            (UpdateStatus::Checking, r#"{"state":"checking"}"#),
+            (UpdateStatus::UpToDate, r#"{"state":"upToDate"}"#),
+            (
+                downloading(5, Some(10)),
+                r#"{"state":"downloading","version":"0.2.1","downloaded":5,"total":10}"#,
+            ),
+            (
+                downloading(5, None),
+                r#"{"state":"downloading","version":"0.2.1","downloaded":5,"total":null}"#,
+            ),
+            (
+                UpdateStatus::Ready { version: version() },
+                r#"{"state":"ready","version":"0.2.1"}"#,
+            ),
+            (
+                UpdateStatus::Installing { version: version() },
+                r#"{"state":"installing","version":"0.2.1"}"#,
+            ),
+            (
+                UpdateStatus::Failed {
+                    message: "x".into(),
+                },
+                r#"{"state":"failed","message":"x"}"#,
+            ),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(serde_json::to_string(&status).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn only_one_check_runs_at_a_time() {
+        let state = UpdaterState::<()>::new(true);
+        assert_eq!(state.status(), UpdateStatus::Idle);
+        assert!(state.try_begin_check(), "a check starts from idle");
+        assert_eq!(state.status(), UpdateStatus::Checking);
+        assert!(!state.try_begin_check(), "not while one checks");
+        state.set(downloading(0, None));
+        assert!(!state.try_begin_check(), "not while one downloads");
+        state.set(UpdateStatus::UpToDate);
+        assert!(state.try_begin_check(), "again once one found nothing");
+        state.set(UpdateStatus::Failed {
+            message: CHECK_FAILED.into(),
+        });
+        assert!(state.try_begin_check(), "again once one failed");
+        state.set(UpdateStatus::Ready {
+            version: "0.2.1".into(),
+        });
+        assert!(!state.try_begin_check(), "not once an update is ready");
+        state.set(UpdateStatus::Installing {
+            version: "0.2.1".into(),
+        });
+        assert!(!state.try_begin_check(), "not while one installs");
+
+        // Callers racing from idle: exactly one of them starts a check.
+        let state = UpdaterState::<()>::new(true);
+        let start = std::sync::Barrier::new(8);
+        let started = std::thread::scope(|scope| {
+            let racers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        state.try_begin_check()
+                    })
+                })
+                .collect();
+            racers
+                .into_iter()
+                .map(|racer| racer.join().unwrap())
+                .filter(|started| *started)
+                .count()
+        });
+        assert_eq!(started, 1);
+    }
+
+    #[test]
+    fn a_failed_check_allows_the_next_one() {
+        assert_eq!(CHECK_FAILED, "Couldn't check for updates.");
+        assert_eq!(DOWNLOAD_FAILED, "Couldn't download the update.");
+        assert_eq!(INSTALL_FAILED, "Couldn't install the update.");
+        let installing = UpdateStatus::Installing {
+            version: "0.2.1".into(),
+        };
+        for (failed_while, message) in [
+            (UpdateStatus::Checking, CHECK_FAILED),
+            (downloading(5, Some(10)), DOWNLOAD_FAILED),
+            (installing, INSTALL_FAILED),
+        ] {
+            let state = UpdaterState::<()>::new(true);
+            state.set(failed_while);
+            state.set(UpdateStatus::Failed {
+                message: message.into(),
+            });
+            assert!(state.try_begin_check(), "no check after: {message}");
+            assert_eq!(state.status(), UpdateStatus::Checking);
+        }
+    }
+
+    #[test]
+    fn debug_builds_never_check() {
+        let state = UpdaterState::<()>::new(false);
+        assert_eq!(state.status(), UpdateStatus::Disabled);
+        assert!(!state.try_begin_check());
+        // Off for good: no status change turns it on.
+        for status in [
+            UpdateStatus::Idle,
+            UpdateStatus::UpToDate,
+            UpdateStatus::Failed {
+                message: "x".into(),
+            },
+        ] {
+            assert_eq!(state.set(status), UpdateStatus::Disabled);
+            assert!(!state.try_begin_check());
+        }
+        assert_eq!(state.status(), UpdateStatus::Disabled);
+    }
+
+    #[test]
+    fn restart_needs_a_ready_update() {
+        assert_eq!(
+            ready_update::<()>(&mut None),
+            Err("no update is ready".to_string())
+        );
+        // The update that is ready is taken once.
+        let mut pending = Some(("0.2.1", vec![1u8, 2, 3]));
+        assert_eq!(ready_update(&mut pending), Ok(("0.2.1", vec![1, 2, 3])));
+        assert_eq!(
+            ready_update(&mut pending),
+            Err("no update is ready".to_string())
+        );
+        // The app's state with nothing downloaded: an error, and the status
+        // stays as it was.
+        let state = UpdaterState::<()>::new(true);
+        assert_eq!(
+            state.take_ready().err().as_deref(),
+            Some("no update is ready")
+        );
+        assert_eq!(state.status(), UpdateStatus::Idle);
+    }
+
+    #[test]
+    fn download_progress_goes_out_at_most_four_times_a_second() {
+        let start = Instant::now();
+        // The first progress update goes out as the download starts, then a
+        // chunk arrives every millisecond for two seconds.
+        let mut throttle = Throttle::new(start);
+        let sent: Vec<u64> = (1..=2000u64)
+            .filter(|ms| throttle.ready(start + Duration::from_millis(*ms)))
+            .collect();
+        assert_eq!(sent, [250, 500, 750, 1000, 1250, 1500, 1750, 2000]);
+    }
+
+    #[test]
+    fn the_request_timeout_is_twenty_seconds() {
+        // A request to fleetify.dev that hangs gives up after this, and the
+        // check moves on to GitHub.
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_stalled_download_gives_up_after_a_minute_of_silence() {
+        // Each read may wait this long. The wait starts again after every
+        // read, so a slow download still finishes.
+        assert_eq!(DOWNLOAD_IDLE_TIMEOUT, Duration::from_secs(60));
+    }
 }

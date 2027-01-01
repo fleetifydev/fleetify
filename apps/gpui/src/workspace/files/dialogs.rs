@@ -1,4 +1,4 @@
-//! The questions about a file or a folder (`workspace/panes/file-tree-actions.tsx`).
+//! The questions about a file or a folder.
 
 use std::future::Future;
 

@@ -1,4 +1,4 @@
-//! What is installed (`installed/InstalledTab.tsx`).
+//! What is installed.
 
 use std::rc::Rc;
 use std::time::Duration;

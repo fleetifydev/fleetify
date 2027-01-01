@@ -1,5 +1,4 @@
-//! What a tool was given and what it answered (`message/tool-detail.tsx`,
-//! `tool-views.tsx`).
+//! What a tool was given and what it answered.
 
 use fleetify_tokens::typography::size as sizes;
 use fleetify_viewmodel::steps::detail::{picture_of, worth_showing, FileLines};

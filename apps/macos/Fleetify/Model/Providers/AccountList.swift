@@ -1,7 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// The accounts of an agent or a provider (`accounts-manager.tsx`).
+/// The accounts of an agent or a provider.
 @MainActor
 @Observable
 final class AccountList {
@@ -239,8 +239,7 @@ func isRunning(_ signIn: AgentSignIn?) -> Bool {
     }
 }
 
-/// Takes the key of a provider that an agent is to use
-/// (`provider-key-form.tsx`).
+/// Takes the key of a provider that an agent is to use.
 @MainActor
 @Observable
 final class KeyForm {
@@ -294,8 +293,7 @@ final class KeyForm {
     }
 }
 
-/// One of several values, picked from a list that opens under its field
-/// (`shared/themed-select.tsx`).
+/// One of several values, picked from a list that opens under its field.
 @MainActor
 @Observable
 final class Choices {

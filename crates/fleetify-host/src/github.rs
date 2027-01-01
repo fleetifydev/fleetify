@@ -1,6 +1,5 @@
 //! The user's GitHub sign-in: Fleetify's own link, or GitHub's CLI. One for the
-//! whole app: a sign-in goes on when the dialog that started it closes
-//! (`hooks/use-github-identity.ts`, `lib/github-connection.ts`).
+//! whole app: a sign-in goes on when the dialog that started it closes.
 
 use std::future::Future;
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
-//! A terminal (`workspace/xterm-shell.tsx`). While it has the keyboard every
-//! key is its own, Escape and Tab among them.
+//! A terminal. While it has the keyboard every key is its own, Escape and Tab
+//! among them.
 
 mod dialog;
 mod input;

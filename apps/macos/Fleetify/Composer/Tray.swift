@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 /// The line under the field: what the next message runs with, and the branches
-/// the session works on (`git/branch-strip.tsx`).
+/// the session works on.
 struct Tray: View {
     let app: AppModel
     let composer: ComposerModel

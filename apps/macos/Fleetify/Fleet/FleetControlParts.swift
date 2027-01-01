@@ -189,8 +189,7 @@ private final class WaitingDotView: NSView {
 
 // MARK: How an agent works
 
-/// What an agent may do without asking, its effort and its budget
-/// (`fleet/card-controls.tsx`).
+/// What an agent may do without asking, its effort and its budget.
 struct DeskTiles: View {
     private static let select = ChoiceShape(
         above: 0, before: 11, after: 14, radius: 6, size: 13, arrow: 0, isWide: true, isBare: true

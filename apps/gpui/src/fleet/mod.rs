@@ -1,4 +1,4 @@
-//! Fleet: every agent on one map around the hub (`fleet/fleet-roots.tsx`).
+//! Fleet: every agent on one map around the hub.
 
 mod bar;
 mod body;

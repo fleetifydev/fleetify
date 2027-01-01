@@ -1,5 +1,4 @@
-//! Routines: tasks that agents do again and again
-//! (`services/routines-runtime.ts`, `components/workflows/WorkflowsPage.tsx`).
+//! Routines: tasks that agents do again and again.
 
 pub mod activity;
 mod book;

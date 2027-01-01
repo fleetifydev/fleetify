@@ -21,7 +21,7 @@ const FROM_SETUP: &[&str] = &[
 
 impl RoutingOrchestrator {
     /// Live reload — wipes external registry entries and re-hydrates from
-    /// a freshly-built `RoutingSetup`. Triggered by the Tauri IPC layer
+    /// a freshly-built `RoutingSetup`. Triggered by the host
     /// whenever the user connects / disconnects / activates a router so
     /// the change takes effect immediately, without an app restart.
     ///

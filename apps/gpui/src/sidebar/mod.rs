@@ -1,5 +1,5 @@
-//! The sidebar (`layout/sidebar.tsx`): the way back and forward, Fleet's two
-//! views, the pages, the agents and the account.
+//! The sidebar: the way back and forward, Fleet's two views, the pages, the
+//! agents and the account.
 
 mod card;
 mod devices;
@@ -438,8 +438,8 @@ pub fn line(palette: Palette) -> Hsla {
     palette.fg(palette.pick(0.1, 0.11))
 }
 
-/// The sidebar of what takes the whole window (`PageSidebar` in
-/// `layout/sidebar-shell.tsx`): its name, its parts, and the account.
+/// The sidebar of what takes the whole window: its name, its parts, and the
+/// account.
 pub struct PageSidebar {
     state: Entity<AppState>,
     title: &'static str,
@@ -512,7 +512,7 @@ impl PageSidebar {
     }
 }
 
-/// A row of the sidebar's top part (`layout/sidebar-shell.tsx`).
+/// A row of the sidebar's top part.
 pub struct SideRow {
     name: &'static str,
     icon: AnyElement,

@@ -13,8 +13,9 @@ const THEMED: [&str; 2] = ["color", "shadow"];
 /// The files whose values are the same in both themes.
 const SHARED: [&str; 4] = ["typography", "space", "radius", "motion"];
 
-/// Our key in a token's `$extensions`: `css`, the React UI's variables for the
-/// same value, and `in`, the selector that sets them if it isn't the root.
+/// Our key in a token's `$extensions`: `css`, the variables that the web UI of
+/// 0.4.0 had for the same value, and `in`, the selector that set them if it
+/// wasn't the root.
 const EXTENSION: &str = "dev.fleetify";
 
 /// Swift's keywords a token could be called. Rust's own build says when a name

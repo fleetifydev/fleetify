@@ -1,6 +1,5 @@
-//! The lines of Metro's map (`fleet-roots.tsx`): from the hub one line runs to
-//! a station on each side, and from there one to every stack, whose cards hang
-//! off a trunk.
+//! The lines of Metro's map: from the hub one line runs to a station on each
+//! side, and from there one to every stack, whose cards hang off a trunk.
 //!
 //! They are worked out from where the nodes are at the moment, so they follow
 //! while those move. Only the station stays: it is where the placement has it.

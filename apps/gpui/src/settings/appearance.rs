@@ -1,4 +1,4 @@
-//! Settings → Theme (`theme/theme-mode-cards.tsx`, `chat/chat-style-picker.tsx`).
+//! Settings → Theme.
 
 use std::time::Duration;
 

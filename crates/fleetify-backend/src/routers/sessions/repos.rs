@@ -56,9 +56,9 @@ pub(super) async fn list_user_repos(AuthUser(_u): AuthUser) -> Result<Json<Value
 /// Map a raw GitHub REST `/user/repos` array into the renderer's `GhRepo`
 /// shape (`nameWithOwner`/`description`/`url`/`sshUrl`/`isPrivate`/
 /// `updatedAt`), dedupe by `nameWithOwner`, and sort newest-first. Kept in
-/// sync with the Tauri shell's `map_gh_repo` + `parse_gh_api_repos`
-/// (crates/fleetify-desktop/src/github_link.rs), which feed the same shape to the
-/// renderer's `GhRepo` type.
+/// sync with `map_gh_repo` + `parse_gh_api_repos`
+/// (crates/fleetify-desktop/src/github_link.rs), which feed the same shape to
+/// the UI.
 pub(super) fn rest_repos_to_gh_shape(raw: &[Value]) -> Vec<Value> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<Value> = Vec::new();

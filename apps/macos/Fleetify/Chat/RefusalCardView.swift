@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// A turn on a server that didn't start, and how to fix why
-/// (`remote/remote-refusal-card.tsx`).
+/// A turn on a server that didn't start, and how to fix why.
 struct RefusalCardView: View {
     let refusal: TurnRefusal
 

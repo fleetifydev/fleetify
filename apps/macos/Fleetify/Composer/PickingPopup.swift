@@ -238,7 +238,7 @@ private struct Files: View {
                     .foregroundStyle(look.ghost)
                     .fixedSize()
                 Spacer(minLength: 0)
-                // The React UI writes what was typed in capitals here too.
+                // What was typed is in capitals here too, as the design has it.
                 Line("@\(typed)".uppercased(), Typography.Size.s10, .semibold, spacing: 0.04)
                     .foregroundStyle(look.dim.opacity(0.7))
             }

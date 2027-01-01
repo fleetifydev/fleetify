@@ -22,7 +22,7 @@ pub(super) struct HttpAccountsQuery {
 
 /// Loopback-only: list the signed-in user's HTTP provider accounts (the ones
 /// whose API key lives in the OS keychain), and the unclaimed ones every user
-/// sees (`accounts::list`). The Tauri shell calls this during
+/// sees (`accounts::list`). The host calls this during
 /// `reload_backend` to learn which `(provider_id, account_id)` keychain
 /// entries to read and push back as labeled keys. Returns metadata only — no
 /// secrets (the shell already holds the keychain). No `sub`, or one no user
@@ -77,7 +77,7 @@ pub(super) async fn http_accounts(
     Ok(Json(json!({ "accounts": accounts })))
 }
 
-/// Hot-reload hook for provider state. The Tauri shell walks the OS
+/// Hot-reload hook for provider state. The host walks the OS
 /// keychain after every `providers_*` mutation, builds a `{provider_id:
 /// api_key}` map, and POSTs it here so the in-process bridge dispatch
 /// can read fresh credentials on the very next chat turn. Empty body
@@ -144,7 +144,7 @@ pub(super) async fn providers_reload(
 }
 
 /// Live reload of the routing orchestrator from a fresh `RoutingSetup`
-/// composed by the Tauri IPC layer (after the user connects / disconnects
+/// composed by the host (after the user connects / disconnects
 /// / activates a router). Without this endpoint, the orchestrator would
 /// only see new routers after a backend restart — the user's selection
 /// in Settings → Routers would be a no-op until they relaunched the app.

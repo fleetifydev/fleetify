@@ -1,4 +1,4 @@
-//! Which of the map's cards are open (`fleet-roots.tsx`).
+//! Which of the map's cards are open.
 
 use std::collections::HashMap;
 

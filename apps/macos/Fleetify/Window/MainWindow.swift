@@ -10,10 +10,10 @@ struct MainWindow: NSViewRepresentable {
     /// How high the row is that has the window's buttons.
     static let topRow: CGFloat = 44
 
-    /// `MAIN_SIZE` in ui/src/App.tsx.
+    /// The window's size at the first start.
     static let size = CGSize(width: 1500, height: 960)
 
-    /// `ONBOARDING_SIZE` there: the screens before the app.
+    /// The size of the screens before the app.
     static let small = CGSize(width: 760, height: 740)
 
     /// The app in it, once somebody is signed in, or the first set-up before it.
@@ -173,8 +173,8 @@ final class MainWindowView: NSView {
 }
 
 /// Holds the window's buttons 22 points in from its top left corner, in the
-/// middle of the sidebar's top row (`src-tauri/src/shell/traffic_lights.rs`).
-/// AppKit puts them back whenever it lays the title bar out.
+/// middle of the sidebar's top row. AppKit puts them back whenever it lays the
+/// title bar out.
 @MainActor
 final class WindowButtons {
     /// Where the middle of the first button is.

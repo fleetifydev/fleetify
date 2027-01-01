@@ -37,7 +37,7 @@ struct FleetBodies: View {
     }
 }
 
-/// What an open card tells of its session (`fleet/card-body.tsx`).
+/// What an open card tells of its session.
 private struct FleetCardBody: View, Equatable {
     let app: AppModel
     let map: FleetMapModel

@@ -1,5 +1,5 @@
 //! What a plugin really has in it, where that is more than it says, and where
-//! the user's own changes to one went (`install/InventoryReview.tsx`).
+//! the user's own changes to one went.
 
 use fleetify_client::protocol::PluginReview;
 use fleetify_viewmodel::plugins::{excess_name, inventory, moved_at, ServerRow};

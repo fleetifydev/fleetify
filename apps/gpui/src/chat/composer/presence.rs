@@ -1,6 +1,5 @@
-//! The mark next to the field that says what the agent is at
-//! (`chat/presence.tsx`): three lines that breathe, stir with the keys, and
-//! go in and out while it works.
+//! The mark next to the field that says what the agent is at: three lines that
+//! breathe, stir with the keys, and go in and out while it works.
 
 use std::cell::Cell;
 use std::rc::Rc;

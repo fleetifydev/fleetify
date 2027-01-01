@@ -1,5 +1,4 @@
-//! Cloudflare's models, which run on the user's own account
-//! (`models/cloudflare-config-card.tsx`).
+//! Cloudflare's models, which run on the user's own account.
 
 use std::rc::Rc;
 

@@ -1,6 +1,6 @@
-//! The first set-up, a chat that asks the user what to use and how
-//! (`onboarding/onboarding-chat.tsx`), and the question about the dashboard sync
-//! for those who went through it before that was asked.
+//! The first set-up, a chat that asks the user what to use and how, and the
+//! question about the dashboard sync for those who went through it before that
+//! was asked.
 
 use std::sync::Arc;
 

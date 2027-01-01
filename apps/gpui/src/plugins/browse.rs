@@ -1,4 +1,4 @@
-//! The page to discover plugins (`browse/BrowseTab.tsx`).
+//! The page to discover plugins.
 
 use std::rc::Rc;
 use std::time::Duration;

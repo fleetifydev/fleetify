@@ -132,8 +132,8 @@ pub async fn current_url_opt() -> Option<String> {
 }
 
 /// A snapshot read from the panel's NATIVE webview — the exact page the user
-/// is looking at. The Tauri shell supplies the reader (it owns the webview);
-/// the backend stays Tauri-agnostic and just calls the boxed closure.
+/// is looking at. The app supplies the reader (it owns the web view); the
+/// backend just calls the boxed closure.
 #[derive(Clone)]
 pub struct EmbeddedPage {
     pub url: String,

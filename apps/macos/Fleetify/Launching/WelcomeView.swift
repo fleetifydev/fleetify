@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The sign-in screen (`onboarding/welcome-screen.tsx`): what Fleetify is, the
-/// button to sign in, and what it works with.
+/// The sign-in screen: what Fleetify is, the button to sign in, and what it
+/// works with.
 ///
 /// As the app starts, Fleetify's mark comes in alone, large and in the middle. It
 /// rests a moment, then dissolves towards the user, and the page fades in behind

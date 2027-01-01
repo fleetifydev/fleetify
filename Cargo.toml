@@ -21,12 +21,11 @@ members = [
   "crates/mcp-stdio",
   "crates/memory-mcp",
   "crates/reveng-mcp",
-  "src-tauri",
 ]
 # What a plain `cargo build` or `cargo check` covers: all but the GPUI app, which
-# takes minutes to compile and one more system package to link. Name it to build
+# takes minutes to compile and two more system packages to link. Name it to build
 # it (`-p fleetify-gpui`); `--workspace` includes it unless it's excluded.
-default-members = ["crates/*", "src-tauri"]
+default-members = ["crates/*"]
 # Someone else's code, kept as it was written: not a member, so the workspace's
 # clippy and tests leave it alone (vendor/tinyasr/FLEETIFY_COPY.md).
 exclude = ["vendor/tinyasr"]
@@ -184,16 +183,3 @@ calloop = { opt-level = 3, debug-assertions = false, overflow-checks = false }
 # Without optimization it is far too slow to dictate with. On Apple silicon an index in
 # it also wraps around on the way to the right one, which the checks would stop.
 tinyasr = { opt-level = 3, debug-assertions = false, overflow-checks = false }
-
-# Vendored fork of tauri-runtime-wry 2.11.2 with three changes, documented in
-# vendor/tauri-runtime-wry/FLEETIFY_PATCH.md: the Linux embedded browser
-# (right-panel webview) can be positioned instead of stacking full-width at the
-# bottom of the window (upstream bug: tauri-apps/tauri #13071 / #10420), on
-# WebKitGTK a frame inside the app can't use the app page's IPC permissions
-# through postMessage, and the embedded browser gets no Tauri IPC at all.
-# Everything else is a verbatim copy of the published crate. Remove this patch
-# (and the vendor/ dir) once upstream covers all three. The version must stay
-# equal to the tauri-runtime-wry that `tauri` pulls in, or Cargo will ignore
-# the patch.
-[patch.crates-io]
-tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }

@@ -1,5 +1,5 @@
-//! The conversations of Claude Code's own command line that a session can go
-//! on with (`HistoryChip` in `chat/session-toolbar.tsx`).
+//! The conversations of Claude Code's own command line that a session can go on
+//! with.
 
 use fleetify_client::protocol::KeptConversation;
 

@@ -1,5 +1,4 @@
-//! The GitHub sign-in that Fleetify and its agents use
-//! (`hooks/use-github-identity.ts`).
+//! The GitHub sign-in that Fleetify and its agents use.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -1,6 +1,6 @@
-//! What goes on while the user types a message (`chat-input.tsx`,
-//! `presence.tsx`): files and commands to pick, the messages sent before, one
-//! that waits for the turn to end, and what the field says while it is empty.
+//! What goes on while the user types a message: files and commands to pick, the
+//! messages sent before, one that waits for the turn to end, and what the field
+//! says while it is empty.
 
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};

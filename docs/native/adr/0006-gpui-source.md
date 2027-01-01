@@ -207,7 +207,7 @@ Tauri app sorted. Nothing may depend on that order:
 - With the feature on, two of the core's tests fail that compare a prompt's
   printed text: `the_question_prompt`, by the order only, and
   `the_permission_prompts_of_each_bridge`, which
-  [already failed on `main`](../README.md#m1-progress) for another reason. So CI
+  already failed on `main` for another reason. So CI
   has to test the core apart from `fleetify-gpui`, as it does now.
 - `Value` is larger that way, which sets off a clippy lint in
   `fleetify-session-runtime`: `fleetify-gpui` is linted with `--no-deps`.

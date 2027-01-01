@@ -1,5 +1,4 @@
-//! The row over the composer that says where a new session is going to work
-//! (`chat/session-toolbar.tsx`).
+//! The row over the composer that says where a new session is going to work.
 
 mod branches;
 mod container;

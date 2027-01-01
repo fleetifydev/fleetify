@@ -1,5 +1,5 @@
 //! What the page of an agent says that the user dived into: the run in one line
-//! over its conversation (`StatusLine` in `fleet/cockpit.tsx`).
+//! over its conversation.
 
 use super::bar::IDLE;
 use super::control::About;

@@ -1,4 +1,4 @@
-//! When a hook can run (`lib/hook-triggers.ts`).
+//! When a hook can run.
 
 /// Something in an agent's work that a hook can run at.
 #[derive(Debug, PartialEq, Eq)]

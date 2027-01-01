@@ -1,6 +1,5 @@
 //! The bar on the composer under the map: who a message goes to, what can be
-//! done with them, and the keys that do something now (`ActionBar` in
-//! `fleet/fleet-tools.tsx`, `FleetLine` in `fleet/fleet-cards.tsx`).
+//! done with them, and the keys that do something now.
 
 use std::borrow::Cow;
 use std::sync::Arc;

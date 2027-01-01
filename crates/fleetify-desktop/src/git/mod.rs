@@ -1,9 +1,8 @@
-//! Git / gh helpers. Each #[tauri::command] in `shell::ipc` is a thin
-//! wrapper around a pure helper here (testable with real git in a tempdir).
+//! Git / gh helpers, pure ones that are testable with real git in a tempdir.
 //!
 //! One module per part (`exec`, `guards`, `tools`, `repo`, `redact`,
 //! `attribution`, `pr_create`, `pr_create_gh`, `pr_status`, `rounds`); this
-//! module re-exports them, so callers keep using `shell::git::<item>`.
+//! module re-exports them, so callers use `git::<item>`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

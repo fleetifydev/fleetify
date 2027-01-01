@@ -1,5 +1,5 @@
-//! How the next message runs (`chat/run-panel.tsx`): the model by provider,
-//! and under it the permissions, the effort and the usage.
+//! How the next message runs: the model by provider, and under it the
+//! permissions, the effort and the usage.
 
 use std::collections::HashSet;
 use std::time::Duration;

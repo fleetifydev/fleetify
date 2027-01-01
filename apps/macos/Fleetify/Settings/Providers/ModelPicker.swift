@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The models of all agents and providers, and how hard the picked one thinks
-/// (`chat/unified-model-picker.tsx`): three columns beside each other.
+/// The models of all agents and providers, and how hard the picked one thinks:
+/// three columns beside each other.
 struct ModelPicker: View {
     let picking: ModelPicking
     /// How far its shadow falls.

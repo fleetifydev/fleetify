@@ -1,4 +1,4 @@
-//! Writing a hook, and changing one (`library/hook-form.tsx`).
+//! Writing a hook, and changing one.
 
 use fleetify_client::protocol::{HandlerFile, HookMode, LibraryDraft, LibraryItem, LibraryKind};
 use fleetify_viewmodel::library::{agents_for, command_for, seconds_of, HookForm, GATEWAY_EVENTS};

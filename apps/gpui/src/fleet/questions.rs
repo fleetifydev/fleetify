@@ -1,5 +1,4 @@
-//! What an agent asks, on its card: every question at once
-//! (`chat/ask-question-card.tsx`).
+//! What an agent asks, on its card: every question at once.
 
 use std::time::Duration;
 

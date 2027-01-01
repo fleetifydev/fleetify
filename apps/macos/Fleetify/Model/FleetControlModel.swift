@@ -2,9 +2,9 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The control centre while it is open (`fleet/fleet-island-panel.tsx`): one
-/// list at a time beside the picked row's details, all of it at hand from its
-/// search field. The core makes what it shows, and does what is pressed.
+/// The control centre while it is open: one list at a time beside the picked
+/// row's details, all of it at hand from its search field. The core makes what
+/// it shows, and does what is pressed.
 @MainActor
 @Observable
 final class FleetControlModel {
@@ -378,7 +378,7 @@ final class FleetControlModel {
 // MARK: How an agent works
 
 /// What an agent may do without asking, its effort and its budget, to change
-/// them (`fleet/card-controls.tsx`).
+/// them.
 @MainActor
 @Observable
 final class FleetTilesModel {

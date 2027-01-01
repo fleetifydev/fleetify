@@ -1,6 +1,6 @@
 //! The line under an answer that is being written: what the agent does, for how
-//! long, and what it thinks (`message/streaming-message.tsx`). A chat's composer
-//! says that itself, so the line is only where there is none.
+//! long, and what it thinks. A chat's composer says that itself, so the line is
+//! only where there is none.
 
 use fleetify_content::directives::count_spawns;
 

@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What there is to discover (`browse/BrowseTab.tsx`).
+/// What there is to discover.
 struct PluginDiscover: View {
     let plugins: PluginsModel
 

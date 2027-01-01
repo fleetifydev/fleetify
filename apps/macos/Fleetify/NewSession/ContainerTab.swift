@@ -4,9 +4,8 @@ import SwiftUI
 
 private let containerRed = rgb(0xf87171)
 
-/// The part of the source's menu for containers
-/// (`chat/docker-container-panel.tsx`): the session runs in one of the user's, or
-/// Fleetify starts one that has the session's folder.
+/// The part of the source's menu for containers: the session runs in one of the
+/// user's, or Fleetify starts one that has the session's folder.
 struct ContainerTab: View {
     let composer: ComposerModel
     let draft: DraftModel

@@ -17,10 +17,10 @@ a time instead of a packaged plugin.
 A flat collection of **items**, each one a single authored artifact. Items are
 NOT plugins: no manifest, no git repo, no versioning — you type a body, pick the
 agents it targets, and it lands on disk. Source of truth is the backend store
-(`~/.fleetify/library/`); the renderer mirrors it in a Zustand store
-(`ui/src/stores/library-store.ts`) that re-fetches after every mutation.
+(`~/.fleetify/library/`); the apps mirror it
+(`crates/fleetify-host/src/library.rs`) and re-fetch after every mutation.
 
-The Library page (`ui/src/components/library-page.tsx`) shows eight sections, but
+The Library page shows eight sections, but
 only six are **authorable** here; the other two are surfaced for navigation and
 delegate elsewhere:
 
@@ -42,8 +42,8 @@ delegate elsewhere:
 
 ## 2. The six authorable kinds
 
-`LibraryKind` (`crates/fleetify-backend/src/services/extensions/library/types.rs`, mirrored
-in `ui/src/lib/library-api.ts`):
+`LibraryKind` (`crates/fleetify-backend/src/services/extensions/library/types.rs`; the
+client's side is `crates/fleetify-client/src/protocol/library.rs`):
 
 | Kind | Payload (authored body) | Provider-scoped? | Materializes to |
 |---|---|---|---|
@@ -70,17 +70,17 @@ shows the provider multi-select and the backend **400s** an empty list.
 ```
 
 `~/.fleetify` is the **FLEETIFY_HOME-aware** root (`fleetify_core::fleetify_home()`),
-so a `dev:tauri:wt` slot with its own `$FLEETIFY_HOME` gets an isolated store.
+so an `npm run dev` slot with its own `$FLEETIFY_HOME` gets an isolated store.
 `meta.json` records every path the item wrote (`materialized: [{provider, path}]`)
 plus hook-merge and rule-merge reversal records, so **delete is a precise
 reverse** — never a guess (§11).
 
 ## 4. Authoring flow & validation
 
-Create/edit happens in `ui/src/components/library/create-item-dialog.tsx`:
+What the form knows is in `crates/fleetify-viewmodel/src/library/form.rs`:
 
 1. **Name → slug.** The slug auto-derives from the name via `slugify()` until you
-   hand-edit it. Rule (`SLUG_RE` / backend `is_valid_slug`): `^[a-z0-9][a-z0-9-]*$`
+   hand-edit it. Rule (the backend's `is_valid_slug`): `^[a-z0-9][a-z0-9-]*$`
    — lowercase, digits, hyphens; no leading hyphen, no underscores (OpenCode
    rejects those).
 2. **Description.** Optional for most kinds; **required (≤1024 chars) for skills
@@ -88,7 +88,7 @@ Create/edit happens in `ui/src/components/library/create-item-dialog.tsx`:
    consumer needs it (the Agent-Skills standard mandates it for skills; a provider
    reads a subagent's `description` to decide *when to delegate* — §5, §6).
 3. **Providers.** A multi-select dropdown gated to the kind's allowed set
-   (`PROVIDERS_FOR_KIND` in `library-api.ts`). Hidden for provider-agnostic kinds.
+   (`agents_for`). Hidden for provider-agnostic kinds.
 4. **Body.** SKILL.md / agent markdown / hook JSON / prompt / rule / system-prompt
    text, or **Import from file**.
 
@@ -213,8 +213,8 @@ new providers; the `.mdc` Fleetify wrote for it stays where it is.
 
 ### 8.2 Session rules — per-session
 
-A session can also carry its own rules, edited from the **Rules chip** in the
-session toolbar (`ui/src/components/chat/session-rules-chip.tsx`). These are written
+A session can also carry its own rules, edited in the session's
+details beside its chat (`crates/fleetify-host/src/details.rs`). These are written
 into the session's **working-directory** rule file (the worktree checkout when
 present, else `project_path`) for the session's provider, so the CLI reads them
 automatically on its next spawn — exactly the file the provider already looks for,
@@ -242,8 +242,8 @@ no system-prompt injection.
 
 ## 10. HTTP API
 
-`/api/library/*` (`crates/fleetify-backend/src/routers/library.rs`), wrapped by
-`ui/src/lib/library-api.ts`:
+`/api/library/*` (`crates/fleetify-backend/src/routers/library.rs`), which the apps
+call through `crates/fleetify-client`:
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -257,11 +257,10 @@ no system-prompt injection.
 `~/.fleetify/library/items/`; any other value is refused with 400.
 
 Session rules live on the **sessions** router (they're per-session, not Library
-items): `GET` / `PUT /api/sessions/{id}/rules` (§8.2), wrapped by
-`getSessionRules` / `setSessionRules` in `ui/src/lib/api.ts`.
+items): `GET` / `PUT /api/sessions/{id}/rules` (§8.2).
 
 List rows carry `source` (`"user"` or the plugin name) and `editable` — the
-renderer hides edit/delete on plugin-contributed (read-only) rows.
+apps hide edit/delete on plugin-contributed (read-only) rows.
 
 ## 11. Materialization, edit & cleanup
 
@@ -296,27 +295,14 @@ enumerate prompts/hooks/rules.
 > Library command *authoring* surface and the marketplace commands *category* were
 > removed.
 
-## 13. Frontend
+## 13. The apps
 
-- **`ui/src/components/library-page.tsx`** — the page shell: the section nav
-  (`NAV`), `SECTION_KIND` / `KIND_SECTION` maps, and `countForSection` (which
-  mirrors the marketplace's component-count rules). Plugin skills/subagents/
-  templates are enumerated as items, so their declares are skipped from the
-  section totals to avoid double-counting (`ENUMERATED`).
-- **`ui/src/components/library/create-item-dialog.tsx`** — the create/edit modal
-  (name→slug, description, the provider multi-select, body + import-from-file).
-  `descriptionRequired(kind)` gates the mandatory-description kinds (skill,
-  subagent).
-- **`ui/src/components/chat/session-rules-chip.tsx`** — the per-session Rules chip in
-  the session toolbar (load-on-open, save-on-demand; §8.2). Only mounted for a
-  committed session.
-- **`ui/src/stores/library-store.ts`** — Zustand store; `refresh` / `create` /
-  `update` / `remove` all re-fetch after mutating so the UI never shows stale
-  state. `create`/`update` re-throw so the dialog can surface 400/409 inline.
-- **`ui/src/lib/library-api.ts`** — types (`LibraryKind`, `LibraryItem`,
-  `CreateLibraryItem`), `PROVIDERS_FOR_KIND`, `SLUG_RE` / `slugify`, and the
-  HTTP client (`LibraryHttpError` carries `.status` so the dialog branches on
-  400 vs 409).
+- **`crates/fleetify-viewmodel/src/library/`** — what the page shows (`mod.rs`), the
+  form to write or change something (`form.rs`) and when a hook can run (`hooks.rs`).
+- **`crates/fleetify-host/src/library.rs`** — the library as the whole app knows it:
+  reading, saving and deleting, and the files the forms import.
+- **`apps/gpui/src/library/`** and **`apps/macos/Fleetify/Library/`** — the page and
+  its dialogs.
 
 ## 14. Invariants & gotchas
 

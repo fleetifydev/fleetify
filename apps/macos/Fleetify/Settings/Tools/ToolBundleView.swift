@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What an MCP bundle is, and what it asks for before it is installed
-/// (`settings/mcpb-install-dialog.tsx`).
+/// What an MCP bundle is, and what it asks for before it is installed.
 struct ToolBundleView: View {
     @Bindable var bundle: ToolBundleModel
     /// How high the window is.

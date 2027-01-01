@@ -8,13 +8,14 @@
 #   LLVM/Clang on PATH), so no extra setup step is required; if a future runner
 #   image drops libclang, set LIBCLANG_PATH on the rust job. macos-15 ships
 #   them too (Xcode's clang and libclang, Homebrew's CMake); on ubuntu-24.04
-#   the rust-unix job installs them from apt, with Tauri's GTK and WebKitGTK
-#   libraries.
+#   the rust-unix job installs them from apt.
 # - The Rust job runs on windows-latest because that is the project's real
 #   target (keyring `windows-native`, `winreg`, ConPTY) and matches the local
 #   commands devs run. The rust-unix job compiles and lints the workspace on
 #   Linux and macOS as well, so code behind `cfg(target_os = "linux")` or
 #   `cfg(target_os = "macos")` can't break unseen until a release build.
+# - The apps themselves are built and started in workflows of their own:
+#   gpui-app.yml (Linux and Windows) and macos-app.yml.
 # - The PR title check runs in pr-title.yml, so that editing a title reruns it
 #   without rerunning this workflow.
 # - `cargo audit` / `npm audit` are advisory for now (continue-on-error) so a
@@ -73,21 +74,6 @@ jobs:
         with:
           key: ${{ env.IMAGE_VERSION }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The 4 fleet-*-mcp sidecars are standalone workspace bins, NOT deps of
-      # src-tauri — nothing compiles them implicitly. But Tauri's externalBin
-      # build script resolves `binaries/fleet-*-mcp-<triple>` at build time, so
-      # `cargo check` on fleetify-app fails ("resource path … doesn't exist")
-      # unless they're staged first. Locally `dev:tauri:wt` runs this via
-      # beforeDevCommand; CI must do it explicitly. node ships on windows-latest
-      # and the script is dependency-free (node builtins + cargo only).
-      # Drift guard, before the staging build so it fails in milliseconds
-      # rather than after a cargo compile. SIDECARS in build-sidecars.mjs and
-      # bundle.externalBin in tauri.conf.json must list the same binaries; a
-      # comment used to ask contributors to remember, which is not a gate.
-      - name: Sidecar drift guard
-        run: node scripts/build-sidecars.mjs --check
-      - name: Stage MCP sidecars (Tauri externalBin)
-        run: node scripts/build-sidecars.mjs
       # Format first — instant, fails fast on style before the heavy compile.
       - name: Format
         run: cargo fmt --all -- --check
@@ -107,17 +93,12 @@ jobs:
       # what the cache holds, and running three to four: the limit of the second
       # is for a test that hangs (binds a port / spawns a process and waits), and
       # a slow compile must not use it up.
-      # Without the Tauri app's own tests (fleetify-app). Their program doesn't
-      # start on Windows (STATUS_ENTRYPOINT_NOT_FOUND: a test program gets no
-      # application manifest), so none of them ever ran here, and the native apps
-      # take that app's place (docs/native/adr/0001-ui-per-platform.md). Clippy
-      # above compiles them all the same.
       # --no-fail-fast: a failing test target must not stop the rest from running.
       - name: Compile the tests
-        run: cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-run
+        run: cargo test --workspace --exclude fleetify-gpui --no-run
       - name: Test
         timeout-minutes: 12
-        run: cargo test --workspace --exclude fleetify-gpui --exclude fleetify-app --no-fail-fast
+        run: cargo test --workspace --exclude fleetify-gpui --no-fail-fast
       # Prebuilt cargo-audit binary — `cargo install --locked` compiles it from
       # source (several minutes) and pushed the job past its timeout. This pulls
       # a release binary in seconds. Bounded + continue-on-error so a slow or
@@ -164,15 +145,16 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
       # The Linux packages from CONTRIBUTING.md, which a script test keeps in
-      # step with this list: what Tauri builds against, plus CMake and libclang
-      # for whisper.cpp and the ALSA and D-Bus headers. The job shows the
-      # documented list is enough to compile the workspace on the runner image.
+      # step with this list: a C++ compiler, CMake and libclang for whisper.cpp,
+      # and the ALSA and D-Bus headers. Only the GPUI app, which this job leaves
+      # out, needs the headers of fontconfig and xkbcommon; gpui-app.yml builds it
+      # with the same packages.
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file pkg-config cmake libclang-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libdbus-1-dev patchelf
+          sudo apt-get install -y build-essential cmake libclang-dev pkg-config \
+            libasound2-dev libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev
       # As in the rust job: one Rust cache per runner image, since a cache
       # built on one image can carry paths (Xcode's, CMake's) that another
       # image lacks. Both images set ImageOS and ImageVersion.
@@ -192,13 +174,13 @@ jobs:
         with:
           key: ${{ env.IMAGE_VERSION }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # As in the rust job: Tauri's build script needs the sidecars staged
-      # under this OS's target triple.
-      - name: Stage MCP sidecars (Tauri externalBin)
-        run: node scripts/build-sidecars.mjs
       - name: Clippy (compile + lint)
         run: cargo clippy --workspace --exclude fleetify-gpui --all-targets -- -D warnings
 
+  # The tests of the repository's own scripts and configuration. The job's name is
+  # from when it also checked the web UI that Fleetify had up to 0.4.0. It stays,
+  # because the main ruleset requires a check of exactly this name: a pull request
+  # would wait forever for one that no job reports.
   web:
     name: Renderer (lint + test + types)
     runs-on: ubuntu-latest
@@ -207,17 +189,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
+      # What the apps' icons, fonts and grammars are made from (scripts/native).
+      # It fails when package-lock.json doesn't fit package.json.
       - run: npm ci
-      - name: Lint
-        run: npm run lint
-      - name: Type-check
-        run: npx tsc -b ui/tsconfig.build.json --noEmit
-      # Advisory: vitest needs a Node-version-specific webstorage flag locally;
-      # keep visible until the CI Node version is confirmed green.
-      - name: Unit tests (advisory)
-        continue-on-error: true
-        run: npm test
       # The config tests parse YAML with python3 and PyYAML, and skip those
       # checks where PyYAML is missing. Fail here instead, so a runner image
       # without it can't quietly turn the hard gate below into skips.
@@ -240,4 +214,4 @@ jobs:
           args: -color
       - name: Audit (advisory)
         continue-on-error: true
-        run: npm audit --omit=dev
+        run: npm audit

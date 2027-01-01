@@ -2,7 +2,7 @@ import FleetifyCore
 import Observation
 
 /// The card that signs an agent in, whose turn stopped because it isn't signed
-/// in (`components/chat/cli-login-card.tsx`).
+/// in.
 @MainActor
 @Observable
 final class AgentSignInModel {

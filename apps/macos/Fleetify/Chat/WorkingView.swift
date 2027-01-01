@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 /// The line under an answer that is being written: what the agent does, for how
-/// long, and what it thinks once it is pressed (`message/streaming-message.tsx`).
+/// long, and what it thinks once it is pressed.
 struct WorkingView: View {
     let now: WorkingLine
 

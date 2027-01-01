@@ -435,8 +435,8 @@ pub(super) async fn discover_agent_models(id: &str, cwd: &str) -> (ModelList, Op
 }
 
 /// Probe every installed live-probe agent's models at startup, all at once,
-/// so the renderer's startup preload (`ui/src/lib/startup-models.ts`, which
-/// holds the splash for them) finds each one probed, or joins its probe
+/// so the app's startup preload, which holds the splash for them, finds each one
+/// probed, or joins its probe
 /// still running instead of starting a second. A list an earlier start kept
 /// on disk answers the preload at once meanwhile, until the probe here
 /// replaces it. Each agent is probed on its own: one that hangs or fails

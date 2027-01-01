@@ -107,12 +107,11 @@ pub fn token_required(release: bool, no_auth: bool, force: bool) -> bool {
 
 /// The origins the app's own UI sends requests from: the backend's
 /// (`http://127.0.0.1:<port>` and `http://localhost:<port>`, the addresses
-/// [`host_allowed`] answers), and `extra`, the origins the shell loads the
-/// UI from besides the backend: in a debug build, the dev server's. Each is
-/// lowercased, without a trailing `/`. Tauri's own origins
-/// (`tauri://localhost`, `http(s)://tauri.localhost`) aren't among them: no
-/// window loads the app from them. The main window goes from its startup
-/// page, which calls nothing, to the backend's or the dev server's origin.
+/// [`host_allowed`] answers), and `extra`, other origins that the app loads a
+/// UI from, such as a dev server's. Each is
+/// lowercased, without a trailing `/`. The origins of an app in a web view with
+/// schemes of its own (`tauri://localhost`, `http(s)://tauri.localhost`) aren't
+/// among them: Fleetify has no such page.
 pub fn app_origins(port: u16, extra: &[String]) -> Arc<[String]> {
     let own = [
         format!("http://127.0.0.1:{port}"),

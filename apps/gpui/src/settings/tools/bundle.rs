@@ -1,5 +1,5 @@
 //! What an MCP bundle is, and the settings that it asks for before it is
-//! installed (`settings/mcpb-install-dialog.tsx`).
+//! installed.
 
 use fleetify_client::protocol::McpBundle;
 use fleetify_viewmodel::mcp::{about, settings, Setting, SettingKind};

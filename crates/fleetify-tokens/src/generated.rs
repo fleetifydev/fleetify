@@ -359,7 +359,7 @@ pub static DARK: Theme = Theme {
     },
 };
 
-/// Type. A step of a scale is a value that at least five files of the React UI use, named by that value; one that belongs to a single screen comes with the screen.
+/// Type. A step of a scale is a value that at least five files of the web UI of 0.4.0 used, named by that value; one that belongs to a single screen comes with the screen.
 pub mod typography {
     pub mod family {
         /// Geist ships with the app; the rest is what stands in for it. CSS: `--font-sans`.
@@ -511,7 +511,7 @@ pub mod typography {
     }
 }
 
-/// Gaps, padding and margins, in the steps at least twenty files of the React UI use.
+/// Gaps, padding and margins, in the steps at least twenty files of the web UI of 0.4.0 used.
 pub mod space {
     pub const S1: f32 = 1.0;
     pub const S2: f32 = 2.0;
@@ -534,7 +534,7 @@ pub mod space {
     pub const S24: f32 = 24.0;
 }
 
-/// Corners, in the steps at least five files of the React UI use. A circle is half its own size, so it needs no step.
+/// Corners, in the steps at least five files of the web UI of 0.4.0 used. A circle is half its own size, so it needs no step.
 pub mod radius {
     pub const R1: f32 = 1.0;
     pub const R2: f32 = 2.0;
@@ -554,7 +554,7 @@ pub mod radius {
 
 /// Motion. The policy for when anything moves is `MotionLevel` in src/lib.rs.
 pub mod motion {
-    /// The steps at least five files of the React UI use. Most are a hover or a press; from 1000 on they are loops.
+    /// The steps at least five files of the web UI of 0.4.0 used. Most are a hover or a press; from 1000 on they are loops.
     pub mod duration {
         pub const MS80: std::time::Duration = std::time::Duration::from_millis(80);
         pub const MS100: std::time::Duration = std::time::Duration::from_millis(100);

@@ -1,6 +1,4 @@
-//! Work given to other sessions, and what they report
-//! (`message/dispatch-cards.tsx`, `message/dispatch-result-card.tsx`,
-//! `message/agent-avatar.tsx`).
+//! Work given to other sessions, and what they report.
 
 use std::time::Duration;
 

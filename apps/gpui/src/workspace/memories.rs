@@ -1,5 +1,4 @@
-//! What the agent of a session remembers
-//! (`workspace/panes/memories-view.tsx`).
+//! What the agent of a session remembers.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

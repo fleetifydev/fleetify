@@ -1,5 +1,4 @@
-//! Who can see a session, and a copy of it for others
-//! (`ShareMenu` in `chat/session-details.tsx`).
+//! Who can see a session, and a copy of it for others.
 
 use std::time::Duration;
 

@@ -10,8 +10,7 @@ pub struct Picked(pub ThemeMode);
 
 impl Global for Picked {}
 
-/// The colours of the theme that is on, by the names the React UI's stylesheet
-/// has for them.
+/// The colours of the theme that is on, by the design's short names for them.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub theme: &'static Theme,

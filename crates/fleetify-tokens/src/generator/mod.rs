@@ -30,8 +30,8 @@ fn upper_camel(name: &str) -> String {
     out
 }
 
-/// What a doc comment says of a token: its note, and the React UI's variables
-/// for it.
+/// What a doc comment says of a token: its note, and the variables that the web UI of
+/// 0.4.0 had for it.
 fn doc(note: Option<&str>, css: &[String]) -> Option<String> {
     let css = (!css.is_empty()).then(|| {
         let names: Vec<_> = css.iter().map(|name| format!("`{name}`")).collect();

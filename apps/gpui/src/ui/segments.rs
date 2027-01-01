@@ -1,5 +1,5 @@
-//! A row of words of which one is picked: a faint fill behind it glides over
-//! to the next (`Seg` in `chat/run-panel.tsx`).
+//! A row of words of which one is picked: a faint fill behind it glides over to
+//! the next.
 
 use std::rc::Rc;
 use std::time::Duration;

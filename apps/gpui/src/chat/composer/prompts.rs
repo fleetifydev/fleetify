@@ -1,4 +1,4 @@
-//! The saved prompts, to search and to send one (`prompts-picker.tsx`).
+//! The saved prompts, to search and to send one.
 
 use std::cell::Cell;
 use std::rc::Rc;

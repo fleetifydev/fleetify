@@ -1,5 +1,5 @@
-//! Holds the port to what the React UI shows for the same text, which
-//! `scripts/native/parity-fixtures.mjs` records in `tests/fixtures/`.
+//! Holds the port to what the web UI of Fleetify 0.4.0 and earlier showed for the
+//! same text, which is recorded in `tests/fixtures/` (docs/TESTING.md).
 
 use fleetify_content::diagram::{self, Part};
 use fleetify_content::directives;

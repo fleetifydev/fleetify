@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// What a new session is going to be, over its composer
-/// (`chat/session-toolbar.tsx`): where it works, on which branch, and what it
-/// goes on with.
+/// What a new session is going to be, over its composer: where it works, on
+/// which branch, and what it goes on with.
 struct SetupRow: View {
     let app: AppModel
     let composer: ComposerModel

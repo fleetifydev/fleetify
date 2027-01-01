@@ -117,8 +117,7 @@ struct ErrorBox: View {
     }
 }
 
-/// The end of what ssh wrote, folded away under what it means
-/// (`remote/error-details.tsx`).
+/// The end of what ssh wrote, folded away under what it means.
 struct SshOutput: View {
     let text: String
     let isOpen: Bool

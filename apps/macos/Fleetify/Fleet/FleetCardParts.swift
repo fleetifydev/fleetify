@@ -2,8 +2,8 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-// What the bodies of the map's open cards are made of (`fleet/card-body.tsx`).
-// Their sizes are px of the map: `cardScale` says how large one is drawn.
+// What the bodies of the map's open cards are made of. Their sizes are px of
+// the map: `cardScale` says how large one is drawn.
 
 private struct CardScaleKey: EnvironmentKey {
     static let defaultValue: CGFloat = 1

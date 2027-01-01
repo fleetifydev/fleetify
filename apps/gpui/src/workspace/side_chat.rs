@@ -1,5 +1,4 @@
-//! Questions about a session beside its chat
-//! (`workspace/panes/side-chat-view.tsx`).
+//! Questions about a session beside its chat.
 
 use std::rc::Rc;
 use std::sync::Arc;

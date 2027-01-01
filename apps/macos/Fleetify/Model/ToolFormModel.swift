@@ -1,7 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// What an MCP server is added or changed with (`settings/mcp-edit-dialog.tsx`).
+/// What an MCP server is added or changed with.
 @MainActor
 @Observable
 final class ToolFormModel: PageForm {
@@ -116,7 +116,7 @@ final class ToolFormModel: PageForm {
 }
 
 /// What an MCP bundle is, and the settings that it asks for before it is
-/// installed (`settings/mcpb-install-dialog.tsx`).
+/// installed.
 @MainActor
 @Observable
 final class ToolBundleModel: PageForm {

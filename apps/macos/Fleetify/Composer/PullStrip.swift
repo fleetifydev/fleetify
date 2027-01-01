@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-// The pull requests of the session's repository in the row under the composer
-// (`git/pr-switcher-chip.tsx`, `git/pr-checks-popover.tsx` and the merging in
-// `git/branch-strip.tsx`).
+// The pull requests of the session's repository in the row under the composer,
+// their checks, and merging one.
 
 /// What is well.
 private let green = rgb(0x40b478)

@@ -10,9 +10,10 @@ on:
     paths:
       - "apps/macos/**"
       - "apps/gpui/assets/**"
+      - "assets/icons/**"
       - "crates/**"
       - "scripts/build-sidecars.mjs"
-      - "scripts/dev-tauri-env.mjs"
+      - "scripts/dev-slot.mjs"
       - "scripts/native/macos-*/**"
       - "scripts/native/macos-*.mjs"
       - Cargo.toml
@@ -24,9 +25,10 @@ on:
     paths:
       - "apps/macos/**"
       - "apps/gpui/assets/**"
+      - "assets/icons/**"
       - "crates/**"
       - "scripts/build-sidecars.mjs"
-      - "scripts/dev-tauri-env.mjs"
+      - "scripts/dev-slot.mjs"
       - "scripts/native/macos-*/**"
       - "scripts/native/macos-*.mjs"
       - Cargo.toml

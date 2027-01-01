@@ -53,8 +53,8 @@ pub(super) fn open_pr_page(target: String) -> Value {
     }
 }
 
-/// Build the `gh pr list` argv for the repo-wide OPEN-PR store (`pr-store.ts` —
-/// the Merge-box cross-PR switcher + branch-picker badges). State is **open**,
+/// Build the `gh pr list` argv for the repo-wide list of OPEN PRs (the
+/// switcher between them + the branch picker's badges). State is **open**,
 /// NOT `all`: the store only ever DISPLAYS open PRs (`openPrs`), and `--state
 /// all` spends the `--limit` budget on closed/merged PRs first (gh sorts
 /// newest-created first), so in a repo with a long PR history the older OPEN

@@ -1,5 +1,4 @@
-//! The views that can be opened, under a button
-//! (`workspace/panel-views.tsx`).
+//! The views that can be opened, under a button.
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -1,4 +1,4 @@
-//! A plugin's changelog, version by version (`lib/changelog.ts`).
+//! A plugin's changelog, version by version.
 
 use std::sync::LazyLock;
 

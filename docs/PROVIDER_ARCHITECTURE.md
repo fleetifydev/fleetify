@@ -19,8 +19,8 @@ Every provider Fleetify knows about is one entry in a `'static` array:
 crates/fleetify-backend/src/providers/catalog.rs  →  pub static CATALOG: &[ProviderSpec]
 ```
 
-Adding a provider is a **one-file append**: the renderer (Settings → Models /
-Agents, the chat model picker), the IPC layer, key validation, and chat dispatch
+Adding a provider is a **one-file append**: the apps (Settings → Providers,
+the chat's model picker), the host, key validation, and chat dispatch
 all read from `CATALOG`, so a new entry shows up everywhere automatically. There
 is no database of providers and no per-provider config file — the catalog *is*
 the registry.
@@ -110,7 +110,7 @@ ever launching the agent.
 ### HTTP providers → OS keychain, cached in memory
 
 ```
-Tauri shell (OS keychain)
+the app's host (OS keychain)
    │  user adds/changes a key in Settings
    ▼
 POST 127.0.0.1:<port>/api/internal/providers/reload   (X-Fleet-Internal: the shell's secret)
@@ -120,8 +120,8 @@ providers::keys::set_keys(map)   →   in-memory RwLock cache (PROVIDER_KEYS)
 ```
 
 - Keys live in the **OS keychain** (Windows Credential Manager / macOS Keychain /
-  Linux Secret Service) owned by the Tauri shell.
-- After any key change, the shell pushes the full set to the backend's loopback
+  Linux Secret Service) owned by the app.
+- After any key change, the host (`crates/fleetify-host/src/providers_setup.rs`) pushes the full set to the backend's loopback
   `/api/internal/providers/reload`, which replaces the in-memory `PROVIDER_KEYS`
   cache (`providers/keys.rs`). **No backend restart needed.**
 - That route, `routing/reload`, `providers/warm-health` and `accounts/http`
@@ -161,7 +161,7 @@ install_hint, login_hint }` — the Settings card renders directly from it.
 
 ## 4. From a message to a provider: the dispatch
 
-When the renderer sends a chat message over WebSocket, the chat router selects
+When the app sends a chat message over WebSocket, the chat router selects
 and constructs a **bridge** based on the session's `tool` (the provider id):
 
 ```
@@ -187,13 +187,13 @@ match session.tool {
 }
         ▼
 any_bridge.send_message(text, BridgeContext) -> mpsc::Receiver<BridgeEvent>
-        ▼  each BridgeEvent -> JSON -> WebSocket -> renderer
+        ▼  each BridgeEvent -> JSON -> WebSocket -> app
 ```
 
 - **`AnyBridge`** (`bridges/mod.rs`) is the enum of every bridge implementation;
   `send_message` returns a stream of **`BridgeEvent`**s (text deltas, thinking,
   tool calls, cost, available models, errors, …) that the chat router forwards to
-  the renderer over WS. See [`AGENT_BRIDGES.md`](AGENT_BRIDGES.md) for the full
+  the app over WS. See [`AGENT_BRIDGES.md`](AGENT_BRIDGES.md) for the full
   enum, the transport per family, and the WS message catalog.
 - **`BridgeContext`** carries the per-message `base_url_override`,
   `extra_headers`, and `model_override` (used by the routing layer — see
@@ -204,14 +204,14 @@ any_bridge.send_message(text, BridgeContext) -> mpsc::Receiver<BridgeEvent>
 
 ---
 
-## 5. The renderer's view
+## 5. The app's view
 
-`ui/src/lib/providers-api.ts` fetches the catalog (`/providers/catalog`), the HTTP
-health snapshot, and the agent scan; `ui/src/lib/picker-groups.ts::buildPickerGroups`
-turns connected tiles + discovered models into the model-picker rails. The chip a
-user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
-`resolveDispatchTool`. The full model-sourcing story is in
-[`MODEL_DISCOVERY.md`](MODEL_DISCOVERY.md).
+`AgentsVm` (`crates/fleetify-viewmodel/src/agents/vm.rs`) keeps the agents and
+providers with what the user allows them, and the models each said it has;
+`agents::models::groups` turns them into the rails of the model picker. Settings →
+Providers adds how each stands (`settings/providers.rs` there, and
+`provider_health.rs` and `agent_setup.rs` in `crates/fleetify-host/src`). The full
+model-sourcing story is in [`MODEL_DISCOVERY.md`](MODEL_DISCOVERY.md).
 
 ---
 
@@ -230,12 +230,10 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
    `crates/fleetify-backend/src/bridges/` and `match` arms in `routers/chat.rs`.
    See [`AGENTS.md`](AGENTS.md#adding-a-new-cli-agent) for detection, sign-in and
    install.
-4. **Onboarding parity**: add the id to the hardcoded `PROVIDERS` list in
-   `ui/src/components/onboarding/onboarding-chat.tsx` (a mount-time drift guard
-   `console.warn`s if the catalog gains an id the onboarding list lacks), and add
-   a `ProviderLogo` case in `ui/src/components/ui/provider-logo.tsx`.
-5. **Picker bucket**: list CLI ids in `ui/src/components/chat/unified-model-picker.tsx`
-   (`CLI_IDS`) so the rail divider buckets it correctly.
+4. **First set-up**: add the id to the list in
+   `crates/fleetify-viewmodel/src/first_setup/providers.rs`.
+5. **Logo**: its picture goes into `apps/gpui/assets/logos`, which both apps show, and
+   its id into `apps/gpui/src/ui/logo.rs` and `apps/macos/Fleetify/UI/Logo.swift`.
 
 ---
 
@@ -250,4 +248,4 @@ user sees and the dispatch `tool` are reconciled by `resolveModelChip` /
 | Key reload (internal) | `crates/fleetify-backend/src/routers/internal.rs` |
 | Bridge enum + events | `crates/fleetify-backend/src/bridges/mod.rs` |
 | Dispatch | `crates/fleetify-backend/src/routers/chat.rs` |
-| Renderer catalog/picker | `ui/src/lib/providers-api.ts`, `ui/src/lib/picker-groups.ts` |
+| What the apps show of it, and the picker's groups | `crates/fleetify-viewmodel/src/agents/` |

@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// "On other devices": the sessions that are open on the account's other installs
-/// (`layout/other-devices-section.tsx`). They run there, and can only be opened
-/// there.
+/// "On other devices": the sessions that are open on the account's other
+/// installs. They run there, and can only be opened there.
 struct OtherDevicesSection: View {
     let model: AppModel
 

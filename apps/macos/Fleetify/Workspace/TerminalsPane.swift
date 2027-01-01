@@ -2,7 +2,7 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// The terminals of a session (`workspace/panes/terminal-view.tsx`).
+/// The terminals of a session.
 struct TerminalsPane: View {
     let app: AppModel
     let shells: ShellsModel

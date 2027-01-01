@@ -1,5 +1,5 @@
-//! The first set-up, a chat that asks the user what to use and how
-//! (`onboarding/onboarding-chat.tsx`). The core writes it; this draws it.
+//! The first set-up, a chat that asks the user what to use and how. The core
+//! writes it; this draws it.
 
 mod check;
 mod consent;

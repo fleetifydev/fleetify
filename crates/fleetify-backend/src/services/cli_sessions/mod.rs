@@ -148,9 +148,7 @@ pub const LINKED_REFUSAL: &str =
 pub const COMPACTION_REFUSAL: &str = "Claude Code compacts this session itself.";
 
 /// What the user is told when they ask for Enhance on a terminal-linked row:
-/// its prompt would go into the CLI conversation the row mirrors. The
-/// renderer turns Enhance off there, with the same words
-/// (`ENHANCE_UNAVAILABLE` in `ui/src/lib/cli-sessions.ts`).
+/// its prompt would go into the CLI conversation the row mirrors.
 pub const ENHANCE_REFUSAL: &str = "Enhance isn't available for a session from a terminal.";
 
 /// Why Fleetify sets up no git repo in the folder of a terminal-linked row
@@ -452,8 +450,7 @@ impl ExternalState {
 
 /// [`ExternalState::label`] for a stored `sessions.external_state`. A row
 /// that says where it is open but not what it does there counts as idle, as
-/// the renderer shows it (`externalStatusCell` in
-/// `ui/src/lib/cli-sessions.ts`), and so does a value no adapter writes.
+/// the UI shows it, and so does a value no adapter writes.
 pub fn external_state_label(stored: Option<&str>) -> &'static str {
     stored
         .and_then(ExternalState::from_stored)
@@ -532,9 +529,8 @@ struct ElsewhereRow {
 ///   what the user's Delete of a row from a terminal leaves.
 /// - Last activity is the row's newest message, which for a session another
 ///   app writes is what the mirror copied from it; else when Fleetify last
-///   ran a turn on it, else when the row was made. The renderer reckons it
-///   the same way from the session list's `last_message_at`
-///   (`sessionsElsewhere` in `ui/src/lib/cli-sessions.ts`); keep them equal.
+///   ran a turn on it, else when the row was made. The UI reckons it
+///   the same way from the session list's `last_message_at`; keep them equal.
 /// - None at all while "Sessions in other apps" or "Fleet can see them" is
 ///   off, or can't be read ([`settings::fleet_sees_elsewhere`]).
 pub async fn sessions_open_elsewhere(

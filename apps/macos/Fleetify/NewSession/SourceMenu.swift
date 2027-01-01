@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// Says where the session works: in a folder, in a clone of a repository
-/// (`chat/git-source-tab.tsx`), on a server, or in a container.
+/// Says where the session works: in a folder, in a clone of a repository, on a
+/// server, or in a container.
 struct SourceMenu: View {
     let app: AppModel
     let composer: ComposerModel

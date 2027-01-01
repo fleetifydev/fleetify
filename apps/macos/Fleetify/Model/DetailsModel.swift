@@ -2,8 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The details of a session while they show beside its chat
-/// (`SessionDetailsPanel` in `session-details.tsx`).
+/// The details of a session while they show beside its chat.
 @MainActor
 @Observable
 final class DetailsModel {
