@@ -147,7 +147,7 @@ How the update installs:
 
 ## Verify a download
 
-Each release comes with a `SHA256SUMS` file, which lists the SHA-256 checksum of every file in the release, and with GitHub build provenance attestations. Releases are also immutable: once a release is published, GitHub lets no one change its files or move its tag, and it attests what the release holds. The install scripts compare the checksum for you.
+Each release comes with a `SHA256SUMS` file, which lists the SHA-256 checksum of every file in the release. Releases are also immutable: once a release is published, GitHub lets no one change its files or move its tag, and it attests what the release holds. The install scripts compare the checksum for you.
 
 **Compare the checksum.** Download `SHA256SUMS` into the folder that holds the file, then run:
 
@@ -155,17 +155,7 @@ Each release comes with a `SHA256SUMS` file, which lists the SHA-256 checksum of
 - macOS: `shasum -a 256 <file>`, then compare the result with the file's line in `SHA256SUMS`;
 - Windows, in PowerShell: `Get-FileHash <file>`, then compare the hash with the file's line in `SHA256SUMS`; the case of the letters doesn't matter.
 
-**Check where it was built**, with the [GitHub CLI](https://cli.github.com):
-
-```bash
-gh attestation verify <file> --repo fleetifydev/fleetify --signer-workflow fleetifydev/fleetify/.github/workflows/release.yml
-```
-
-A pass shows that the file was built by this repository's release workflow and hasn't changed since.
-
-Releases after 0.3.2 also carry that attestation as a file, `provenance.intoto.jsonl`. Download it into the folder that holds the file and add `--bundle provenance.intoto.jsonl` to the command: the file is then checked against it, without asking GitHub for the attestation.
-
-**Check that it belongs to the release**, also with the GitHub CLI, where `<version>` is the release's version, such as `0.2.1`:
+**Check that it belongs to the release**, with the [GitHub CLI](https://cli.github.com), where `<version>` is the release's version, such as `0.2.1`:
 
 ```bash
 gh release verify v<version> --repo fleetifydev/fleetify
@@ -173,6 +163,12 @@ gh release verify-asset v<version> <file> --repo fleetifydev/fleetify
 ```
 
 The first checks GitHub's attestation of the release and lists the files it holds, with their checksums; the second checks that your file is one of them, unchanged. [SECURITY.md](../.github/SECURITY.md#verifying-a-release) covers the same checks.
+
+**Releases up to 0.4.0** also have GitHub build provenance attestations, which show that a file was built by this repository's release workflow. Later releases don't. To check a file of 0.4.0 or an earlier release:
+
+```bash
+gh attestation verify <file> --repo fleetifydev/fleetify --signer-workflow fleetifydev/fleetify/.github/workflows/release.yml
+```
 
 ## Uninstall
 
