@@ -147,6 +147,12 @@ pub fn bound_port() -> Option<u16> {
     BACKEND.get().and_then(TrackedBackend::bound_port)
 }
 
+/// The port the backend of this process is to have, whether it listens yet or
+/// not: for what only needs its number. `None` when no backend is tracked.
+pub(crate) fn port() -> Option<u16> {
+    BACKEND.get().map(|backend| backend.port)
+}
+
 /// Waits for the backend's start to be decided: true once it reports its
 /// bind, false when it fails or its task ends without reporting (it
 /// panicked). The boot warm-up runs only on true.

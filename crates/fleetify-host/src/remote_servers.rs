@@ -20,6 +20,8 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
+use crate::ui_state::UiStateStore;
+
 /// What is known of the servers.
 #[derive(Debug, Clone, Default)]
 pub struct Known {
@@ -129,6 +131,35 @@ impl RemoteServers {
             });
             return;
         }
+    }
+
+    /// Has the backend save the servers that Fleetify 0.4.0 kept itself, for
+    /// whoever is signed in. It does so once the list was read, for the backend
+    /// answers then. What it couldn't save is tried again at the next sign-in.
+    pub fn take_old(&self, remembered: &UiStateStore) {
+        let old = remembered.get().old_servers;
+        if old.is_empty() {
+            return;
+        }
+        let (kept, mut known) = (Arc::downgrade(&self.kept), self.watch());
+        let remembered = remembered.clone();
+        self.kept.runtime.spawn(async move {
+            if known.wait_for(|now| now.servers.is_listed()).await.is_err() {
+                return;
+            }
+            let Some(kept) = kept.upgrade() else { return };
+            // Not why: that may name one of them.
+            let Ok(taken) = kept.client.take_old_servers(&old).await else {
+                tracing::warn!("couldn't save the servers of before");
+                return;
+            };
+            let (saved, skipped) = (taken.imported, taken.skipped);
+            tracing::info!(saved, skipped, "took over the servers of before");
+            remembered.update(|state| state.old_servers.clear());
+            if saved > 0 {
+                Self { kept }.read().await;
+            }
+        });
     }
 
     /// Connects to the server `id` unless it is connected, and reads the folder

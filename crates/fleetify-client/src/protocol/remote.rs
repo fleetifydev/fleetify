@@ -39,6 +39,25 @@ pub struct ServerSetup {
     pub forward_api_keys: bool,
 }
 
+/// A server as Fleetify 0.4.0 kept it itself, before the backend did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldServer {
+    pub host: String,
+    pub user: String,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+    /// What the user called it.
+    pub label: Option<String>,
+}
+
+/// What became of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct OldServersTaken {
+    pub imported: usize,
+    /// Those that are saved already, or that ssh couldn't use.
+    pub skipped: usize,
+}
+
 /// A saved server.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Server {
