@@ -152,7 +152,10 @@ key, installs nothing and downloads nothing, and says which tool is missing.
   start.
 - **What a `.deb` depends on** is read from its programs: the libraries and the oldest glibc.
   What is loaded only as the app runs, as EGL and Wayland are, is named in the script.
-- **The AppImage takes its libraries from the system** and sets no `LD_LIBRARY_PATH`, which
+- **Three libraries come with each Linux package**, in `/usr/lib/fleetify/lib`: libxkbcommon,
+  its part for X11 and libxcb-xkb
+  ([amendment](#amendment-2027-01-01-no-tauri-release-before-the-switch)).
+- **The AppImage takes the others from the system** and sets no `LD_LIBRARY_PATH`, which
   the agents would inherit. So it needs what the `.deb` depends on, where the Tauri app's
   brings WebKitGTK along. It is smaller by about that.
 - **The Windows installer waits** until the app and its MCP servers have ended. If they don't,
@@ -165,7 +168,9 @@ key, installs nothing and downloads nothing, and says which tool is missing.
   starts and removes it there: the `.deb` on Ubuntu 22.04 and the installer on Windows, with
   an update in between. It also builds the `.rpm`. Nothing of it is kept.
 
-**The step from the Tauri app** is made by that app's updater. Up to 0.4.0 it runs `dpkg -i`
+**The step from the Tauri app** was to be made in two (the
+[amendment](#amendment-2027-01-01-no-tauri-release-before-the-switch) has it in one) by that
+app's updater. Up to 0.4.0 it runs `dpkg -i`
 or `rpm -U`. Where a library is missing that only the native app needs
 (`libxkbcommon-x11-0` is the likely one, though GNOME and KDE have it), `dpkg` would leave the
 app half installed, and `rpm` would refuse. So a Tauri release has to come before the switch
@@ -187,6 +192,23 @@ What a release still needs, which is the switch of the release workflows: buildi
 22.04, `THIRD-PARTY-NOTICES` for the crates of the native apps (`--notices`), the signatures
 of the updates, and on macOS each kind of Mac's own files, signed with the certificate that
 the releases have (`--kind`, `--sign`).
+
+## Amendment 2027-01-01: no Tauri release before the switch
+
+**Decision:** the first native release comes right after 0.4.0, and its Linux packages bring the
+libraries that a system with 0.4.0 may lack.
+
+- **The updater of 0.4.0 is the one that puts it in,** with `dpkg -i`, with `rpm -U`, or in the
+  AppImage's place. So a native package may need nothing that 0.4.0 didn't. Of what the
+  program links to, that leaves out `libxkbcommon-x11.so.0` and what it loads itself,
+  `libxcb-xkb.so.1`.
+- **libxkbcommon comes along,** since its part for X11 works with the version it was built
+  with alone. The keyboards themselves are the system's (`xkb-data`, `xkeyboard-config`),
+  which GTK had asked for.
+- **The program finds them by an `RPATH`** of `$ORIGIN/lib`, which counts for it alone: nothing
+  that it starts inherits it, and no other package gets them from this one.
+- **They are the build system's,** with their licences beside Fleetify's own. An update of
+  that system's libxkbcommon reaches users with the next release.
 
 ## Amendment 2026-12-29: one updater for all three
 
