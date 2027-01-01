@@ -104,6 +104,7 @@ pub(crate) fn enter(boot: &Boot) -> Core {
         runtime.spawn(follow_github(github.clone(), plugins.clone(), mcp.clone())),
     ];
     let servers = RemoteServers::new(client.clone(), runtime.clone());
+    servers.take_old(&remembered);
     let spawns = SpawnCards::new(
         client.clone(),
         servers.clone(),

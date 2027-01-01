@@ -76,10 +76,10 @@ pub(crate) use providers::{
     AccountInUse, Accounts, KeyChecks, NewAccount, OllamaModels, RoutingModels,
 };
 pub use remote::{
-    ConfigHost, EntryKind, Platform, Probe, ProbeOf, ProbedAgent, PromptAnswer, Server,
-    ServerEntry, ServerEvent, ServerFailure, ServerFolder, ServerMode, ServerPlace, ServerPolicy,
-    ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef, SshPrompt, SshPromptKind,
-    StateOf, ToAttach, WindowsProbe,
+    ConfigHost, EntryKind, OldServer, OldServersTaken, Platform, Probe, ProbeOf, ProbedAgent,
+    PromptAnswer, Server, ServerEntry, ServerEvent, ServerFailure, ServerFolder, ServerMode,
+    ServerPlace, ServerPolicy, ServerRemoved, ServerSetup, ServerState, ServerTest, SessionRef,
+    SshPrompt, SshPromptKind, StateOf, ToAttach, WindowsProbe,
 };
 pub(crate) use remote::{ServerInUse, ServerStands, TestAnswer};
 pub use session::{

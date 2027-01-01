@@ -32,9 +32,15 @@ percent-encoding = "2"
 # What goes with a message is sent in it.
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
+# What Fleetify 0.4.0 kept in its web view's storage (`old_settings`), from a
+# copy in a folder that goes again: SQLite, with values that Chromium packs with
+# zstd, or a LevelDB, whose blocks it packs with Snappy.
+sqlx.workspace = true
+tempfile = "3"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+snap = "1"
 
 [dev-dependencies]
-tempfile = "3"
 # As in fleetify-desktop's: the guard that keeps the tests' helper runs out of
 # the developer's own Fleetify home (`fleetify_core::helper_cwd`).
 fleetify-core = { workspace = true, features = ["tokio", "test-support", "test-pinned-home"] }

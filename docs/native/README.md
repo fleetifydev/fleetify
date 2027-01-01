@@ -66,7 +66,7 @@ file, never silently.
 | [0011](adr/0011-identity-and-secrets.md) | OIDC in `fleetify-desktop`; the platform only opens the browser; secrets stay in the OS store |
 | [0012](adr/0012-telemetry.md) | Product events move into the core; consent gates and ANALYTICS.md unchanged |
 | [0013](adr/0013-minimum-os.md) | macOS 14+, Windows 10/11, Linux on Wayland or X11 with Vulkan or GLES |
-| [0014](adr/0014-settings-of-the-tauri-app.md) | The Tauri app writes down what its page keeps; a native app takes it into `ui-state.json` once |
+| [0014](adr/0014-settings-of-the-tauri-app.md) | At its first start, a native app takes what the page of 0.4.0 kept into `ui-state.json` |
 
 ## Target architecture
 
