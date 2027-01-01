@@ -24,7 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import { SIDECARS } from "../build-sidecars.mjs";
+import { SIDECARS, stagedPath } from "../build-sidecars.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../..");
 const out = path.join(repo, "apps/macos/build");
@@ -183,7 +183,7 @@ function buildSidecars(targets, release, env) {
   const dir = path.join(out, "sidecars");
   fs.mkdirSync(dir, { recursive: true });
   for (const { bin } of SIDECARS) {
-    join(targets.map((target) => path.join(repo, "src-tauri/binaries", `${bin}-${target}`)), path.join(dir, bin));
+    join(targets.map((triple) => path.resolve(repo, stagedPath({ bin, triple, env }))), path.join(dir, bin));
   }
 }
 

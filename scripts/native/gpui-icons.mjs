@@ -1,29 +1,27 @@
 #!/usr/bin/env node
 /**
- * Writes the icons and agent logos the GPUI app ships, from the same places
- * the React UI takes them: `lucide-react`, and `agent-icons` and `router-icons`
- * in `ui/src/components/ui`. The brands of MCP servers come from
- * `ui/src/lib/brand-icons.ts`.
+ * Writes the icons that both native apps ship, into `apps/gpui/assets/icons`,
+ * from `lucide-react`.
  *
  *     npm ci
  *     node scripts/native/gpui-icons.mjs
  *
  * An icon is written with Lucide's own stroke width of 2; the app sets another
  * one while it loads the file (apps/gpui/src/assets.rs). `github.svg`, which
- * Lucide no longer has, is written by hand after
- * `ui/src/components/brand/github-icon.ts`. The logos the React UI
- * draws in its own code (`provider-logo.tsx`, `logo-mark.tsx`) are in `assets/logos/drawn`,
- * written by hand.
+ * Lucide no longer has, is written by hand.
+ *
+ * Nothing writes the logos in `apps/gpui/assets/logos`: those of the agents and
+ * the routers, many of which came from LobeHub's icons, those in `drawn`, which
+ * are written by hand, and the marks of MCP servers in `brands`, which are from
+ * Simple Icons 16.40.0 (simpleicons.org, CC0-1.0).
  */
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const lucide = join(root, "node_modules/lucide-react");
-/** Where the logos are, by the folder of `assets/logos` they go to. */
-const LOGOS = { "": "agent-icons", routers: "router-icons" };
-const out = join(root, "apps/gpui/assets");
+const out = join(root, "apps/gpui/assets/icons");
 
 /** The Lucide icons the app draws, by their file names there. */
 const ICONS = [
@@ -65,36 +63,15 @@ const attributes = (values) =>
     .map(([name, value]) => ` ${name}="${value}"`)
     .join("");
 
-mkdirSync(join(out, "icons"), { recursive: true });
+mkdirSync(out, { recursive: true });
 for (const name of ICONS) {
   const file = pathToFileURL(join(lucide, `dist/esm/icons/${name}.mjs`));
   const { __iconData } = await import(file);
   const shapes = __iconData.node.map(([tag, values]) => `<${tag}${attributes(values)}/>`);
   writeFileSync(
-    join(out, "icons", `${name}.svg`),
+    join(out, `${name}.svg`),
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shapes.join("")}</svg>\n`,
   );
 }
-copyFileSync(join(lucide, "LICENSE"), join(out, "icons/LICENSE"));
-
-let count = 0;
-for (const [to, from] of Object.entries(LOGOS)) {
-  const logos = join(root, "ui/src/components/ui", from);
-  mkdirSync(join(out, "logos", to), { recursive: true });
-  for (const name of readdirSync(logos)) {
-    copyFileSync(join(logos, name), join(out, "logos", to, name));
-    count += 1;
-  }
-}
-
-/** The brands of MCP servers, from Simple Icons (CC0). */
-const brands = readFileSync(join(root, "ui/src/lib/brand-icons.ts"), "utf8");
-mkdirSync(join(out, "logos/brands"), { recursive: true });
-for (const [, name, path] of brands.matchAll(/^export const si(\w+): BrandIcon = .* path: "([^"]+)" \};$/gm)) {
-  writeFileSync(
-    join(out, "logos/brands", `${name.toLowerCase()}.svg`),
-    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="${path}"/></svg>\n`,
-  );
-  count += 1;
-}
-console.log(`${ICONS.length} icons, ${count} logos`);
+copyFileSync(join(lucide, "LICENSE"), join(out, "LICENSE"));
+console.log(`${ICONS.length} icons`);

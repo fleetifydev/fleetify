@@ -274,8 +274,8 @@ install_package() {
 }
 
 # Take the AppImage's icon out of it: .DirIcon, followed while it is a link.
-# A Tauri AppImage's .DirIcon is an absolute link into the folder it was built
-# in, so an absolute link is followed by its name, from the AppImage's root.
+# Up to 0.4.0, .DirIcon is an absolute link into the folder the AppImage was
+# built in, so an absolute link is followed by its name, from the AppImage's root.
 # Prints the icon's path; fails when there is none.
 extract_icon() {
   work=$tmp/icon

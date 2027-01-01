@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * scan-secrets.mjs — fail the release build when a private API key or
- * token has made it into a build artefact (the frontend bundle in dist/,
- * the app and sidecar binaries, the bundle outputs).
+ * token has made it into a build artefact (the app and sidecar binaries, the
+ * packages).
  *
  *   node scripts/release/scan-secrets.mjs <path>...
  *

@@ -5,6 +5,7 @@
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "scripts": {
+    "dev": "node scripts/dev.mjs",
     "wipe": "node scripts/wipe.mjs",
     "build:sidecars": "node scripts/build-sidecars.mjs",
     "build:sidecars:release": "node scripts/build-sidecars.mjs --release",

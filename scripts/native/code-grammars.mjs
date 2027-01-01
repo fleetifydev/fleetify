@@ -1,7 +1,8 @@
-// Collects what colours code: the grammars and the two themes that the app's
-// React UI uses with Shiki (ui/src/lib/shiki.ts), in one file for
-// fleetify-content. Run it again after an update of Shiki:
+// Collects what colours code: the grammars and the two themes of Shiki that the
+// app uses, in one file for fleetify-content. Run it again after an update of the
+// two packages:
 //
+//   npm ci
 //   node scripts/native/code-grammars.mjs
 //
 // The grammars come from `@shikijs/langs` (MIT), which has the licence of each
@@ -14,7 +15,7 @@ import { gzipSync } from "node:zlib";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const out = join(root, "crates/fleetify-content/assets/code.json.gz");
 
-/** The languages that `ui/src/lib/shiki.ts` loads. */
+/** The languages that tool calls and files show most. */
 const LANGUAGES = [
   "shellscript", "typescript", "tsx", "javascript", "jsx", "python", "rust", "go", "ruby", "java",
   "kotlin", "swift", "c", "cpp", "csharp", "php", "json", "json5", "jsonc", "yaml", "toml",
