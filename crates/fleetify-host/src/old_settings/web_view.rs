@@ -312,9 +312,12 @@ fn level_db_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Copies the files that `find` names into a folder in `to`, as they all were at
-/// one moment: the web view may still be writing them as the old app ends.
+/// one moment. After an update the old app's web view may still be ending: it
+/// writes them, moves them, and on Windows may have one to itself. So whatever
+/// goes wrong with a file is tried again for a while, as there is no second start
+/// that looks for them.
 fn copy(find: impl Fn() -> io::Result<Vec<PathBuf>>, to: &Path) -> Result<PathBuf, Unread> {
-    const TRIES: usize = 5;
+    const TRIES: usize = 15;
     const PAUSE: Duration = Duration::from_millis(200);
     let look = || -> io::Result<Vec<(PathBuf, u64, SystemTime)>> {
         let files = find()?.into_iter().map(|file| {
@@ -334,14 +337,16 @@ fn copy(find: impl Fn() -> io::Result<Vec<PathBuf>>, to: &Path) -> Result<PathBu
         }
         Ok(look()? == before)
     };
+    let mut last = Unread::Changing;
     for number in 0..TRIES {
         let to = to.join(number.to_string());
         match try_it(&to) {
             Ok(true) => return Ok(to),
-            // One may go while they are copied.
-            Ok(false) | Err(Unread::File(io::ErrorKind::NotFound)) => std::thread::sleep(PAUSE),
+            Ok(false) => last = Unread::Changing,
+            Err(why @ Unread::File(_)) => last = why,
             Err(why) => return Err(why),
         }
+        std::thread::sleep(PAUSE);
     }
-    Err(Unread::Changing)
+    Err(last)
 }
