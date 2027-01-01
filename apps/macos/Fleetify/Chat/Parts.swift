@@ -1,4 +1,5 @@
 import AppKit
+import FleetifyCore
 import SwiftUI
 
 extension View {
