@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use fleetify_desktop::updater::package::is_installed;
 
 /// The bundle identifier, which names the folders.
-const IDENTIFIER: &str = "com.fleetify.app";
+pub(crate) const IDENTIFIER: &str = "com.fleetify.app";
 
 /// The data folder: `fleet.config.json` and this install's device id. `None`
 /// when the system names no home.

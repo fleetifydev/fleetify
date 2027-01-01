@@ -63,14 +63,23 @@ const DEB_LIBRARIES = {
   "libgcc_s.so.1": "libgcc-s1",
   "libstdc++.so.6": "libstdc++6",
   "libxcb.so.1": "libxcb1",
-  "libxkbcommon-x11.so.0": "libxkbcommon-x11-0",
-  "libxkbcommon.so.0": "libxkbcommon0",
   "libfontconfig.so.1": "libfontconfig1",
   "libfreetype.so.6": "libfreetype6",
 };
 /** These come with the libc6 package, whose version is read from the program. */
 const LIBC = /^(libc|libm|libdl|libpthread|librt|ld-linux.*)\.so/;
-const DEB_LOADED = ["libegl1", "libwayland-client0"];
+const DEB_LOADED = ["libegl1", "libwayland-client0", "xkb-data"];
+/**
+ * The libraries that the Linux packages bring, each with the Debian package it is
+ * taken from. Many systems lack the one for X11's keyboards, and the updater of
+ * 0.4.0 installs a package without what it asks for: the app wouldn't start any
+ * more. That library works with the libxkbcommon it was built with alone.
+ */
+const OWN_LIBRARIES = {
+  "libxkbcommon.so.0": "libxkbcommon0",
+  "libxkbcommon-x11.so.0": "libxkbcommon-x11-0",
+  "libxcb-xkb.so.1": "libxcb-xkb1",
+};
 
 /** Runs a tool that may not be there, and returns what it says. */
 function read(program, args) {
@@ -127,12 +136,31 @@ function program(folder, name, format, { program: own, notices, debug }) {
   legal(path.join(folder, "legal"), notices);
 }
 
+/** Puts this system's copies of [OWN_LIBRARIES] and their licences beside the program. */
+function ownLibraries(folder) {
+  const app = path.join(folder, "fleetify");
+  // Where apps/gpui/build.rs has the program look.
+  if (!/\(RPATH\).*\[\$ORIGIN\/lib\]/.test(read("readelf", ["-d", app]))) {
+    throw new Error("the program doesn't look for its libraries in lib/ beside it: it needs the RPATH $ORIGIN/lib");
+  }
+  const found = new Map([...read("ldd", [app]).matchAll(/^\s*(\S+) => (\/\S+)/gm)].map(([, name, file]) => [name, file]));
+  for (const [library, pkg] of Object.entries(OWN_LIBRARIES)) {
+    if (!found.has(library)) throw new Error(`${library} isn't installed`);
+    copy(fs.realpathSync(found.get(library)), path.join(folder, "lib", library));
+    const licence = `/usr/share/doc/${pkg}/copyright`;
+    if (fs.existsSync(licence)) copy(licence, path.join(folder, "legal/LICENSES", `${pkg}.txt`));
+    else console.warn(`[package] without the licence of ${library}: not for others (${licence} is missing)`);
+  }
+}
+
 /** Lays out what a Linux package puts into the system. */
 function linux(format, options) {
   if (process.arch !== "x64") throw new Error("the Linux app is for x86_64");
+  needs("readelf", "--version");
   const staged = path.join(out, format);
   fs.rmSync(staged, { recursive: true, force: true });
   program(path.join(staged, HOME), "fleetify", format, options);
+  ownLibraries(path.join(staged, HOME));
   fs.mkdirSync(path.join(staged, "usr/bin"), { recursive: true });
   // Under the Tauri app's name as well: that app starts itself again by it once
   // its updater has put this package in its place.
@@ -159,10 +187,11 @@ function openFolders(staged) {
 function debDepends(folder) {
   const packages = new Set(DEB_LOADED);
   let libc = [2, 0];
-  for (const name of ["fleetify", ...SIDECARS.map(({ bin }) => bin)]) {
+  const own = Object.keys(OWN_LIBRARIES);
+  for (const name of ["fleetify", ...SIDECARS.map(({ bin }) => bin), ...own.map((library) => `lib/${library}`)]) {
     const file = path.join(folder, name);
     for (const [, library] of read("readelf", ["-d", file]).matchAll(/\(NEEDED\).*\[(.+)\]/g)) {
-      if (LIBC.test(library)) continue;
+      if (LIBC.test(library) || own.includes(library)) continue;
       if (!DEB_LIBRARIES[library]) throw new Error(`no package is known for ${library}, which ${name} links to`);
       packages.add(DEB_LIBRARIES[library]);
     }
@@ -176,7 +205,6 @@ function debDepends(folder) {
 
 function deb(options) {
   needs("dpkg-deb", "--version");
-  needs("readelf", "--version");
   const staged = linux("deb", options);
   const files = fs.readdirSync(staged, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   const size = files.reduce((all, file) => all + fs.statSync(path.join(file.parentPath, file.name)).size, 0);
