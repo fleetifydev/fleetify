@@ -36,3 +36,25 @@ fn readable(why: &str) -> String {
         None => why,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_user_gets_one_paragraph_without_keys() {
+        let key = format!("sk-{}", "a1b2c3d4".repeat(4));
+        let why = format!("no device\n\tfor {key}\0 here");
+        let readable = readable(&why);
+        assert!(readable.starts_with("no device for "), "{readable}");
+        assert!(readable.ends_with(" here"), "{readable}");
+        assert!(!readable.contains("a1b2c3d4"), "{readable}");
+    }
+
+    #[test]
+    fn a_long_reason_is_cut() {
+        let readable = readable(&"ü".repeat(MOST + 1));
+        assert_eq!(readable.chars().count(), MOST + 1);
+        assert!(readable.ends_with('…'));
+    }
+}

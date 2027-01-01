@@ -318,6 +318,66 @@ mod tests {
 }
 
 #[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn a_web_or_mail_link_opens_as_it_is_serialized() {
+        for (address, opens) in [
+            ("https://example.com/a?b=c#d", "https://example.com/a?b=c#d"),
+            ("http://localhost:5173/", "http://localhost:5173/"),
+            ("mailto:hello@example.com", "mailto:hello@example.com"),
+            (
+                "mailto:x@example.com?subject=Hi&body=x",
+                "mailto:x@example.com?subject=Hi&body=x",
+            ),
+            // What a remote or a page was signed in to with.
+            ("https://user:tok@example.com/x", "https://example.com/x"),
+            // PowerShell acts on these, where the app runs under WSL.
+            ("https://x.com/$(calc)", "https://x.com/%24(calc)"),
+        ] {
+            assert_eq!(link_to_open(address).as_deref(), Ok(opens), "{address}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_could_start_a_program_opens() {
+        for address in [
+            // Files, as a URL and as a path.
+            "file:///C:/Windows/System32/calc.exe",
+            "file:///Applications/Calculator.app",
+            "file://server/share/x.exe",
+            r"\\server\share\x.exe",
+            r"C:\Windows\System32\calc.exe",
+            "C:/Windows/System32/calc.exe",
+            "/Applications/Calculator.app",
+            "calc",
+            // A folder that is called as a page on GitHub.
+            "file:///Users/me/Downloads/github.com/owner/Evil.app",
+            r"\\server\github.com\owner\evil.exe",
+            // Other programs' own schemes.
+            "ssh://git@github.com/owner/name.git",
+            "git@github.com:owner/name.git",
+            "ms-msdt:/id x",
+            "search-ms:query=x",
+            "vbscript:x",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            // What a command line could act on.
+            "https://x%22&calc.exe&%22y.com/",
+            "http://$(calc).example/",
+            // Some mail programs attach what these name.
+            "mailto:x@example.com?attach=/home/u/.ssh/id_rsa",
+            "mailto:x@example.com?subject=Hi;attach=/etc/passwd",
+            "https://",
+            "",
+        ] {
+            assert_eq!(link_to_open(address), Err(LINK_REFUSED), "{address:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod editor_tests {
     use super::*;
 

@@ -459,3 +459,26 @@ async fn warm_up(
             .is_some_and(|dir| config::saved_cloud_choice(dir) == Some(true));
     crate::telemetry::finish_cloud_sync_restore(still_on).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_goes_on_without_a_lock_where_the_home_has_none() {
+        // A folder in the place of the lock's file: it can't be opened to lock it.
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("app.lock")).unwrap();
+        let (_home, unlocked) = take_home(home.path(), &[]).unwrap();
+        assert!(unlocked.is_some(), "the log isn't told of it");
+    }
+
+    #[test]
+    fn a_home_with_locks_is_locked() {
+        let home = tempfile::tempdir().unwrap();
+        let (_home, unlocked) = take_home(home.path(), &[]).unwrap();
+        assert!(unlocked.is_none(), "{unlocked:?}");
+        let second = single_instance::lock_home(home.path());
+        assert!(matches!(second, Err(LockError::Held)), "{second:?}");
+    }
+}

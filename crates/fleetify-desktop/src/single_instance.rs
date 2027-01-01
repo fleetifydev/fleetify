@@ -296,3 +296,46 @@ fn write(file: &Path, text: &[u8]) -> io::Result<()> {
     }
     saved
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A home whose lock can't be taken, as where the file system has none: a folder is
+    /// in the place of its file.
+    fn home_without_locks() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(LOCK_FILE)).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_home_that_cant_be_locked_is_told_from_one_that_is_held() {
+        let home = home_without_locks();
+        let start = start(home.path(), &[]);
+        assert!(matches!(start, Err(LockError::Io(_))), "{start:?}");
+    }
+
+    #[test]
+    fn without_a_lock_the_app_starts_and_a_second_one_still_finds_it() {
+        let home = home_without_locks();
+        let Start::First(mut first) = start_unlocked(home.path(), &[]) else {
+            panic!("there is no other app");
+        };
+        let (tell, told) = mpsc::channel();
+        let hears = move |args| tell.send(args).unwrap();
+        first.on_start(home.path(), hears).unwrap();
+
+        let args = ["--again".to_owned()];
+        let second = start_unlocked(home.path(), &args);
+        assert!(matches!(second, Start::HandedOver), "{second:?}");
+        assert_eq!(told.recv_timeout(ANSWERS_IN).unwrap(), args);
+
+        // It is gone: the next one starts.
+        drop(first);
+        let third = start_unlocked(home.path(), &[]);
+        assert!(matches!(third, Start::First(_)), "{third:?}");
+    }
+}

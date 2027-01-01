@@ -701,6 +701,35 @@ mod tests {
         assert!(r.contains("after"));
     }
 
+    #[test]
+    fn a_failed_start_is_one_more_line_in_the_log_of_the_app_that_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        // The app that runs writes there already, and its flag stays as it is.
+        fs::write(folder.path().join(SHUTDOWN_FLAG), "running").unwrap();
+        let (mut writer, guard) = file_writer(folder.path()).unwrap();
+        io::Write::write_all(&mut writer, b"{\"level\":\"INFO\"}\n").unwrap();
+        drop(guard);
+
+        add_failed_start(folder.path(), "another one is \"open\"\nhere").unwrap();
+        let files: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .filter(|file| !file.ends_with(SHUTDOWN_FLAG))
+            .collect();
+        let [file] = files.as_slice() else {
+            panic!("it is in a file of its own: {files:?}");
+        };
+        let log = fs::read_to_string(file).unwrap();
+        let lines: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines[1]["level"], "ERROR");
+        assert_eq!(lines[1]["fields"]["why"], "another one is \"open\"\nhere");
+        assert!(folder.path().join(SHUTDOWN_FLAG).exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_log_folder_that_cant_be_written_leaves_stderr_only_instead_of_panicking() {

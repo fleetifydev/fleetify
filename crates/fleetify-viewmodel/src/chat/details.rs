@@ -1857,3 +1857,25 @@ fn pull_of(pull: &Status, facts: &Facts<'_>) -> DetailPull {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_page_on_github_itself_is_called_as_a_repository_there() {
+        for page in ["https://github.com/o/r", "https://github.com/o/r.git"] {
+            assert_eq!(repository(page), Some("o/r"), "{page}");
+        }
+        for page in [
+            "https://example.com/github.com/o/r",
+            "https://github.com.example.com/o/r",
+            "https://github.com@example.com/o/r",
+            "file:///Users/me/Downloads/github.com/o/Evil.app",
+            "https://github.com/o",
+            "https://github.com/o/r/pulls",
+        ] {
+            assert_eq!(repository(page), None, "{page}");
+        }
+    }
+}

@@ -437,3 +437,34 @@ pub fn cut_in_the_middle(name: &str, most: usize) -> String {
     let tail: String = letters[tail..].iter().collect();
     format!("{head}…{tail}")
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_remote_on_the_web_has_a_page() {
+        let read = |remote: &str| Git::read(&json!({ "branch": "main", "remoteHttpsUrl": remote }));
+        for remote in [
+            "https://github.com/o/r.git",
+            "http://git.example.com:8080/o/r",
+        ] {
+            assert_eq!(read(remote).repository.as_deref(), Some(remote));
+        }
+        for remote in [
+            "file:///Users/me/Downloads/github.com/o/Evil.app",
+            "/srv/git/github.com/o/r",
+            r"C:\github.com\o\evil.exe",
+            r"\\server\github.com\o\evil.exe",
+            "ssh://git@github.com/o/r.git",
+            "",
+        ] {
+            let git = read(remote);
+            assert_eq!(git.repository, None, "{remote:?}");
+            // It can be pushed to all the same.
+            assert!(git.has_remote, "{remote:?}");
+        }
+    }
+}

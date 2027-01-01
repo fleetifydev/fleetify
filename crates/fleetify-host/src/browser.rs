@@ -311,3 +311,119 @@ async fn follow_agents(tell: mpsc::Sender<String>) {
 fn is_page(address: &str) -> bool {
     address != "about:blank" && browser_url::check_open(address).is_ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+    use super::*;
+
+    /// Where the picker goes to say `json`.
+    fn pick(json: &str) -> String {
+        let said = utf8_percent_encode(json, NON_ALPHANUMERIC);
+        format!("https://fleet.internal/pick/{said}")
+    }
+
+    #[test]
+    fn a_page_says_a_pick_only_at_the_pickers_address_and_while_the_user_picks() {
+        let said = pick(r#"{"selector":"a","prompt":"hi"}"#);
+        let Step::Says(Pick::Element { element, words }) = step(&said, true) else {
+            panic!("{said} is no pick");
+        };
+        assert_eq!((&*element.selector, &*words), ("a", "hi"));
+        // The user doesn't pick: it goes nowhere, and the app hears nothing.
+        assert_eq!(step(&said, false), Step::Stay);
+        // The picker's address in another one, or another scheme or port, says nothing.
+        for (address, goes) in [
+            (format!("https://example.com/?next={said}"), Step::Load),
+            (
+                "https://example.com/fleet.internal/pick/%7B%7D".to_owned(),
+                Step::Load,
+            ),
+            (
+                "https://fleet.internal.example.com/pick/%7B%7D".to_owned(),
+                Step::Load,
+            ),
+            ("http://fleet.internal/pick/%7B%7D".to_owned(), Step::Stay),
+            (
+                "https://fleet.internal:8443/pick/%7B%7D".to_owned(),
+                Step::Stay,
+            ),
+        ] {
+            assert_eq!(step(&address, true), goes, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_copy_and_a_dismissal_are_told_from_a_pick() {
+        let copied = pick(r#"{"action":"copy","kind":"fallback","value":"x"}"#);
+        let text = "x".to_owned();
+        assert_eq!(step(&copied, true), Step::Says(Pick::Copy { text }));
+        let dismissed = pick(r#"{"action":"dismiss"}"#);
+        assert_eq!(step(&dismissed, true), Step::Says(Pick::Dismissed));
+        // What can't be understood ends nothing, and goes nowhere.
+        for said in [
+            pick(r#"{"action":"error","message":"pick failed"}"#),
+            pick("no JSON"),
+            pick("[]"),
+            "https://fleet.internal/pick/%FF".to_owned(),
+            "https://fleet.internal/pick/".to_owned(),
+        ] {
+            assert_eq!(step(&said, true), Step::Stay, "{said}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_at_the_pickers_host_loads_or_says_anything() {
+        // 0.4.0's page had two more ways to say something, which are gone.
+        for address in [
+            "https://fleet.internal/",
+            "https://fleet.internal/other",
+            "https://fleet.internal/meta/%7B%7D",
+            "https://fleet.internal/read/eyJ1cmwiOiIifQ",
+        ] {
+            for is_picking in [false, true] {
+                assert_eq!(step(address, is_picking), Step::Stay, "{address}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_goes_only_where_the_browsers_rules_let_it() {
+        for address in [
+            "https://example.com/",
+            "http://localhost:5173/",
+            "about:blank",
+            "about:srcdoc",
+            "data:text/html,hi",
+        ] {
+            assert_eq!(step(address, false), Step::Load, "{address}");
+        }
+        for address in [
+            "file:///etc/passwd",
+            "chrome://settings",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "not a url",
+        ] {
+            for is_picking in [false, true] {
+                assert_eq!(step(address, is_picking), Step::Stay, "{address}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_the_browsers_rules_allow_is_opened() {
+        assert_eq!(refusal("https://example.com/"), None);
+        assert_eq!(refusal("about:blank"), None);
+        for address in [
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "http://169.254.169.254/",
+            "not a url",
+        ] {
+            assert_eq!(refusal(address), Some(REFUSED), "{address}");
+        }
+    }
+}
