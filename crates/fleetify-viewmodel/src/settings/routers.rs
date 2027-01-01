@@ -1,5 +1,5 @@
 //! The services that pick the model for a task, and those that carry calls to
-//! the providers (`settings/routers-section.tsx`, `routers/router-card.tsx`).
+//! the providers.
 
 use serde::Deserialize;
 use serde_json::{json, Value};

@@ -13,9 +13,9 @@
 //!   `instance-data`) are always refused.
 //! - So is the app itself: a loopback URL on one of the app's own ports (the
 //!   backend's, and in a debug build the dev server's), whose pages would
-//!   share the app's origin, and the hosts Tauri serves the app's own
-//!   schemes on (`tauri.localhost`, `asset.localhost`, `ipc.localhost`, and
-//!   the startup page's `fleetify-startup.localhost`). [`crate::serve`]
+//!   share the app's origin, and the hosts where an app in a web view has its
+//!   own schemes (`tauri.localhost`, `asset.localhost`, `ipc.localhost`, and
+//!   `fleetify-startup.localhost`), as Fleetify did up to 0.4.0. [`crate::serve`]
 //!   records the ports ([`set_app_ports`]).
 //! - Other loopback and private addresses stay allowed: dev servers and the
 //!   LAN.
@@ -138,8 +138,8 @@ fn check_web(url: &Url, app_ports: &[u16]) -> Result<(), Refusal> {
 /// metadata service inside GCE and EC2.
 const METADATA_NAMES: [&str; 3] = ["metadata.google.internal", "metadata", "instance-data"];
 
-/// The hosts Tauri serves the app's own schemes on (Windows spells
-/// `tauri://localhost` as `http://tauri.localhost`), and the startup page's.
+/// The hosts where an app in a web view has its own schemes: Windows spells
+/// `tauri://localhost` as `http://tauri.localhost`.
 const APP_HOSTS: [&str; 4] = [
     "tauri.localhost",
     "asset.localhost",

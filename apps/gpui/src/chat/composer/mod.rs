@@ -1,5 +1,5 @@
-//! The composer under a session's chat (`chat/chat-input.tsx`): the field, what
-//! goes with a message, and what the agent asks of the user.
+//! The composer under a session's chat: the field, what goes with a message,
+//! and what the agent asks of the user.
 
 mod asks;
 mod branches;
@@ -697,8 +697,7 @@ impl Render for Composer {
 }
 
 impl Composer {
-    /// Says that the session is open outside the app
-    /// (`chat/external-status-line.tsx`).
+    /// Says that the session is open outside the app.
     fn elsewhere(&self, palette: Palette) -> Option<impl IntoElement> {
         let says = open_elsewhere(self.choices.session()?)?;
         Some(

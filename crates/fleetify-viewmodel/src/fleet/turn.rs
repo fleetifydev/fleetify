@@ -1,6 +1,5 @@
-//! What the user writes to Fleet itself: what goes with the message, the
-//! orders it may be, and who can be mentioned in it (`handleStaffSend` in
-//! `chat/chat-view.tsx`).
+//! What the user writes to Fleet itself: what goes with the message, the orders
+//! it may be, and who can be mentioned in it.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;

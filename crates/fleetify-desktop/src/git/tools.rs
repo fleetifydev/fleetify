@@ -194,7 +194,7 @@ pub async fn has_git() -> Value {
 /// behaves the same across Windows / macOS / Linux:
 ///   * **Windows** — `CreateProcess` only auto-appends `.exe`; iterate
 ///     `PATHEXT` so scoop / winget / choco `.cmd` shims still resolve.
-///   * **macOS**   — GUI-launched apps (Finder, Dock, Tauri bundle) get a
+///   * **macOS**   — GUI-launched apps (Finder, Dock) get a
 ///     stripped PATH that omits `/opt/homebrew/bin` (Apple Silicon) and
 ///     `/usr/local/bin` (Intel Homebrew). Fall back to those dirs.
 ///   * **Linux**   — desktop-entry / systemd launches frequently miss

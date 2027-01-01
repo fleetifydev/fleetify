@@ -2,9 +2,9 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// What is drawn over a picture of a page (`workspace/views/browser-annotate.tsx`).
-/// Places are parts of the picture, from 0 to 1: a mark stays where it is as the
-/// view gets another size, and is as sharp as the picture where both are saved.
+/// What is drawn over a picture of a page. Places are parts of the picture, from 0
+/// to 1: a mark stays where it is as the view gets another size, and is as sharp as
+/// the picture where both are saved.
 enum PageMark: Equatable {
     case pen([CGPoint])
     case box(CGRect)

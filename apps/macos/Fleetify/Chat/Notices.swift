@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What the app itself says in a chat (`message/resource-cards.tsx`).
+/// What the app itself says in a chat.
 private struct NoticeCard<Content: View>: View {
     let beside: CGFloat
     let above: CGFloat

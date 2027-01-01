@@ -1,5 +1,4 @@
-//! The line under an answer that is being written
-//! (`message/streaming-message.tsx`).
+//! The line under an answer that is being written.
 
 use std::time::Duration;
 

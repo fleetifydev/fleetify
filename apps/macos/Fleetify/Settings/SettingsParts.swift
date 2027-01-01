@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-// What the settings' pages are made of (`settings/general/_primitives.tsx`,
-// `settings/settings-ui.css`).
+// What the settings' pages are made of.
 
 /// Of something that went wrong, and of something that worked.
 let settingsRed = rgb(0xf87171)

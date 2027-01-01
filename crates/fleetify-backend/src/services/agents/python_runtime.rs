@@ -3,8 +3,8 @@
 //! Used by:
 //!   * `bridges::antigravity_sdk::resolve_python` (the runtime path the SDK
 //!     sidecar is spawned with), and
-//!   * the Tauri `shell_check_python_runtime` IPC (what the Settings →
-//!     Agents row and the onboarding flow render against).
+//!   * the app's own check (what the Settings → Agents row and the
+//!     onboarding flow render against).
 //!
 //! Both surfaces need to agree on the same Python — otherwise the user can
 //! see a green "Python detected" pill in Settings but the bridge still fails
@@ -132,7 +132,7 @@ fn fallback_candidates() -> Vec<PathBuf> {
     // Cross-platform user-version managers. pyenv/asdf install scripts
     // drop shims under the user's home — they're worth checking even when
     // PATH didn't pick them up (some shells don't init pyenv on non-login
-    // launches like Tauri's spawned children).
+    // launches, as an app's children are).
     if let Some(h) = home {
         if !cfg!(windows) {
             out.push(h.join(".pyenv/shims/python3"));

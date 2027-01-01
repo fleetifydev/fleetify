@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A question over the window, or over a page (`ui/confirm-dialog.tsx`). Return agrees and
-/// Escape cancels, which the window's keys see to.
+/// A question over the window, or over a page. Return agrees and Escape cancels, which
+/// the window's keys see to.
 struct DialogView: View {
     @Bindable var dialog: Dialog
     let agreed: @MainActor () -> Void
@@ -88,7 +88,7 @@ struct DialogView: View {
 
     private var edge: Color { isWarning ? rgb(Self.red, 0.45) : look.theme.color.border.sidebar }
 
-    /// A warning's own red (`settings/general/permissions-card.tsx`).
+    /// A warning's own red.
     private static let red: UInt32 = 0xe5534b
     private static let warningShadow = [TokenShadow(.black.opacity(0.45), y: 20, blur: 50)]
 

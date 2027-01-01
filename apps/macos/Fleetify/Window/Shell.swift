@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The whole window (`layout/app-shell.tsx`): the sidebar, the page beside it,
-/// and what opens over both.
+/// The whole window: the sidebar, the page beside it, and what opens over both.
 struct Shell: View {
     let model: AppModel
 

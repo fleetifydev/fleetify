@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The sidebar's foot (`layout/account-footer.tsx`): who is signed in, and the
-/// menu over it.
+/// The sidebar's foot: who is signed in, and the menu over it.
 struct AccountRow<Above: View>: View {
     let model: AppModel
     /// Where the tour finds it.

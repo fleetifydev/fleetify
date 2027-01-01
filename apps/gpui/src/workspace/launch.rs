@@ -1,5 +1,4 @@
-//! What can be opened in the workspace while nothing is
-//! (`PanelLauncher` in `workspace/panel-views.tsx`).
+//! What can be opened in the workspace while nothing is.
 
 use std::time::Duration;
 

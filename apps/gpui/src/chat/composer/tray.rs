@@ -1,5 +1,5 @@
-//! The line under the field: what the next message runs with, and the
-//! branches the session works on (`git/branch-strip.tsx`).
+//! The line under the field: what the next message runs with, and the branches
+//! the session works on.
 
 use std::time::Duration;
 

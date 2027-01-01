@@ -1,6 +1,5 @@
 //! The app's updates, as its banner and the Updates card in the settings show
-//! them (`layout/update-ready-banner.tsx`, `settings/general/updates-card.tsx`,
-//! `stores/update-store.ts`).
+//! them.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};

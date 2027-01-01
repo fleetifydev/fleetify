@@ -1,4 +1,4 @@
-//! How the user wants to read the chats (`chat-style-picker.tsx`).
+//! How the user wants to read the chats.
 
 use fleetify_viewmodel::chat::turns::{self as vm, Style, View};
 

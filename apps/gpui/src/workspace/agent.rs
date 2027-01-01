@@ -1,5 +1,4 @@
-//! What an agent does that the chat's own started
-//! (`workspace/panes/agent-pane.tsx`).
+//! What an agent does that the chat's own started.
 
 use fleetify_viewmodel::chat::{ChatTranscriptVm, Subagent, SubagentStatus, Transcript};
 use fleetify_viewmodel::observe::Shown;

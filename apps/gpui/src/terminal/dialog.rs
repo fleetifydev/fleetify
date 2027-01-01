@@ -1,6 +1,5 @@
-//! A terminal on a server, over the window
-//! (`remote/remote-terminal-dialog.tsx`). Only Close closes it, which ends the
-//! terminal.
+//! A terminal on a server, over the window. Only Close closes it, which ends
+//! the terminal.
 
 use fleetify_host::terminal::{Job, Purpose};
 use gpui::{

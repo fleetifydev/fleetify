@@ -270,7 +270,7 @@ pub enum Pictured {
     As(Arc<Image>),
 }
 
-/// How large markdown is set (the React UI's `--md-*`).
+/// How large markdown is set.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Measure {
     pub size: f32,

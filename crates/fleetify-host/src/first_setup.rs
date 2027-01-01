@@ -1,6 +1,5 @@
 //! Runs the first set-up: writes what it says letter by letter, waits for the
-//! user's answers and does what they ask for
-//! (`onboarding/onboarding-chat.tsx`). An app only draws the [`Chat`].
+//! user's answers and does what they ask for. An app only draws the [`Chat`].
 
 use std::collections::HashMap;
 use std::future::Future;

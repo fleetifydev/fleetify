@@ -2,9 +2,8 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The first set-up (`onboarding/onboarding-chat.tsx`), a chat that asks the user
-/// what to use and how. The core writes it; this holds a copy of it, and what the
-/// user does in it.
+/// The first set-up, a chat that asks the user what to use and how. The core
+/// writes it; this holds a copy of it, and what the user does in it.
 @MainActor
 @Observable
 final class SetUpModel {

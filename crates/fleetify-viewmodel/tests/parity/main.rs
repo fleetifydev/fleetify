@@ -1,5 +1,5 @@
-//! Holds the port of the React UI's logic to the UI's own answers, which
-//! `scripts/native/parity-fixtures.mjs` records in `tests/fixtures/`.
+//! Holds what was ported from the web UI of Fleetify 0.4.0 and earlier to that
+//! UI's own answers, which are recorded in `tests/fixtures/` (docs/TESTING.md).
 
 mod fleet;
 mod sessions;

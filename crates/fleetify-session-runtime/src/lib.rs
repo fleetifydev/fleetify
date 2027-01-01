@@ -3,7 +3,7 @@
 //! commands that steer a session.
 //!
 //! It does no I/O beyond that log and starts no process, and it depends on
-//! neither the backend, axum, Tauri nor an agent bridge.
+//! neither the backend, axum, a UI framework nor an agent bridge.
 
 mod actor;
 pub mod clock;

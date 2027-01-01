@@ -1,5 +1,4 @@
-//! A session's conversation as a file to keep or to pass on
-//! (`lib/export-chat.ts`).
+//! A session's conversation as a file to keep or to pass on.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;

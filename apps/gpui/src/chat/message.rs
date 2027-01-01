@@ -1,4 +1,4 @@
-//! A message, whatever it is (`message-content.tsx`, `message/`).
+//! A message, whatever it is.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -294,7 +294,7 @@ fn with_mentions(
 
 /// The results of the calls in `blocks`, by the calls' IDs.
 fn result<'a>(blocks: &'a [Block], id: &str) -> Option<(&'a str, bool)> {
-    // The last one counts, as in the React UI.
+    // The last one counts.
     blocks.iter().rev().find_map(|block| match block {
         Block::ToolResult {
             tool_id,
@@ -704,7 +704,7 @@ fn thought_button(
     titled(button, title).into_any_element()
 }
 
-/// Fleetify's mark: three lines (`brand/logo-mark.tsx`).
+/// Fleetify's mark: three lines.
 pub fn logo_mark(size: f32, color: Hsla) -> impl IntoElement {
     const LINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="3" rx="1.5" fill="#000"/><rect x="3" y="10.5" width="11" height="3" rx="1.5" fill="#000" opacity="0.85"/><rect x="3" y="17" width="7" height="3" rx="1.5" fill="#000" opacity="0.7"/></svg>"##;
     svg()
@@ -876,7 +876,7 @@ fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// An error in the chat (`chat-error.tsx`).
+/// An error in the chat.
 pub fn error(message: &str, title: impl Into<SharedString>, ink: &Ink) -> gpui::Div {
     let palette = ink.palette;
     let width = ink.width - 2.0 - 24.0 - 14.0 - 9.0;
@@ -923,8 +923,8 @@ pub fn error(message: &str, title: impl Into<SharedString>, ink: &Ink) -> gpui::
         )
 }
 
-/// The message that the agent writes right now (`streaming-message.tsx`).
-/// `typed` is how much of the last text shows so far.
+/// The message that the agent writes right now. `typed` is how much of the last
+/// text shows so far.
 pub fn live(
     transcript: &Transcript,
     typed: &str,

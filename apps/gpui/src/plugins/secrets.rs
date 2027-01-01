@@ -1,6 +1,5 @@
-//! The fields for what a plugin has to be given (`install/InstallDialog.tsx`,
-//! `detail/SecretsEditor.tsx`). What is typed in them is nowhere else until it
-//! is sent.
+//! The fields for what a plugin has to be given. What is typed in them is
+//! nowhere else until it is sent.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;

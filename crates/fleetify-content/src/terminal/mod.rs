@@ -1,6 +1,6 @@
 //! A terminal's screen: what a program writes becomes lines of letters with
-//! colours, and what the user presses what the program reads
-//! (`workspace/xterm-shell.tsx`). It neither starts a program nor draws.
+//! colours, and what the user presses what the program reads. It neither starts
+//! a program nor draws.
 
 mod frame;
 mod keys;

@@ -12,7 +12,7 @@ struct Segment: Equatable {
 }
 
 /// A row of words of which one is picked: a faint fill behind it glides over to
-/// the next (`Seg` in `chat/run-panel.tsx`).
+/// the next.
 struct Segments: View {
     let options: [Segment]
     let pick: @MainActor (Segment) -> Void

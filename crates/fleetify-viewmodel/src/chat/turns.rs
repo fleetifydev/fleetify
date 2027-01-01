@@ -1,5 +1,5 @@
 //! How a chat reads: its style and its view, and an agent's turn with its work
-//! folded into one line (`chat-style-picker.tsx`, `message/turn-fold.tsx`).
+//! folded into one line.
 
 use std::collections::HashSet;
 use std::ops::Range;

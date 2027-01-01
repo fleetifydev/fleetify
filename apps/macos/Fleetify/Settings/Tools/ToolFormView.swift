@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What an MCP server is added or changed with, over the settings
-/// (`settings/mcp-edit-dialog.tsx`).
+/// What an MCP server is added or changed with, over the settings.
 struct ToolFormView: View {
     @Bindable var form: ToolFormModel
     /// How high the window is.

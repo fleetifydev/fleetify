@@ -3,7 +3,7 @@ import FleetifyCore
 import SwiftUI
 
 /// Says at the window's corner that an agent waits for the user's word where no
-/// chat shows it (`waiting-notice.tsx`).
+/// chat shows it.
 struct WaitingNotice: View {
     let app: AppModel
 

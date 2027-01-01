@@ -1,7 +1,6 @@
 //! What is installed of the agents, and their sign-ins. One for the whole app:
 //! a sign-in goes on when the page that started it closes, and whoever starts
-//! it again joins it (`stores/agent-scan-store.ts`,
-//! `stores/cli-login-store.ts`).
+//! it again joins it.
 
 use std::collections::{HashMap, HashSet};
 use std::future::{pending, Future};

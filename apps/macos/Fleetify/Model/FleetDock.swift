@@ -3,7 +3,7 @@ import FleetifyCore
 import Observation
 
 /// What stands at the top of Fleet's map: the island, or the control centre that
-/// it opens to (`fleet/fleet-island.tsx`).
+/// it opens to.
 ///
 /// It opens while the pointer rests on it, and stays open once the user presses
 /// it or is at work in it.

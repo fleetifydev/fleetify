@@ -1,6 +1,6 @@
-//! The brand of an MCP server, for the details of a session
-//! (`lib/connector-logo.tsx`). Those with a logo have it by their name in
-//! `apps/gpui/assets/logos/brands`, which `scripts/native/gpui-icons.mjs` writes.
+//! The brand of an MCP server, for the details of a session. Those with a logo
+//! have it by their name in `apps/gpui/assets/logos/brands`, which
+//! `scripts/native/gpui-icons.mjs` writes.
 
 use std::sync::LazyLock;
 

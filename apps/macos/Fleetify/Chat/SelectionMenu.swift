@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// What can be done with a text that is selected in a chat
-/// (`chat/selection-menu.tsx`).
+/// What can be done with a text that is selected in a chat.
 struct SelectionMenu: View {
     /// Its size, by which it stays in the window.
     static let size = CGSize(width: 200, height: 206)

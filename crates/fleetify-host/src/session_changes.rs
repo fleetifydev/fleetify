@@ -1,4 +1,4 @@
-//! Reads what a session's folder has changed (`workspace/panes/diff-view.tsx`).
+//! Reads what a session's folder has changed.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

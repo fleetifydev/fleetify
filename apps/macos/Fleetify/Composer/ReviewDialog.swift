@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What an agent says of what a session's branch changes
-/// (`git/review-dialog.tsx`).
+/// What an agent says of what a session's branch changes.
 struct ReviewDialog: View {
     let app: AppModel
     let review: ReviewModel

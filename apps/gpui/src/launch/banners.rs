@@ -1,6 +1,5 @@
 //! The bars under the title bar: that the system's keychain didn't take the
-//! sign-in (`layout/keychain-warning-banner.tsx`), and that an update is ready
-//! (`layout/update-ready-banner.tsx`).
+//! sign-in, and that an update is ready.
 
 use std::time::Duration;
 

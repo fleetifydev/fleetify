@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The ring that turns while something works (`ui/spinner.tsx`). Core Animation
-/// turns it, so the app has nothing to do for it.
+/// The ring that turns while something works. Core Animation turns it, so the
+/// app has nothing to do for it.
 struct Spinner: NSViewRepresentable {
     let size: CGFloat
     let stroke: CGFloat
@@ -238,8 +238,7 @@ struct SidebarGlyph: View {
     }
 }
 
-/// Fleetify's mark: three lines (`brand/logo-mark.tsx`), in the colour of the
-/// text around it.
+/// Fleetify's mark: three lines, in the colour of the text around it.
 struct LogoMark: View {
     let size: CGFloat
     /// How strong each of its lines is.

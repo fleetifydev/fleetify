@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The sizes that a chat's text is set in, as the user wants to read it
-/// (`[data-chat-style]` in `globals.css`).
+/// The sizes that a chat's text is set in, as the user wants to read it.
 struct ChatType: Equatable {
     var size: CGFloat
     /// The height of a line, of its size.

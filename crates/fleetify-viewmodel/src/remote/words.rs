@@ -1,5 +1,4 @@
-//! What is said of a server (`settings/remote/labels.ts`, `probe-line.tsx`,
-//! `components/remote/status.ts`, `remote-prompt-dialog.tsx`).
+//! What is said of a server.
 
 use fleetify_client::protocol::{
     ConfigHost, Probe, ProbedAgent, Server, ServerMode, ServerPolicy, ServerSetup, ServerState,

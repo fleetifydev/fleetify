@@ -1,6 +1,5 @@
-//! The pull requests of the session's repository in the row under the composer
-//! (`git/pr-switcher-chip.tsx`, `git/pr-checks-indicator.tsx`,
-//! `git/pr-checks-popover.tsx` and the merging in `git/branch-strip.tsx`).
+//! The pull requests of the session's repository in the row under the composer,
+//! their checks, and merging one.
 
 use std::time::Duration;
 

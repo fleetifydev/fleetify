@@ -1,5 +1,5 @@
-//! The details of a session, beside its chat (`SessionDetailsPanel` in
-//! `session-details.tsx`): what is in each section, as rows that both apps draw.
+//! The details of a session, beside its chat: what is in each section, as rows
+//! that both apps draw.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

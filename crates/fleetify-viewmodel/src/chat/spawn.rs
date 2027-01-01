@@ -1,5 +1,5 @@
 //! The card on which Fleet asks for what it couldn't tell of a new agent: the
-//! server or the folder to work in (`chat/spawn-form-card.tsx`).
+//! server or the folder to work in.
 
 use fleetify_client::protocol::{Server, ServerMode, SpawnDraft, SpawnForm, SpawnStatus};
 

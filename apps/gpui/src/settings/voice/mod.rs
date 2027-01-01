@@ -1,4 +1,4 @@
-//! Settings → Voice: what writes down what is said (`voice/voice-section.tsx`).
+//! Settings → Voice: what writes down what is said.
 
 mod key;
 mod kit;

@@ -1,6 +1,6 @@
 //! The questions that Fleet asks with a block at the end of its message, on a
-//! provider with no tool to ask with (`lib/fleet-ask.ts`). The composer shows
-//! them like an agent's, and the answer goes back as the next message.
+//! provider with no tool to ask with. The composer shows them like an agent's,
+//! and the answer goes back as the next message.
 
 use std::sync::LazyLock;
 

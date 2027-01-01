@@ -1,5 +1,4 @@
-//! The models to pick from, by agent and provider (`lib/picker-groups.ts`,
-//! `lib/model-resolution.ts`).
+//! The models to pick from, by agent and provider.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;

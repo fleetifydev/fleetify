@@ -1,5 +1,4 @@
-//! How an agent stands in the list that `@` opens under the map
-//! (`chat-input.tsx`).
+//! How an agent stands in the list that `@` opens under the map.
 
 use std::time::Duration;
 

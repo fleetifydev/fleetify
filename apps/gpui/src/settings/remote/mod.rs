@@ -1,4 +1,4 @@
-//! Settings → Remote: the user's servers (`settings/remote-section.tsx`).
+//! Settings → Remote: the user's servers.
 
 mod card;
 mod details;

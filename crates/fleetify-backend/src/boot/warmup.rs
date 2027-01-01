@@ -23,11 +23,10 @@ pub(super) async fn start(
     let heartbeat_pool = poller_pool.clone();
     // Probe every installed CLI agent's models (Antigravity's `agy acp`,
     // Hermes' inventory, OpenCode, Grok Build, …) first thing, each on its
-    // own: the renderer holds its splash for these lists
-    // (ui/src/lib/startup-models.ts), so the model picker is right the first
-    // time it opens instead of showing an agent's "(configured model)"
-    // placeholder until a probe started on open comes back. Own task, not
-    // chained after the agent scan below, so it doesn't wait on it.
+    // own: the app holds its splash for these lists, so the model picker is
+    // right the first time it opens instead of showing an agent's "(configured
+    // model)" placeholder until a probe started on open comes back. Own task,
+    // not chained after the agent scan below, so it doesn't wait on it.
     tokio::spawn(routers::providers::prewarm_agent_models());
     // Warm the CLI agent scan cache so Settings → Agents renders
     // instantly on first open. Best-effort: any failure logs and the
@@ -112,15 +111,15 @@ pub(super) async fn start(
         // environment, else the one compiled in at build time
         // (`posthog::project_key`). The runtime gate
         // (telemetry.posthog_enabled in fleet.config.json) is
-        // controlled by the Tauri shell via the
-        // `telemetry_set_posthog_enabled` command and starts closed.
+        // controlled by the host (`fleetify_host::telemetry`) and starts
+        // closed.
         if let Err(e) = services::telemetry::posthog::init().await {
             tracing::warn!("telemetry: posthog init failed: {e} (posthog sink disabled)");
         }
         // Backend lifecycle bookend. Fires AFTER posthog::init so the
         // worker is live to pick it up. No-op when the runtime gate
-        // is closed — but if the user has opted in (set via the Tauri
-        // shell after this returns), it becomes the very first event
+        // is closed — but if the user has opted in (set by the host
+        // after this returns), it becomes the very first event
         // of the session.
         let version = env!("CARGO_PKG_VERSION");
         let platform = if cfg!(target_os = "macos") {

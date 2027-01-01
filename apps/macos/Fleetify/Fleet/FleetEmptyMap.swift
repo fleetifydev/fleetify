@@ -1,9 +1,9 @@
 import FleetifyCore
 import SwiftUI
 
-/// Fleet's page before there is an agent (`chat/landing-extras.tsx`): the
-/// programs that this computer has on the left, ways to start on the right, and
-/// lines from Fleetify's name to all of them.
+/// Fleet's page before there is an agent: the programs that this computer has
+/// on the left, ways to start on the right, and lines from Fleetify's name to
+/// all of them.
 struct FleetEmptyMap: View {
     /// What stays free under it for the composer.
     private static let under: CGFloat = 118

@@ -1,7 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// Ollama, which runs models on this Mac (`ollama-card.tsx`).
+/// Ollama, which runs models on this Mac.
 @MainActor
 @Observable
 final class OllamaCard {
@@ -170,8 +170,7 @@ final class OllamaCard {
     }
 }
 
-/// The models that Ollama can load, and those it is loading
-/// (`ollama-model-browser.tsx`).
+/// The models that Ollama can load, and those it is loading.
 @MainActor
 @Observable
 final class OllamaLibrary {

@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Settings → Tools & MCPs (`settings/mcp-section.tsx`).
+/// Settings → Tools & MCPs.
 struct ToolsPage: View {
     let app: AppModel
     let tools: ToolsModel

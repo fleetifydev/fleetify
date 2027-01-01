@@ -1,9 +1,5 @@
-//! Voice dictation backend = transcription dispatch for the renderer's
-//! webview capture.
-//!
-//! The renderer records the mic (getUserMedia + AudioWorklet), encodes a
-//! 16 kHz mono WAV, base64s it, and calls `voice_transcribe`. We route to
-//! one of four engines:
+//! Voice dictation: the recording ([`capture`]) is a 16 kHz mono WAV, which
+//! goes to one of four engines:
 //! - `auto`: tries broker → byok → local in order; first success wins.
 //! - `local`: on-device whisper.cpp (cargo feature `local-whisper`), or
 //!   TinyASR where one of its packs was picked (`local-tinyasr`).
@@ -11,9 +7,8 @@
 //!   authed with the Fleetify OAuth bearer (zero user setup, quota'd).
 //! - `byok`: the user's own Groq / OpenAI key, kept in the OS keychain.
 //!
-//! Cloud calls go out from HERE (reqwest), never the renderer — so the
-//! bearer / API key never crosses IPC and we sidestep webview CORS. Same
-//! trust model as `github_link.rs`.
+//! Cloud calls go out from HERE (reqwest), never from the UI, so the bearer /
+//! API key stays in this crate. Same trust model as `github_link.rs`.
 
 use std::sync::Arc;
 
@@ -35,8 +30,7 @@ mod models;
 mod packs;
 
 /// State the app keeps: one live recording at a time.
-/// Wrapped in Arc so IPC commands can clone the Arc before any `.await`,
-/// keeping Tauri's State<'_> out of async futures (required for 'static bound).
+/// Wrapped in Arc so a caller can clone it before any `.await`.
 pub struct VoiceCaptureState(pub Arc<tokio::sync::Mutex<Option<capture::RecordingState>>>);
 
 /// Cancellation flag for an in-progress model download.

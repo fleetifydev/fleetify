@@ -45,8 +45,7 @@ private struct CloseButton: View {
 
 // MARK: The activity feed
 
-/// What happened across the fleet, newest first (`ActivityPanel` in
-/// `fleet/fleet-tools.tsx`).
+/// What happened across the fleet, newest first.
 private struct FleetFeedView: View {
     let lines: [FleetFeedLine]
     let map: FleetMapModel
@@ -167,8 +166,7 @@ private struct FeedRow: View {
 
 // MARK: The sheet of keys
 
-/// The map's keys (`.fr-help` in `fleet/fleet-roots.tsx`), as far as they do
-/// something in this app.
+/// The map's keys, as far as they do something in this app.
 private struct FleetKeysView: View {
     let rows: [FleetKeyRow]
     let map: FleetMapModel

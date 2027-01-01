@@ -13,17 +13,13 @@
 //!      `serve`), else the one compiled in from `POSTHOG_API_KEY` at build
 //!      time, which CI release builds get from the repository variable.
 //!      Neither → `init` is a no-op, `enqueue_if_enabled` short-circuits.
-//!   2. Runtime: `ENABLED` AtomicBool. Tauri shell flips it via the
-//!      `telemetry_set_posthog_enabled` command after user consent.
+//!   2. Runtime: `ENABLED` AtomicBool. The host flips it after user
+//!      consent (`fleetify_host::telemetry`).
 //!   3. Live opt-out: the worker also re-checks `is_enabled()` each
 //!      tick so flipping the gate off stops sends within ~10 s.
 //!
-//! The frontend's posthog-js handles its own consent / opt-out via the
-//! same gate, reported by the `telemetry_get_config` Tauri command.
-//! Distinct IDs are kept in sync: backend uses the persisted `device_id`;
-//! the frontend bootstraps posthog-js with the same id and calls
-//! `posthog.identify(user_id)` (the id only) for a signed-in user, so
-//! PostHog links the device's events to the account.
+//! The distinct ID is the persisted `device_id`. Nothing here names the
+//! user or links the device to an account.
 
 mod client;
 mod mapper;
@@ -100,8 +96,7 @@ pub fn project_key() -> Option<String> {
     first_non_empty(std::env::var("POSTHOG_API_KEY").ok(), COMPILED_KEY)
 }
 
-/// The default PostHog host: PostHog Cloud's EU region. The renderer
-/// keeps the same default in `ui/src/lib/posthog.ts`.
+/// The default PostHog host: PostHog Cloud's EU region.
 pub const DEFAULT_HOST: &str = "https://eu.i.posthog.com";
 
 /// PostHog host: `POSTHOG_HOST` from the process environment at call
@@ -126,7 +121,7 @@ pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// Flip the runtime gate. Called from the Tauri command when the user
+/// Flip the runtime gate. Called by the host when the user
 /// toggles the Privacy switch or completes onboarding consent.
 /// On a closed→open transition, pulses the worker so any queued events
 /// flush immediately instead of waiting on the next tick.

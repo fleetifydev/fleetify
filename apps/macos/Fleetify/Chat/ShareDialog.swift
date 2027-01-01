@@ -39,7 +39,7 @@ final class ShareModel: PageForm {
     }
 }
 
-/// `ShareMenu` in `chat/session-details.tsx`.
+/// Who can see a session, and a copy of it for others.
 struct ShareDialog: View {
     let app: AppModel
     let share: ShareModel

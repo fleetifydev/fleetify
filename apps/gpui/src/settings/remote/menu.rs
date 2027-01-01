@@ -1,5 +1,4 @@
-//! What can be done with a server besides connecting to it
-//! (`settings/remote/connection-menu.tsx`).
+//! What can be done with a server besides connecting to it.
 
 use std::cell::Cell;
 use std::rc::Rc;

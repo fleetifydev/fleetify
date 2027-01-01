@@ -1,5 +1,4 @@
-//! What a plugin brings, and what it needs, before it is installed
-//! (`install/InstallDialog.tsx`).
+//! What a plugin brings, and what it needs, before it is installed.
 
 use fleetify_client::protocol::{PluginManifest, PluginOrder, PluginReview};
 use fleetify_viewmodel::plugins::{self, promises};

@@ -1,5 +1,4 @@
-//! The side chats of the sessions, for as long as the user is signed in
-//! (`lib/side-chat.ts`).
+//! The side chats of the sessions, for as long as the user is signed in.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

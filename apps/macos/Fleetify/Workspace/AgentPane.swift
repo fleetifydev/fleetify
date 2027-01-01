@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What an agent does that the chat's own started
-/// (`workspace/panes/agent-pane.tsx`).
+/// What an agent does that the chat's own started.
 struct AgentPane: View {
     let app: AppModel
     let chat: ChatModel

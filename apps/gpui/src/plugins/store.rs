@@ -1,4 +1,4 @@
-//! The plugins, as the window shows them (`stores/plugin-store.ts`).
+//! The plugins, as the window shows them.
 
 use std::collections::BTreeMap;
 use std::future::Future;

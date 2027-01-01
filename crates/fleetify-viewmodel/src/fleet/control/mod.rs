@@ -1,4 +1,4 @@
-//! The control centre: the island opened (`fleet/fleet-island-panel.tsx`).
+//! The control centre: the island opened.
 //!
 //! It is one list at a time with the picked row's details beside it, and what
 //! can be done to that under them. [`Fleet`] says what a section lists, what a

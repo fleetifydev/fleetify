@@ -2,7 +2,7 @@
 //! Each item dir holds `meta.json` (the `LibraryItem`) + its payload
 //! (`skill/SKILL.md`, `command.md`, `prompt.md`, `hook.json`,
 //! `template.json`). Resolved via the FLEETIFY_HOME-aware helper so a
-//! `dev:tauri:wt` / `$FLEETIFY_HOME` instance gets its own isolated store.
+//! `npm run dev` / `$FLEETIFY_HOME` instance gets its own isolated store.
 
 use std::path::PathBuf;
 

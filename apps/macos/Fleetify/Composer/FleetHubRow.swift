@@ -1,9 +1,9 @@
 import FleetifyCore
 import SwiftUI
 
-/// The row under the field of the composer on Fleet's map
-/// (`chat/fleet-mode-chip.tsx`): how Fleet works, and what it runs with. With
-/// agents to write to there is only what goes with the message.
+/// The row under the field of the composer on Fleet's map: how Fleet works, and
+/// what it runs with. With agents to write to there is only what goes with the
+/// message.
 struct FleetHubRow: View {
     let app: AppModel
     let composer: ComposerModel
@@ -35,8 +35,8 @@ struct FleetHubRow: View {
 }
 
 extension FleetMode {
-    /// `/fleet` colours of the modes (`fleet-mode-meta.ts`). None for the one in
-    /// which Fleet does nothing by itself.
+    /// `/fleet` colours of the modes. None for the one in which Fleet does
+    /// nothing by itself.
     fileprivate var color: Color? {
         switch self {
         case .manual: nil

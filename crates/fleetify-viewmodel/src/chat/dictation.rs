@@ -1,5 +1,5 @@
-//! Dictation into the composer (`hooks/use-voice-dictation.ts`): whether it can
-//! run, what is said when it can't, and where what was heard goes.
+//! Dictation into the composer: whether it can run, what is said when it can't,
+//! and where what was heard goes.
 
 use serde_json::Value;
 

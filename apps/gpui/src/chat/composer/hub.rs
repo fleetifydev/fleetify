@@ -1,6 +1,5 @@
 //! The composer under Fleet's map: it writes to Fleet, or to the agents that
-//! are selected there (`handleStaffSend` in `chat-view.tsx`, and
-//! `chat/fleet-mode-chip.tsx`).
+//! are selected there.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -119,7 +118,7 @@ impl Hub {
     }
 }
 
-/// `/fleet` colours of the modes (`fleet-mode-meta.ts`).
+/// `/fleet` colours of the modes.
 fn colour(mode: FleetMode, palette: Palette) -> Hsla {
     match mode {
         FleetMode::Manual => palette.dim(),

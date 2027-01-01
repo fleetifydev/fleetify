@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 // What the agent asks of the user, over the field: its questions, one by one,
-// and whether it may use a tool (`chat/permission-detail.tsx`).
+// and whether it may use a tool.
 
 struct QuestionPanel: View {
     @Bindable var composer: ComposerModel

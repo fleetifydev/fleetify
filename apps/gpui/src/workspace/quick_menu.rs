@@ -1,6 +1,5 @@
 //! A menu under a button of a view, or where the pointer is, whose rows do one
-//! thing each or lead to a page of more (`MenuButton` in
-//! `workspace/panes/diff-view.tsx`, `FloatMenu` in `files-view.tsx`).
+//! thing each or lead to a page of more.
 
 use std::cell::Cell;
 use std::rc::Rc;

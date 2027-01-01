@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The accounts of an agent or a provider (`shared/accounts-manager.tsx`), and a
-/// field to add another.
+/// The accounts of an agent or a provider, and a field to add another.
 struct AccountRows: View {
     let app: AppModel
     @Bindable var list: AccountList

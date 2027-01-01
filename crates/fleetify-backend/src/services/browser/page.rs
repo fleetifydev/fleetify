@@ -223,8 +223,8 @@ const INSPECT_FN: &str = r#"(function(x,y){
 /// Rich element info, given an Element: selector path, xpath, rect, key
 /// attributes, curated computed styles, and React/Vue component + dev source
 /// when detectable. The payload shape matches what the embedded Browser
-/// pane's picker captures — keep in lockstep with `SELECT_JS` in
-/// `src-tauri/src/shell/ipc/mod.rs`.
+/// pane's picker captures — keep in lockstep with
+/// `crates/fleetify-host/src/browser/picker.js`.
 const ELEMENT_INFO_JS: &str = r#"(function (el) {
   if (!el || el.nodeType !== 1) return null;
   function cssPath(e) {

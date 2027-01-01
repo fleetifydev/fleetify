@@ -1,5 +1,4 @@
-//! What the agent of a session remembers, read and put right
-//! (`workspace/panes/memories-view.tsx`).
+//! What the agent of a session remembers, read and put right.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};

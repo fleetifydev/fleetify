@@ -1,6 +1,5 @@
-//! Signing in to GitHub, for Fleetify and the agents
-//! (`integrations/github-connect-dialog.tsx`). A sign-in goes on when the dialog
-//! closes: it is the whole app's.
+//! Signing in to GitHub, for Fleetify and the agents. A sign-in goes on when the
+//! dialog closes: it is the whole app's.
 
 use fleetify_host::github::GitHubSetup;
 use fleetify_host::mcp_servers::McpStore;

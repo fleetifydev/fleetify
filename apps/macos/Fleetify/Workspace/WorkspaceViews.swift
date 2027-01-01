@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-// The views that can be opened beside a chat (`workspace/panel-views.tsx`).
+// The views that can be opened beside a chat.
 
 /// What can be opened while nothing is.
 struct LaunchList: View {

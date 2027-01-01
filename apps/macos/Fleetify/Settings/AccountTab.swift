@@ -87,7 +87,7 @@ struct AccountTab: View {
 
 // MARK: Devices
 
-/// Where the account is signed in (`settings/account/devices-card.tsx`).
+/// Where the account is signed in.
 private struct DevicesCard: View {
     let app: AppModel
     let account: AccountModel

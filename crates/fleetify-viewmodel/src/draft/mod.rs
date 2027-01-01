@@ -1,6 +1,5 @@
-//! A session that isn't started yet (`openComposer`, `commitComposer` in
-//! `stores/app-store.ts`): what it is going to be, until its first message
-//! makes it one of the backend's.
+//! A session that isn't started yet: what it is going to be, until its first
+//! message makes it one of the backend's.
 
 pub mod branches;
 pub mod history;
@@ -553,7 +552,7 @@ impl Draft {
 }
 
 /// Whether nothing was said yet in the draft's chat: the composer is in the
-/// middle of the page then (`landing-layout.ts`).
+/// middle of the page then.
 pub fn is_landing(chat: &Transcript) -> bool {
     let mut messages = chat.messages.iter();
     !chat.turn.running && messages.all(|message| message.id.starts_with("welcome-"))

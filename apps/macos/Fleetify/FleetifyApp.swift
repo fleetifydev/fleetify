@@ -2,8 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 /// Fleetify's app for macOS (docs/native/README.md): one window, with the screens
-/// before the app and then the app of who is signed in. Its pages come one by one
-/// (docs/native/SCREENS.md).
+/// before the app and then the app of who is signed in.
 struct FleetifyApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 

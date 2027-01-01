@@ -1,5 +1,5 @@
-//! The MCP servers that every agent gets (`stores/mcp-store.ts`). One for the
-//! whole app. What an error says is for the user.
+//! The MCP servers that every agent gets. One for the whole app. What an error
+//! says is for the user.
 //!
 //! What a server is set up with can hold secrets, and so can what a bundle is
 //! told: none of it is noted.

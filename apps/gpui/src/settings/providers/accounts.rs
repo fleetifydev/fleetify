@@ -1,4 +1,4 @@
-//! The accounts of an agent or a provider (`shared/accounts-manager.tsx`).
+//! The accounts of an agent or a provider.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

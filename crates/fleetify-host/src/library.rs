@@ -1,5 +1,5 @@
-//! What is in the library (`library-page.tsx`), as the whole app knows it, and
-//! the files that the user picks for it. What an error says is for the user.
+//! What is in the library, as the whole app knows it, and the files that the
+//! user picks for it. What an error says is for the user.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

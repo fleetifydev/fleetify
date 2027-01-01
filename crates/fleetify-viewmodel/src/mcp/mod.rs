@@ -1,5 +1,4 @@
-//! The MCP servers that every agent gets (`stores/mcp-store.ts`,
-//! `settings/mcp-card.tsx`).
+//! The MCP servers that every agent gets.
 
 mod bundle;
 mod form;

@@ -59,7 +59,7 @@ final class ServersModel {
 }
 
 extension Dialog {
-    /// Puts a question of ssh's to the user (`remote/remote-prompt-dialog.tsx`).
+    /// Puts a question of ssh's to the user.
     convenience init(_ question: ServerQuestion, answer: @escaping (String?) -> Void) {
         switch question.asks {
         case .trust(let asks, let name, let key):

@@ -1,5 +1,4 @@
-//! The folders of the user's servers, to pick one for a new session
-//! (`chat/remote-ssh-panel.tsx`).
+//! The folders of the user's servers, to pick one for a new session.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

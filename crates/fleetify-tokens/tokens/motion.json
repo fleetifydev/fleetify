@@ -2,7 +2,7 @@
   "$description": "Motion. The policy for when anything moves is `MotionLevel` in src/lib.rs.",
   "duration": {
     "$type": "duration",
-    "$description": "The steps at least five files of the React UI use. Most are a hover or a press; from 1000 on they are loops.",
+    "$description": "The steps at least five files of the web UI of 0.4.0 used. Most are a hover or a press; from 1000 on they are loops.",
     "ms80": { "$value": { "value": 80, "unit": "ms" } },
     "ms100": { "$value": { "value": 100, "unit": "ms" } },
     "ms120": { "$value": { "value": 120, "unit": "ms" } },

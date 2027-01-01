@@ -369,8 +369,8 @@ async fn catalog_plugins(
     Ok(Json(Value::Array(out)))
 }
 
-/// The renderer's `PluginDetail` envelope (mirror of the TS interface in
-/// `ui/src/types/plugin.ts`). The detail endpoint MUST return this shape:
+/// The `PluginDetail` envelope that the clients read. The detail endpoint MUST
+/// return this shape:
 /// the manifest sits **nested** under `manifest`, alongside the source
 /// context + repo docs. Returning the bare manifest (as this handler
 /// historically did) left the client's `detail.manifest` undefined, which

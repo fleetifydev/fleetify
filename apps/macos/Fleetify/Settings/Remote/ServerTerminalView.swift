@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// A terminal on a server, over the window
-/// (`remote/remote-terminal-dialog.tsx`). Only Close closes it, which ends the
-/// terminal.
+/// A terminal on a server, over the window. Only Close closes it, which ends
+/// the terminal.
 struct ServerTerminalView: View {
     let form: ServerTerminalModel
     let window: CGSize

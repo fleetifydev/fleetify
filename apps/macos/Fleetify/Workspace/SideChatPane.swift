@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Questions about a session beside its chat
-/// (`workspace/panes/side-chat-view.tsx`).
+/// Questions about a session beside its chat.
 struct SideChatPane: View {
     let app: AppModel
     let chat: ChatModel

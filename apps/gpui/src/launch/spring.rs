@@ -1,4 +1,4 @@
-//! The springs that the launch moves on (`onboarding/launch-motion.ts`).
+//! The springs that the launch moves on.
 
 /// A damped spring on its way from 0 to 1.
 pub struct Spring {

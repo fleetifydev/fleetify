@@ -1,5 +1,4 @@
-//! What the user is told before the modes that never ask can be picked
-//! (`settings/general/permissions-card.tsx`).
+//! What the user is told before the modes that never ask can be picked.
 
 use gpui::{
     div, prelude::*, px, relative, rgba, App, Context, DismissEvent, EventEmitter, FocusHandle,

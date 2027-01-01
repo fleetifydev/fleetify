@@ -1,5 +1,4 @@
-//! The outline of a transcript (`TranscriptOutline` in `session-details.tsx`):
-//! what the user said, to go back to.
+//! The outline of a transcript: what the user said, to go back to.
 
 use fleetify_content::directives::clean_user_text;
 

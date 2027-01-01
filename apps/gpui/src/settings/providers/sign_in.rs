@@ -35,8 +35,7 @@ use crate::ui::text::label;
 
 const COPIED: Duration = Duration::from_millis(1500);
 
-/// A sign-in as it goes (`cli-login-panel.tsx`). Draws nothing while there is
-/// none.
+/// A sign-in as it goes. Draws nothing while there is none.
 pub struct SignInPanel {
     setup: AgentSetup,
     of: SignInKey,
@@ -306,8 +305,7 @@ fn copy_words(
         .child(label(says))
 }
 
-/// How to sign an agent in that does it in its own terminal app
-/// (`command-sign-in.tsx`).
+/// How to sign an agent in that does it in its own terminal app.
 pub struct CommandSignIn {
     setup: AgentSetup,
     agent: String,
@@ -478,8 +476,7 @@ impl KeyFormNeeds {
     }
 }
 
-/// Takes the key of a provider that an agent is to use
-/// (`provider-key-form.tsx`).
+/// Takes the key of a provider that an agent is to use.
 pub struct KeyForm {
     needs: KeyFormNeeds,
     of: SignInKey,

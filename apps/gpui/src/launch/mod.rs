@@ -1,6 +1,6 @@
-//! Which screen the app is at (`App.tsx`): the splash until it is known who is
-//! signed in, the sign-in screen, the first set-up, or the app itself for the
-//! user who is signed in.
+//! Which screen the app is at: the splash until it is known who is signed in,
+//! the sign-in screen, the first set-up, or the app itself for the user who is
+//! signed in.
 //!
 //! What the app shows of a user is made as they sign in, and gone once they are
 //! signed out.
@@ -43,8 +43,8 @@ use self::stage::Stage;
 use self::way_in::CENTRES;
 use crate::state::Core;
 
-/// The window's size at the screens before the app (`ONBOARDING_SIZE` in
-/// `ui/src/App.tsx`), and at the app itself (`MAIN_SIZE`).
+/// The window's size at the screens before the app, and at the app itself
+/// (`MAIN_SIZE`).
 const SMALL: (f32, f32) = (760.0, 740.0);
 const MAIN: (f32, f32) = (1500.0, 960.0);
 
@@ -460,7 +460,7 @@ impl Launch {
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
             // By this the desktop finds the menu entry, and so the icon. It is what
-            // the Tauri app has, whose entries and pins are still there.
+            // 0.4.0 and earlier had, whose entries and pins are still there.
             app_id: Some("fleetify-app".to_owned()),
             ..WindowOptions::default()
         };

@@ -1,6 +1,5 @@
-//! The folders of a server, to pick one from (`remote-folder-listing.tsx`,
-//! `lib/server-path.ts`). A Windows server's paths start with a drive's letter
-//! and have backslashes.
+//! The folders of a server, to pick one from. A Windows server's paths start
+//! with a drive's letter and have backslashes.
 
 use fleetify_client::protocol::{Platform, ServerFolder, ServerPlace};
 

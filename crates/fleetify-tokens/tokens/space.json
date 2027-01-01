@@ -1,5 +1,5 @@
 {
-  "$description": "Gaps, padding and margins, in the steps at least twenty files of the React UI use.",
+  "$description": "Gaps, padding and margins, in the steps at least twenty files of the web UI of 0.4.0 used.",
   "$type": "dimension",
   "s1": { "$value": { "value": 1, "unit": "px" } },
   "s2": { "$value": { "value": 2, "unit": "px" } },

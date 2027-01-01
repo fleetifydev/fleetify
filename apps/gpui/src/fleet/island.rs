@@ -1,6 +1,5 @@
 //! The island at the top of the map: how the fleet stands, and in turn what
-//! the user should know now (`fleet/fleet-island.tsx`, while it is closed). Its
-//! frame is the dock's.
+//! the user should know now, while it is closed. Its frame is the dock's.
 //!
 //! The map calls for a new look at it with every frame it moves by. It is drawn
 //! anew only when what it shows is another.

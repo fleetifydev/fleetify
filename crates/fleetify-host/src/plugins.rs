@@ -1,5 +1,5 @@
-//! The plugins (`stores/plugin-store.ts`), as the whole app knows them. What an
-//! error says is for the user.
+//! The plugins, as the whole app knows them. What an error says is for the
+//! user.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;

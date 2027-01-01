@@ -118,8 +118,7 @@ pub async fn start(options: BackendOptions, report: watch::Sender<BackendStart>)
             std::mem::forget(handle);
             // backend_bind_ms splits the boot path: this is the phase from the
             // app's start to the backend's bind; cold_start_ms at the window
-            // reveal is the total. (total − bind) is the webview-build +
-            // URL-reachable wait. measure-first 2.1.
+            // reveal is the total.
             tracing::info!(
                 backend_bind_ms = app_started.elapsed().as_millis() as u64,
                 "embedded backend up on {addr}"

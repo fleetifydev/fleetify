@@ -1,5 +1,5 @@
-//! The row at the window's top (`layout/windows-title-bar.tsx`): the sidebar's
-//! controls, room to drag the window by, and the window's own buttons.
+//! The row at the window's top: the sidebar's controls, room to drag the window
+//! by, and the window's own buttons.
 
 use std::time::Duration;
 

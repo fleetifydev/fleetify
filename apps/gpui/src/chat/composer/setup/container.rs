@@ -1,6 +1,5 @@
-//! The part of the source's menu for containers
-//! (`chat/docker-container-panel.tsx`): the session runs in one of the user's,
-//! or Fleetify starts one that has the session's folder.
+//! The part of the source's menu for containers: the session runs in one of the
+//! user's, or Fleetify starts one that has the session's folder.
 
 use std::path::Path;
 

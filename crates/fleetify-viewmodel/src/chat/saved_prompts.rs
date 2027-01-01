@@ -1,4 +1,4 @@
-//! The saved prompts that `/prompts` lists (`prompts-picker.tsx`).
+//! The saved prompts that `/prompts` lists.
 
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-//! What an agent did, a line for each tool call (`message/tool-rows.tsx`).
+//! What an agent did, a line for each tool call.
 
 use std::time::Duration;
 

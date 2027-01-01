@@ -1,4 +1,5 @@
-//! The parts the screens are drawn with, which look as the React UI's do.
+//! The parts the screens are drawn with, in the design's look
+//! (docs/native/adr/0009-design-and-motion-tokens.md).
 
 use gpui::{div, prelude::*, px, relative, Div};
 

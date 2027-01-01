@@ -13,8 +13,7 @@ enum SetupText {
     }
 }
 
-/// A chip of the row (`Chip` in `chat/session-toolbar.tsx`), with its parts
-/// beside each other.
+/// A chip of the row, with its parts beside each other.
 struct Chip<Content: View>: View {
     let name: String
     let hint: String?

@@ -1,5 +1,5 @@
 //! What is picked from while typing: the slash commands, and the files to
-//! mention (`chat/file-mention-popup.tsx`).
+//! mention.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -496,7 +496,7 @@ impl Composer {
                 div()
                     .text_size(px(sizes::S10))
                     .text_color(palette.dim().opacity(0.7))
-                    // The React UI writes the query in capitals here too.
+                    // What was typed is in capitals here too, as the design has it.
                     .child(label(format!("@{}", picking.typed).to_uppercase()).spacing(0.04)),
             );
         let black = |alpha| gpui::black().opacity(alpha);

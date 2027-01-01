@@ -1,5 +1,5 @@
 {
-  "$description": "Corners, in the steps at least five files of the React UI use. A circle is half its own size, so it needs no step.",
+  "$description": "Corners, in the steps at least five files of the web UI of 0.4.0 used. A circle is half its own size, so it needs no step.",
   "$type": "dimension",
   "r1": { "$value": { "value": 1, "unit": "px" } },
   "r2": { "$value": { "value": 2, "unit": "px" } },

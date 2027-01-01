@@ -1,4 +1,4 @@
-//! What an MCP server is added or changed with (`settings/mcp-edit-dialog.tsx`).
+//! What an MCP server is added or changed with.
 
 use fleetify_client::protocol::McpServer;
 use fleetify_viewmodel::mcp::{Form, Kind, SignIn};

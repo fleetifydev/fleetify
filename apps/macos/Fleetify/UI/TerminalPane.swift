@@ -3,7 +3,7 @@ import CoreText
 import FleetifyCore
 import SwiftUI
 
-/// A terminal (`workspace/xterm-shell.tsx`), in all the room there is.
+/// A terminal, in all the room there is.
 struct TerminalPane: NSViewRepresentable {
     let terminal: TerminalModel
     /// It gets the keyboard as it appears.

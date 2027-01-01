@@ -2,7 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The files of a session's folder (`workspace/panes/files-view.tsx`).
+/// The files of a session's folder.
 @MainActor
 @Observable
 final class FilesModel {

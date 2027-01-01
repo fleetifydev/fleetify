@@ -1,6 +1,5 @@
-//! Fleet's map before there is an agent on it (`EmptyFleetMap` in
-//! `chat/landing-extras.tsx`): the programs that this computer has on the left,
-//! ways to start on the right.
+//! Fleet's map before there is an agent on it: the programs that this computer
+//! has on the left, ways to start on the right.
 
 use std::cell::RefCell;
 use std::rc::Rc;

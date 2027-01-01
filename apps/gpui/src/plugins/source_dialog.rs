@@ -1,4 +1,4 @@
-//! The form for a new source (`sources/AddSourceDialog.tsx`).
+//! The form for a new source.
 
 use fleetify_viewmodel::plugins::source_name;
 use gpui::{

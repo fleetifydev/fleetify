@@ -788,7 +788,7 @@ pub fn default_row(
         .child(does)
 }
 
-/// What the system calls where keys are kept (`lib/key-store-name.ts`).
+/// What the system calls where keys are kept.
 pub const KEY_STORE: &str = if cfg!(target_os = "macos") {
     "Keychain"
 } else if cfg!(windows) {

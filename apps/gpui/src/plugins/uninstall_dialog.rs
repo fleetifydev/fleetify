@@ -1,4 +1,4 @@
-//! The question before a plugin is taken away (`install/UninstallDialog.tsx`).
+//! The question before a plugin is taken away.
 
 use fleetify_client::protocol::PluginInstall;
 use fleetify_viewmodel::plugins;

@@ -1,5 +1,4 @@
-//! How the servers of a plugin stand that the user signs in to
-//! (`detail/PluginConnections.tsx`).
+//! How the servers of a plugin stand that the user signs in to.
 
 use std::collections::{HashMap, HashSet};
 

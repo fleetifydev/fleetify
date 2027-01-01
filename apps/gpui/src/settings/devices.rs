@@ -1,5 +1,4 @@
-//! Where the account is signed in, and what can be done about it
-//! (`settings/account/devices-card.tsx`).
+//! Where the account is signed in, and what can be done about it.
 
 use std::cell::Cell;
 use std::collections::HashMap;

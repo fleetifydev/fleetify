@@ -1,5 +1,4 @@
-//! The folders of a server, to pick one of them (`chat/remote-ssh-panel.tsx`,
-//! `chat/remote-folder-listing.tsx`).
+//! The folders of a server, to pick one of them.
 
 use fleetify_client::protocol::{EntryKind, Server, ServerFolder, ServerPlace, ServerState};
 use fleetify_host::server_folders::ServerFolders;

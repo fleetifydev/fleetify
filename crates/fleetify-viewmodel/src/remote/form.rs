@@ -1,5 +1,4 @@
-//! What is filled in to add or change a server
-//! (`settings/remote/connection-form.ts`).
+//! What is filled in to add or change a server.
 
 use fleetify_client::protocol::{ServerMode, ServerPolicy, ServerSetup};
 use serde_json::{Map, Value};

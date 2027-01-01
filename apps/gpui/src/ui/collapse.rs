@@ -1,4 +1,4 @@
-//! A part that folds away (`ui/collapse.tsx`).
+//! A part that folds away.
 
 use std::time::Duration;
 

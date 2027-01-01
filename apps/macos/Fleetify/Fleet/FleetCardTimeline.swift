@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 // What the agent did, on an open card: its turns with their steps, and the files
-// it changed (`fleet/card-body.tsx`).
+// it changed.
 
 /// Something of a card that unfolds.
 private struct CardUnfold<Content: View>: View {

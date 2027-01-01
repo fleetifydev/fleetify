@@ -1,5 +1,5 @@
 //! The buttons at the end of a header that show what is open beside the page,
-//! and the menu of what can be (`PanelViewMenu` in `chat/chat-view.tsx`).
+//! and the menu of what can be.
 
 use gpui::{
     canvas, div, prelude::*, px, Context, DismissEvent, Entity, MouseButton, Render, Window,

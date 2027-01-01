@@ -1,4 +1,4 @@
-//! How the agents perform, in the control centre's words (`fleet-perf.tsx`).
+//! How the agents perform, in the control centre's words.
 //!
 //! Figures, not verdicts: a rate says of how many turns it is, and gives a
 //! range where those are few; the usual time is the median with the time that

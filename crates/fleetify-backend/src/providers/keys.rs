@@ -1,5 +1,5 @@
-//! Process-wide cache of provider API keys, hydrated from the Tauri
-//! shell's keychain reader at startup + after every Settings mutation.
+//! Process-wide cache of provider API keys, hydrated from the
+//! host's keychain reader at startup + after every Settings mutation.
 //!
 //! Bridges look up keys via `get_key(id)` at request time so a user
 //! flipping their key in Settings → Models is picked up on the very
@@ -95,8 +95,8 @@ pub fn get_key_for(provider_id: &str, account_id: Option<&str>) -> Option<String
     }
 }
 
-/// Replace the legacy / System key cache atomically. Called by the Tauri
-/// shell's `providers_reload` IPC after walking the keychain.
+/// Replace the legacy / System key cache atomically. Called through
+/// `/api/internal/providers/reload` after the host walked the keychain.
 pub fn set_keys(keys: HashMap<String, String>) {
     if let Ok(mut guard) = PROVIDER_KEYS.write() {
         *guard = keys;
@@ -126,7 +126,7 @@ pub fn len() -> usize {
     PROVIDER_KEYS.read().map(|g| g.len()).unwrap_or(0)
 }
 
-/// Cloudflare Workers AI account id, pushed from the Tauri shell over the
+/// Cloudflare Workers AI account id, pushed from the host over the
 /// same `/api/internal/providers/reload` path as the API keys (see
 /// `providers_setup::reload_backend`). The chat dispatch layer substitutes
 /// it into the account-scoped Workers AI base URL. Held here — not read from

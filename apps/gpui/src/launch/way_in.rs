@@ -1,7 +1,7 @@
-//! The way from the first set-up into the app (`onboarding/entry-lockup.tsx`):
-//! the lockup at the top of the set-up comes to the middle a little larger,
-//! the app's window opens around it, then it settles into its place on Fleet's
-//! page, and the page builds under it.
+//! The way from the first set-up into the app: the lockup at the top of the
+//! set-up comes to the middle a little larger, the app's window opens around
+//! it, then it settles into its place on Fleet's page, and the page builds
+//! under it.
 
 use std::cell::Cell;
 use std::rc::Rc;

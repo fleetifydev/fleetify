@@ -1,5 +1,5 @@
-//! The plugins (`stores/plugin-store.ts`, `marketplace/`): what the sources
-//! list, what is installed, and what waits for the user.
+//! The plugins: what the sources list, what is installed, and what waits for
+//! the user.
 
 mod catalog;
 mod changelog;
@@ -173,7 +173,7 @@ impl Plugins {
     }
 
     /// How the plugin for GitHub stands, once the installs and the catalog are
-    /// read (`lib/github-connection.ts`).
+    /// read.
     pub fn github(&self) -> GitHubPlugin<'_> {
         const NOT_YET: &str = "GitHub isn't in the official plugin catalog yet.";
         const TAKEN: &str = "Another plugin named github is installed. Remove it in Plugins → \

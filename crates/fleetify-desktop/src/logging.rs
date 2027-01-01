@@ -58,13 +58,13 @@ const LOG_FILE_PREFIX: &str = "fleetify.log";
 const SHUTDOWN_FLAG: &str = "shutdown.flag";
 
 /// Resolved log directory for the current install. Cached so callers
-/// (IPC export, panic hook, renderer bridge) don't have to re-derive it.
+/// (the export, the panic hook) don't have to re-derive it.
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Friendly per-OS log directory.
 ///
-/// `Tauri::app_log_dir()` defaults to the bundle identifier
-/// (`com.fleetify.app`), which is the right answer for macOS-style
+/// The bundle identifier (`com.fleetify.app`), by which the other folders are
+/// named, is the right answer for macOS-style
 /// reverse-DNS paths but looks like a malformed config file on Windows
 /// (where users expect `%LOCALAPPDATA%\<AppName>\`, the same pattern
 /// Slack / Discord / VS Code / Cursor use). Bundle identifier itself
@@ -79,8 +79,7 @@ static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 ///   * **macOS** — `~/Library/Logs/Fleetify/`
 ///     Apple recommends `~/Library/Logs/<app>` for app
 ///     logs (Spotify / Notion / Slack all do this).
-///     Lighter touch than `app_log_dir()`'s
-///     `~/Library/Logs/<identifier>/`.
+///     Lighter touch than `~/Library/Logs/<identifier>/`.
 ///   * **Linux** — `$XDG_STATE_HOME/fleetify/logs/` if set,
 ///     else `~/.local/state/fleetify/logs/`. XDG state
 ///     dir is the canonical place for logs per
@@ -88,7 +87,7 @@ static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 ///
 /// Returns `None` only when we can't resolve a home dir on Unix or
 /// `LOCALAPPDATA` on Windows — extremely rare; caller falls back to
-/// the Tauri default.
+/// a folder by the identifier.
 fn friendly_log_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("LOCALAPPDATA")?;
@@ -153,7 +152,7 @@ pub fn init_in(log_dir: PathBuf) -> Option<WorkerGuard> {
         .unwrap_or_else(|_| EnvFilter::new("info,fleetify=info,fleetify_app=info"));
 
     // Stderr layer — dev terminal. Human-readable, compact, no ANSI
-    // in non-TTY (Tauri's bundled binary on Windows / macOS launches
+    // in non-TTY (the installed app on Windows / macOS launches
     // from a GUI so ANSI codes would just be noise in the log file
     // if anyone redirects).
     let stderr_layer = fmt::layer()
@@ -230,9 +229,8 @@ fn file_appender(log_dir: &Path) -> Result<RollingFileAppender, InitError> {
         .build(log_dir)
 }
 
-/// Mark the shutdown as clean — called when the app exits (`RunEvent::Exit`,
-/// see shell::lifecycle::on_exit) and by exits that may not get there. Safe
-/// to call multiple times.
+/// Mark the shutdown as clean — called when the app exits, and by exits that may
+/// not get there. Safe to call multiple times.
 pub fn mark_clean_shutdown() {
     if let Some(dir) = LOG_DIR.get() {
         let _ = fs::remove_file(dir.join(SHUTDOWN_FLAG));

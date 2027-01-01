@@ -1,5 +1,4 @@
-//! Work given to other sessions, as the transcript shows it
-//! (`message/dispatch-cards.tsx`, `message/dispatch-result-card.tsx`).
+//! Work given to other sessions, as the transcript shows it.
 
 use fleetify_client::protocol::DispatchPhase;
 

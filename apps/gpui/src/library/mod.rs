@@ -1,5 +1,5 @@
-//! The library (`library-page.tsx`): what the user wrote for the agents, and
-//! what the installed plugins bring.
+//! The library: what the user wrote for the agents, and what the installed
+//! plugins bring.
 
 mod agents;
 pub(crate) mod files;

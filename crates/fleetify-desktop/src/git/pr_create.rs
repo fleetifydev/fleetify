@@ -155,7 +155,7 @@ fn is_runnable(path: &Path) -> bool {
 
 /// Orchestrator:
 ///   1. Probe `gh --version` + `gh auth status` → gh path.
-///   2. Else check `shell::github_link::get_link()` → REST link path.
+///   2. Else check `github_link::get_link()` → REST link path.
 ///   3. Else NO_AUTH.
 // `method` honours the caller's preferred auth path: "gh" / "cli" → only
 // gh CLI, "oauth" / "link" → only the Fleetify OAuth link, None → legacy
@@ -337,8 +337,7 @@ pub async fn create_pr(
 /// The repo `folder` sits inside when it isn't that repo's root: `git init`
 /// there would nest a new repo in the existing one, and the PR flow would
 /// then create a GitHub repo for the subfolder. A session opened on a
-/// subfolder (or, under `tauri dev`, a fallback to the process cwd,
-/// `src-tauri/`) did exactly that. `None` when the folder is a repo root
+/// subfolder did exactly that. `None` when the folder is a repo root
 /// or isn't in a repo at all.
 pub(super) async fn enclosing_repo(folder: &Path) -> Option<PathBuf> {
     if folder.join(".git").exists() {

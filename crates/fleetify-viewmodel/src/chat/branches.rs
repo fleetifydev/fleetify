@@ -1,6 +1,5 @@
-//! The branches under the composer (`git/branch-strip.tsx`): where a session
-//! works, what that came from, and the menus to change it
-//! (`git/branch-picker-menu.tsx`).
+//! The branches under the composer: where a session works, what that came from,
+//! and the menus to change it.
 
 use fleetify_client::protocol::Session;
 use serde_json::Value;

@@ -1,4 +1,4 @@
-//! A saved MCP server (`settings/mcp-card.tsx`).
+//! A saved MCP server.
 
 use fleetify_client::protocol::{McpProbe, McpServer, McpStatus};
 use fleetify_tokens::motion::easing;

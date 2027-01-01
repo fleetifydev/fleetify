@@ -210,7 +210,7 @@ struct SetUpText: View {
 }
 
 /// A question about the user's privacy: two equal buttons, neither of them picked
-/// for the user (`consent-widget.tsx`).
+/// for the user.
 struct ConsentButtons: View {
     let choices: [SetUpChoice]
     var isAnswered = false

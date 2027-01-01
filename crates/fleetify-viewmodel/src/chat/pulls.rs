@@ -1,6 +1,5 @@
 //! The pull requests under the composer: which is shown, how it stands, and
-//! what can be done with it (`git/pr-switcher-chip.tsx`, `git/merge-gate.ts`,
-//! `git/pr-checks-popover.tsx`).
+//! what can be done with it.
 
 use std::collections::HashSet;
 

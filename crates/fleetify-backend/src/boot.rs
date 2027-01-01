@@ -75,7 +75,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // Code without the app's state reaches it through the process.
     crate::intelligence::install(intelligence.clone());
     // Debug builds load the first `.env` found walking up from the working
-    // directory (the workspace root's under `npm run dev:tauri`) into the
+    // directory (the workspace root's under `npm run dev`) into the
     // process environment. Existing env vars are NOT overridden — a real
     // shell-set value wins over the file. Powers single-source dev config
     // for POSTHOG_API_KEY and similar without forcing a wrapper shell
@@ -152,7 +152,7 @@ pub async fn serve(addr: SocketAddr, opts: ServeOptions) -> anyhow::Result<Serve
     // Routing orchestrator: the intelligence's fallback decision router +
     // DirectGateway are the always-present defaults. External routers
     // (Not Diamond, Weave, LiteLLM) are hydrated below from `routing_setup`
-    // — the Tauri shell composed it from fleet.config.json + the per-user
+    // — the host composed it from fleet.config.json + the per-user
     // keychain before calling us. Master toggle reflects the user's saved
     // choice (default OFF for fresh installs).
     let routing = routing_setup::orchestrator(routing_setup, intelligence.as_ref());

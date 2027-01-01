@@ -1,4 +1,4 @@
-//! Code in the colours of its language (`lib/shiki.ts`).
+//! Code in the colours of its language.
 //!
 //! What today's app does with Shiki, with the same grammars and themes: they are
 //! in `assets/code.json.gz`, which `scripts/native/code-grammars.mjs` makes.

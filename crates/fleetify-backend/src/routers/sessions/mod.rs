@@ -2,7 +2,7 @@
 //! (CRUD/lifecycle/fork/clear/drafts/budget/memory/activity/files/detail/
 //! stats-bulk) is exact, pure-sqlx. Endpoints needing Phase 2/3 subsystems
 //! (worktree/git/gh/provider-inspector/native-history scans) return the
-//! faithful JSON *shape* with an explicit Phase marker (the React UI
+//! faithful JSON *shape* with an explicit Phase marker (the UI
 //! degrades gracefully — empty resume/repo lists, etc.) — honest, not silent.
 
 use axum::extract::{Path, Query, State};

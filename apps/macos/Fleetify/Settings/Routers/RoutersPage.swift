@@ -4,7 +4,7 @@ import SwiftUI
 /// What is said of something that went wrong here.
 let routerPink = rgb(0xfca5a5)
 
-/// Settings → Routers (`settings/routers-section.tsx`).
+/// Settings → Routers.
 struct RoutersPage: View {
     let routers: RoutersModel
 
@@ -72,8 +72,8 @@ struct RoutersPage: View {
     }
 }
 
-/// What picks the model, or what carries the calls (`routers/role-switch.tsx`):
-/// a click puts one of those that are connected to use.
+/// What picks the model, or what carries the calls: a click puts one of those
+/// that are connected to use.
 private struct RoleRow: View {
     let role: RouterRoleSetting
     let picking: RolePicking
@@ -104,8 +104,8 @@ private struct RoleRow: View {
     }
 }
 
-/// The mark of a service (`routers/router-logo.tsx`), in the colour of the text
-/// around it where it has none of its own.
+/// The mark of a service, in the colour of the text around it where it has none
+/// of its own.
 struct RouterMark: View {
     let id: String
     let name: String

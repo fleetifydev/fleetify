@@ -1,6 +1,5 @@
-//! What Fleet's page says beside the map: that Fleet is free for now
-//! (`fleet/fleet-plan.tsx`), and whether the sessions that are open in other
-//! apps should show (`fleet/terminal-sessions-ask.tsx`).
+//! What Fleet's page says beside the map: that Fleet is free for now, and
+//! whether the sessions that are open in other apps should show.
 
 use std::time::Duration;
 

@@ -1,7 +1,5 @@
 // Lets the user pick an element of a web page, in every page of the browser
-// beside a chat. It is SELECT_JS of src-tauri/src/shell/browser_embed.rs, but
-// for the page's title and icon, which the native apps ask for themselves; one
-// of its tests reads it there. It says what was picked by going to
+// beside a chat. It says what was picked by going to
 // https://fleet.internal/pick/, which never loads.
 (function () {
   if (window.__fleetSelInit) return; window.__fleetSelInit = true;
@@ -301,9 +299,8 @@
   }
   // Element action box, anchored at the picked element. Lives in a shadow
   // root so the host page's CSS cannot restyle it and ours cannot leak out.
-  // It has to be injected INTO the page rather than drawn in the app: the
-  // native webview renders above the app's DOM, so a React box at these
-  // coordinates would be hidden behind the page. One box, two intents: copy
+  // It is injected INTO the page, where the element is, rather than drawn by
+  // the app. One box, two intents: copy
   // a representation (CSS/XPath/HTML), or add the element, with whatever
   // prompt was typed, to the chat. Adding never sends: the page can reach
   // this box, so the user sends from the app's own composer.

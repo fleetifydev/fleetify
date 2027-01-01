@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The tour of the first launch (`onboarding/first-launch-tour.tsx`): it dims the
-/// window but for the part that it speaks of, and says what that is for.
+/// The tour of the first launch: it dims the window but for the part that it
+/// speaks of, and says what that is for.
 struct TourView: View {
     /// How far the light goes around a part, and the card is from that.
     nonisolated private static let around: CGFloat = 2

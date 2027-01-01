@@ -337,7 +337,7 @@ impl<'a> Call<'a> {
         else {
             return None;
         };
-        // The last one counts, as in the React UI.
+        // The last one counts.
         let result = blocks.rev().find_map(|block| match block {
             Block::ToolResult {
                 tool_id: id,

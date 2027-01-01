@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The branches the session works on (`git/branch-strip.tsx`), what they
-/// change, and the button that brings the base up to its remote.
+/// The branches the session works on, what they change, and the button that
+/// brings the base up to its remote.
 struct BranchStrip: View {
     let app: AppModel
     let composer: ComposerModel
@@ -177,8 +177,7 @@ private struct BranchName: View {
 
 // MARK: The menus
 
-/// The branches to pick from (`git/branch-picker-menu.tsx`). It stands over the
-/// names.
+/// The branches to pick from. It stands over the names.
 struct BranchMenuView: View {
     private static let tallest: CGFloat = 380
     private static let row: CGFloat = 30

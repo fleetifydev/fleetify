@@ -1,9 +1,9 @@
-//! Resolved router credentials passed from the Tauri shell into the
-//! embedded backend at startup. The shell reads `fleet.config.json`
+//! Resolved router credentials passed from the host into the
+//! embedded backend at startup. The host reads `fleet.config.json`
 //! plus the per-user keychain, composes a `RoutingSetup`, and hands
-//! it to `serve()` (in its `ServeOptions`) — keeping the backend Tauri-
-//! agnostic while still allowing it to register external routers
-//! (Not Diamond, Weave, LiteLLM) without round-tripping IPC at boot.
+//! it to `serve()` (in its `ServeOptions`) — so the backend reads neither,
+//! and can still register external routers (Not Diamond, Weave, LiteLLM)
+//! at boot.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -18,9 +18,9 @@ pub struct ResolvedRouterCredential {
 }
 
 /// Bundle of hydrated config the orchestrator needs at startup OR on a
-/// live IPC-triggered reload.
+/// live reload.
 ///
-/// Composed on the Tauri side from `fleet.config.json` + the user's
+/// Composed by the host from `fleet.config.json` + the user's
 /// keychain entries, then either passed into `serve()` (in its
 /// `ServeOptions`) at boot or POSTed to `/api/internal/routing/reload`
 /// while the backend is already running. `enabled` is the master

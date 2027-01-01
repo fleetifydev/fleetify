@@ -21,9 +21,9 @@ struct PtyEntry {
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     // Hold the Child so we can kill it; portable-pty children expose .kill().
     child: Box<dyn portable_pty::Child + Send + Sync>,
-    // All output emitted so far (capped tail). Lets a renderer that subscribes
-    // to `pty:data:<id>` AFTER the child has already printed (Tauri drops
-    // events with no listener) still recover the early bytes via `snapshot`.
+    // All output emitted so far (capped tail). Lets a UI that subscribes to
+    // `pty:data:<id>` AFTER the child has already printed (an event with no
+    // listener is dropped) still recover the early bytes via `snapshot`.
     output: Arc<Mutex<String>>,
 }
 

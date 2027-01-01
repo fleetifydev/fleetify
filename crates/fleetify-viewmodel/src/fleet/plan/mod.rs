@@ -1,6 +1,5 @@
 //! A message to Fleet that is a goal: Fleet plans which agents do what for it,
-//! the user agrees, and then it says how far they are (`handleStaffSend` in
-//! `chat/chat-view.tsx`, `plan-preview-card.tsx` and `lib/fleet-hub.ts`).
+//! the user agrees, and then it says how far they are.
 
 mod planner;
 

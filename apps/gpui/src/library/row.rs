@@ -1,5 +1,4 @@
-//! An item of the library, and a plugin that brings some
-//! (`library-page.tsx`).
+//! An item of the library, and a plugin that brings some.
 
 use fleetify_client::protocol::{LibraryItem, PluginInstall};
 use fleetify_tokens::motion::easing;

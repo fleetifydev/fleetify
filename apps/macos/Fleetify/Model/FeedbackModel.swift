@@ -2,8 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The dialog that sends feedback (`feedback-modal.tsx`). What it sends goes on
-/// without it.
+/// The dialog that sends feedback. What it sends goes on without it.
 @MainActor
 @Observable
 final class FeedbackModel: PageForm {

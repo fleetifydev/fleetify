@@ -1,8 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// What an agent says of what a session's branch changes
-/// (`git/review-dialog.tsx`).
+/// What an agent says of what a session's branch changes.
 @MainActor
 @Observable
 final class ReviewModel: PageForm {

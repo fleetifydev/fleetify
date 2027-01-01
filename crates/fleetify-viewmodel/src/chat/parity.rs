@@ -1,6 +1,6 @@
-//! The chats against what the React UI's WebSocket client and chat store did
-//! with the same scripts (`scripts/native/parity/chat.mjs` says how to read
-//! them).
+//! The chats against what the web UI of Fleetify 0.4.0 and earlier did with the
+//! same scripts: what its WebSocket client and its chat store made of each step
+//! is recorded in `tests/fixtures/chat.json` (docs/TESTING.md).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ struct Session {
 #[derive(Deserialize)]
 struct Step {
     at: i64,
-    /// Nobody looks: the React UI takes a moment longer there.
+    /// Nobody looks: the web UI took a moment longer there.
     #[serde(default)]
     blink: bool,
     #[serde(flatten)]
@@ -279,7 +279,7 @@ impl Player {
         let mut dispatches: Vec<_> = chats
             .flat_map(|chat| pairs(&chat.shown.dispatches))
             .collect();
-        // The React UI loses these two.
+        // The web UI lost these two.
         for dispatch in &mut dispatches {
             let fields = dispatch[1].as_object_mut().unwrap();
             fields.remove("phase");
@@ -436,7 +436,7 @@ fn play(script: &Script) -> Result<(), String> {
         player.until(now + 16);
 
         let place = |part: &str| format!("at {} ms ({}): {part}", step.at, json!(step.act));
-        // The React UI holds a command back until there is a socket. Here the
+        // The web UI held a command back until there was a socket. Here the
         // connection does.
         for ui in &step.wrote {
             let mut ui = clean(ui.clone());

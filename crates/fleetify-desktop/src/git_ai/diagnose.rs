@@ -5,7 +5,7 @@ use super::*;
 // ── diagnoseFailure ──────────────────────────────────────────────
 // Recovery verbs the agent is allowed to suggest. Anything outside
 // this set is coerced to "manual" downstream. Whitelist applies to
-// applyRecovery too (kept in shell::ipc::git_ai::git_apply_recovery).
+// `apply_recovery` too.
 pub const RECOVERY_ACTIONS: &[&str] = &[
     "pull-rebase",
     "force-with-lease",

@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// The island at the top of Fleet's map (`fleet/fleet-island.tsx`): how the
-/// fleet stands, and what the user should know now.
+/// The island at the top of Fleet's map: how the fleet stands, and what the
+/// user should know now.
 struct FleetIslandView: View {
     static let height: CGFloat = 46
 

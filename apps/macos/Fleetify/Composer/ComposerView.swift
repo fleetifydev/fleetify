@@ -2,9 +2,9 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// Where a message is written (`chat/chat-input.tsx`): the field with its
-/// buttons, over it what the agent asks and what goes with the message, and
-/// under it what the message runs with.
+/// Where a message is written: the field with its buttons, over it what the
+/// agent asks and what goes with the message, and under it what the message
+/// runs with.
 struct ComposerView: View {
     let app: AppModel
     let composer: ComposerModel
@@ -33,7 +33,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // The session is open outside the app (`chat/external-status-line.tsx`).
+            // The session is open outside the app.
             if let says = composer.state.elsewhere {
                 Words(says, Typography.Size.s12)
                     .foregroundStyle(look.low)

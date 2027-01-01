@@ -1,5 +1,4 @@
-//! The slash commands the app answers itself (`handleSlashIntent` in
-//! `chat-input.tsx`, `lib/mode-commands.ts`). No agent gets them.
+//! The slash commands the app answers itself. No agent gets them.
 
 use fleetify_client::protocol::{
     AgentItem, ClaudeFile, McpProbe, McpServer, McpStatus, Session, SessionChange,

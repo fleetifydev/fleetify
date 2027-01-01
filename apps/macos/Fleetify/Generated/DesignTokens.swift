@@ -381,7 +381,7 @@ extension Theme {
     )
 }
 
-/// Type. A step of a scale is a value that at least five files of the React UI use, named by that value; one that belongs to a single screen comes with the screen.
+/// Type. A step of a scale is a value that at least five files of the web UI of 0.4.0 used, named by that value; one that belongs to a single screen comes with the screen.
 enum Typography {
     enum Family {
         /// Geist ships with the app; the rest is what stands in for it. CSS: `--font-sans`.
@@ -533,7 +533,7 @@ enum Typography {
     }
 }
 
-/// Gaps, padding and margins, in the steps at least twenty files of the React UI use.
+/// Gaps, padding and margins, in the steps at least twenty files of the web UI of 0.4.0 used.
 enum Space {
     static let s1: CGFloat = 1
     static let s2: CGFloat = 2
@@ -556,7 +556,7 @@ enum Space {
     static let s24: CGFloat = 24
 }
 
-/// Corners, in the steps at least five files of the React UI use. A circle is half its own size, so it needs no step.
+/// Corners, in the steps at least five files of the web UI of 0.4.0 used. A circle is half its own size, so it needs no step.
 enum Radius {
     static let r1: CGFloat = 1
     static let r2: CGFloat = 2
@@ -576,7 +576,7 @@ enum Radius {
 
 /// Motion. The policy for when anything moves is `MotionLevel` in src/lib.rs.
 enum Motion {
-    /// The steps at least five files of the React UI use. Most are a hover or a press; from 1000 on they are loops.
+    /// The steps at least five files of the web UI of 0.4.0 used. Most are a hover or a press; from 1000 on they are loops.
     enum Duration {
         static let ms80: TimeInterval = 0.08
         static let ms100: TimeInterval = 0.1

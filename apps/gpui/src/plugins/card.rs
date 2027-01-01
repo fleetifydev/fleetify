@@ -1,5 +1,4 @@
-//! The cards of the plugins to discover (`browse/ListCard.tsx`,
-//! `NarrowCard.tsx`, `WideCard.tsx`, `HeroCard.tsx`).
+//! The cards of the plugins to discover.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

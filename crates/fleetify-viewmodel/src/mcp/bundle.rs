@@ -1,5 +1,4 @@
-//! What an MCP bundle is, and what it wants to be told
-//! (`settings/mcpb-install-dialog.tsx`).
+//! What an MCP bundle is, and what it wants to be told.
 
 use fleetify_client::protocol::McpBundle;
 use serde_json::{Number, Value};

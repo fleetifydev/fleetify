@@ -1,4 +1,4 @@
-//! Markdown as the chat shows it (`message/markdown-body.tsx`).
+//! Markdown as the chat shows it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -243,7 +243,7 @@ impl Writer<'_> {
             1 => (first, 700.0, tracking::MINUS_25, 8.0, 12.0),
             2 => (second, 650.0, -0.018, 24.0, 10.0),
             3 => (third, 600.0, tracking::MINUS_10, 18.0, 8.0),
-            // The React UI gives these no look of their own.
+            // The design gives these no look of their own.
             _ => (sizes::S13, 400.0, 0.0, 0.0, 0.0),
         };
         let is_page = self.ink.measure.is_page;

@@ -1,4 +1,4 @@
-//! What the page to discover plugins shows (`browse/BrowseTab.tsx`).
+//! What the page to discover plugins shows.
 
 use std::collections::HashSet;
 

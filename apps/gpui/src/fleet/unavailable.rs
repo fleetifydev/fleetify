@@ -1,5 +1,4 @@
-//! What stands where Fleet would, in a build that comes without it
-//! (`fleet/fleet-unavailable.tsx`).
+//! What stands where Fleet would, in a build that comes without it.
 
 use gpui::{div, prelude::*, px, relative, App, FontWeight, Window};
 

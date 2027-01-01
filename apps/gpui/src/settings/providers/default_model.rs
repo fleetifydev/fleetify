@@ -1,5 +1,4 @@
-//! "Sessions Default": the model that new sessions start with
-//! (`DefaultSessionPicker` in `providers-section.tsx`).
+//! "Sessions Default": the model that new sessions start with.
 
 use std::cell::Cell;
 use std::rc::Rc;

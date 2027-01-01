@@ -1,5 +1,5 @@
 //! An agent that runs as a program: installing it, signing it in, and whether
-//! it is offered (`agents/agent-card.tsx`, `agents/antigravity-sdk-setup.tsx`).
+//! it is offered.
 
 use std::time::Duration;
 

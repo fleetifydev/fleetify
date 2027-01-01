@@ -1,5 +1,5 @@
 //! The questions about the user's privacy: two equal buttons, neither of them
-//! picked for the user (`consent-widget.tsx`).
+//! picked for the user.
 
 use std::time::Duration;
 

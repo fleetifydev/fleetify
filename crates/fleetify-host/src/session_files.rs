@@ -1,6 +1,5 @@
-//! The files of the folders that the sessions work in
-//! (`workspace/panes/files-view.tsx`): the folders that are open, what was
-//! searched for, and the file that shows.
+//! The files of the folders that the sessions work in: the folders that are
+//! open, what was searched for, and the file that shows.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

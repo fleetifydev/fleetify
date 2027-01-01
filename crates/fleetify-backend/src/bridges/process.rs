@@ -95,7 +95,7 @@ pub(super) fn canonical_windows_path() -> Option<String> {
 
 /// Hand a spawned CLI agent the user's *canonical* PATH (the Machine + User
 /// registry PATH a fresh terminal gets) instead of the runtime PATH our deep
-/// launch chain (npm → cross-env → tauri → cargo) bloats to ~17k chars / ~180
+/// launch chain (npm → node → cargo) bloats to ~17k chars / ~180
 /// entries on a dev box. The agents' npm `.cmd` shims — and the agents' own
 /// internal `chcp` / shell-outs — run under cmd.exe, which truncates a PATH
 /// over 8191 chars and drops `node` / `git`, killing the agent at startup

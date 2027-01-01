@@ -1,6 +1,5 @@
-//! The sessions that are open on the account's other installs
-//! (`layout/other-devices-section.tsx`), read again and again while the user can
-//! see them.
+//! The sessions that are open on the account's other installs, read again and
+//! again while the user can see them.
 
 use std::sync::Arc;
 use std::time::Duration;

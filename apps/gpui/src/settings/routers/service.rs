@@ -1,5 +1,5 @@
-//! A service of the page's list (`routers/router-card.tsx`): what it is for
-//! and how it stands, and the form that connects it.
+//! A service of the page's list: what it is for and how it stands, and the form
+//! that connects it.
 
 use std::time::Duration;
 

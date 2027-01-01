@@ -1,6 +1,5 @@
-//! The routines (`workflows/WorkflowsPage.tsx`): tasks that agents do again and
-//! again, and what became of them. The shared core runs them; here is what Swift
-//! sees of it.
+//! The routines: tasks that agents do again and again, and what became of them.
+//! The shared core runs them; here is what Swift sees of it.
 
 mod form;
 mod run;

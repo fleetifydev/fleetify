@@ -21,9 +21,8 @@ pub struct ResolvedTemplate {
     pub default_permission_mode: String,
 }
 
-/// Wire descriptor for a template — the Rust mirror of the renderer's
-/// `PluginTemplate` interface (`new-agent-dialog.tsx`). `plugin` tags the
-/// origin: `"builtin"`, a plugin name, or `"library"`.
+/// Wire descriptor for a template. `plugin` tags the origin: `"builtin"`, a
+/// plugin name, or `"library"`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateSpec {
     pub name: String,

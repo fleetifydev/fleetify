@@ -1,6 +1,5 @@
 //! The island at the top of the map while it is closed: how the fleet stands,
-//! the notes that pass through it, and the facts that take turns in it
-//! (`fleet-island.tsx`).
+//! the notes that pass through it, and the facts that take turns in it.
 //!
 //! It has no clock of its own. Whoever shows it calls [`Island::tick`] once
 //! what [`Island::due`] names has come, or every so often.

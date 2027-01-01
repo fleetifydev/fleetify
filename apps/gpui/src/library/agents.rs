@@ -1,5 +1,4 @@
-//! The agents that something is for (`ProviderMultiSelect` in
-//! `library/create-item-dialog.tsx`): those that are picked, and a list to pick
+//! The agents that something is for: those that are picked, and a list to pick
 //! them from.
 
 use std::cell::Cell;

@@ -2,8 +2,8 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// Markdown as the chat shows it (`message/markdown-body.tsx`): `text` as one
-/// block, with the space that it wants around it.
+/// Markdown as the chat shows it: `text` as one block, with the space that it
+/// wants around it.
 @MainActor
 func markdown(_ text: String, _ look: Look, _ type: ChatType = .clean, isKept: Bool = true) -> Flow {
     let nodes = isKept ? ReadMarkdown.kept(text) : ReadMarkdown.read(text)
@@ -211,7 +211,7 @@ private struct Writer {
             // one takes the next heavier.
             case 2: (sizes[1], .bold, -0.018, 24, 10)
             case 3: (sizes[2], .semibold, Typography.Tracking.minus10, 18, 8)
-            // The React UI gives these no look of their own.
+            // The design gives these no look of their own.
             default: (Typography.Size.s13, .regular, 0, 0, 0)
             }
         if type.isPage {

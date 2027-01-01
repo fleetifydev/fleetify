@@ -1,5 +1,5 @@
 //! A session that has a folder but no messages: its agent takes a look at the
-//! project before the user's first task (`chat/chat-view.tsx`).
+//! project before the user's first task.
 
 use fleetify_client::protocol::Session;
 use fleetify_content::directives::neutralize;

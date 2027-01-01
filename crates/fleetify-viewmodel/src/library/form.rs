@@ -1,5 +1,4 @@
-//! What is filled in to write something for the library, or to change it
-//! (`library/create-item-dialog.tsx`, `rule-form.tsx`, `hook-form.tsx`).
+//! What is filled in to write something for the library, or to change it.
 
 use fleetify_client::protocol::{
     HandlerFile, HookDraft, HookMode, LibraryDraft, LibraryItem, LibraryKind, LibraryScope,

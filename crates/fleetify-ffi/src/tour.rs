@@ -1,4 +1,4 @@
-//! The tour of the first launch (`onboarding/first-launch-tour.tsx`).
+//! The tour of the first launch.
 
 use fleetify_desktop::config;
 use fleetify_viewmodel::tour::{steps, Spot};

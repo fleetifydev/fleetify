@@ -295,8 +295,7 @@ private struct RoutineInstructions: View {
     }
 }
 
-/// A light that goes round an edge while something is being written
-/// (`border-trace` in `globals.css`).
+/// A light that goes round an edge while something is being written.
 private struct EdgeLight: View {
     /// How long the light is, and what is dark after it.
     private static let dash: [CGFloat] = [120, 700]

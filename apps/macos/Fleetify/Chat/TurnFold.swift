@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// An agent's turn, its work folded into one line under its answer
-/// (`message/turn-fold.tsx`).
+/// An agent's turn, its work folded into one line under its answer.
 struct TurnFold: View {
     let turn: ChatTurn
 

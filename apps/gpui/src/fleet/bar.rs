@@ -1,6 +1,5 @@
 //! The bar on the composer under the map: who a message goes to, what can be
-//! done with them, and the keys that do something now (`ActionBar` and
-//! `AgentFacts` in `fleet/fleet-tools.tsx`).
+//! done with them, and the keys that do something now.
 
 use std::cell::Cell;
 use std::rc::Rc;

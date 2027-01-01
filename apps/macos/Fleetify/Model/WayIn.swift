@@ -2,10 +2,9 @@ import FleetifyCore
 import Observation
 import SwiftUI
 
-/// The way from the first set-up into the app (`onboarding/entry-lockup.tsx`): the
-/// lockup, which the set-up left in the middle of the window, goes to its place on
-/// Fleet's page, and the page builds up around it. Over another page it fades
-/// where it is.
+/// The way from the first set-up into the app: the lockup, which the set-up left
+/// in the middle of the window, goes to its place on Fleet's page, and the page
+/// builds up around it. Over another page it fades where it is.
 @MainActor
 @Observable
 final class WayIn {

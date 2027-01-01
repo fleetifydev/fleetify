@@ -798,7 +798,7 @@ pub async fn get_state() -> StateCheck {
     }
 }
 
-/// `{ token, expiresAt }` | null — matches `window.fleetify.getAccessToken`.
+/// `{ token, expiresAt }`, or `None` when nobody is signed in.
 pub async fn get_access_token(force: bool) -> Option<serde_json::Value> {
     if is_no_auth() {
         return Some(serde_json::json!({"token": "noauth", "expiresAt": i64::MAX}));
@@ -945,8 +945,7 @@ mod tests {
         assert_eq!(refresh_token_to_keep("new", "old"), "new");
     }
 
-    /// The renderer raises its keychain warning banner on exactly this
-    /// payload (`ui/src/lib/auth-events.ts`).
+    /// The renderer raises its keychain warning banner on exactly this payload.
     #[test]
     fn keychain_failure_event_is_the_payload_the_renderer_handles() {
         assert_eq!(

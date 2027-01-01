@@ -1,7 +1,7 @@
 //! Embedded Fleetify backend (FastAPI 1:1). `serve()` builds config + the
 //! sqlx pool + JWKS auth + the SessionManager, runs the lifespan stale-reset,
-//! then binds an axum server on a background tokio task; the Tauri shell
-//! calls it from its setup hook.
+//! then binds an axum server on a background tokio task; `fleetify-host`
+//! calls it as the app starts.
 
 // Every `unsafe` block says why it is sound.
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -58,18 +58,17 @@ impl ServerHandle {
 
 /// What [`serve`] starts with.
 pub struct ServeOptions {
-    /// The release UI's files, which the shell embeds in the binary and the
-    /// backend serves on its own origin ([`ui`]). `None` serves the API
-    /// only: a debug build loads its UI from the Vite dev server.
+    /// The files of a web UI, which the backend serves on its own origin
+    /// ([`ui`]). `None` serves the API only, as the native apps have it.
     pub ui: Option<ui::UiAssets>,
     /// The external routers to hydrate the routing orchestrator with. The
-    /// Tauri shell composes it from `fleet.config.json` + the per-user
-    /// keychain, so the backend stays Tauri-agnostic.
+    /// host composes it from `fleet.config.json` + the per-user keychain, so
+    /// the backend reads neither.
     pub routing_setup: services::routing::setup::RoutingSetup,
-    /// This run's API token. The shell gives the same token to the renderer.
+    /// This run's API token. The host gives the same token to its client.
     pub api_token: access::ApiToken,
-    /// The origins the app's UI loads from besides the backend's own: in a
-    /// debug build, the Vite dev server's (`http://localhost:<VITE_PORT>`).
+    /// The origins that the app loads a UI from besides the backend's own, such
+    /// as a dev server's. The native apps have none.
     /// The access guard refuses a request whose `Origin` is neither one of
     /// these nor the backend's ([`access::app_origins`]), and the
     /// browser never opens their loopback ports ([`services::browser_url`]).

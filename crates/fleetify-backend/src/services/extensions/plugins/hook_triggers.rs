@@ -3,8 +3,8 @@
 //! A library hook is authored against a *semantic* trigger (e.g. `pre_tool_use`);
 //! each provider's writer resolves it to that vendor's native event name (Claude
 //! `PreToolUse`, Copilot `preToolUse`, …). Providers absent
-//! from a trigger's `natives` don't support it. The frontend mirrors this table
-//! (`ui/src/lib/hook-triggers.ts`) to drive the picker.
+//! from a trigger's `natives` don't support it. `fleetify-viewmodel` mirrors this table
+//! (`src/library/hooks.rs`) to drive the picker.
 
 /// A semantic trigger and its native event name per provider. A provider absent
 /// from `natives` does not support this trigger.

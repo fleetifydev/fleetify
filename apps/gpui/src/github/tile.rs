@@ -1,5 +1,4 @@
-//! Who is signed in to GitHub, and how one signs in
-//! (`integrations/github-integration-tile.tsx`).
+//! Who is signed in to GitHub, and how one signs in.
 
 use std::time::Duration;
 

@@ -55,8 +55,7 @@ struct CloseSheet: View {
     }
 }
 
-/// What `/help` shows: the shortcuts and the slash commands
-/// (`help-dialog.tsx`).
+/// What `/help` shows: the shortcuts and the slash commands.
 struct HelpDialog: View {
     let help: HelpModel
     /// How high the window is.

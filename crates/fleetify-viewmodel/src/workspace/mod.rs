@@ -1,7 +1,5 @@
 //! The workspace beside a chat: which of its views are open, and which is in
-//! front (`stores/app-store.ts`, `workspace/panes/tabs.tsx`,
-//! `workspace/panel-views.tsx`). One for all sessions, for as long as the app
-//! runs.
+//! front. One for all sessions, for as long as the app runs.
 
 pub mod browser;
 pub mod changes;
@@ -165,8 +163,8 @@ impl Workspace {
 }
 
 /// What is open beside the chats, and beside the agents that the user is inside
-/// of on Fleet's map: each of those has views of its own (`useDetailsPanel` in
-/// `fleet/cockpit.tsx`). So has each of several chats side by side.
+/// of on Fleet's map: each of those has views of its own. So has each of
+/// several chats side by side.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Workspaces {
     chats: Workspace,

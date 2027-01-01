@@ -1,6 +1,5 @@
 //! serde + sqlx::FromRow structs. Field names are the original snake_case
-//! names — the unchanged React renderer and future wire-protocol parity
-//! depend on these exact names.
+//! names — the clients of the wire protocol depend on these exact names.
 
 pub mod account;
 pub mod memory;

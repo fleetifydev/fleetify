@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The server that a session runs on, in the chat's head
-/// (`remote/run-indicator.tsx`).
+/// The server that a session runs on, in the chat's head.
 struct ServerChipView: View {
     let app: AppModel
     let chat: ChatModel

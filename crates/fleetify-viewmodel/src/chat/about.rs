@@ -1,5 +1,5 @@
-//! What opens from the mark next to the field (`presence.tsx`): what the agent
-//! did in this chat, how often the user was here lately, and what to ask next.
+//! What opens from the mark next to the field: what the agent did in this chat,
+//! how often the user was here lately, and what to ask next.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

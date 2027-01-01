@@ -1,5 +1,5 @@
-//! What a session has used, for its row in the sidebar and the card beside that
-//! (`session-preview-card.tsx`).
+//! What a session has used, for its row in the sidebar and the card beside
+//! that.
 
 use fleetify_client::protocol::Session;
 

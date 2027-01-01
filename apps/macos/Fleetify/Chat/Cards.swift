@@ -42,7 +42,7 @@ func cardFlow(_ card: ChatCard) -> Flow {
 
 // MARK: Pages on the web
 
-/// The pages an answer rests on (`citation-card.tsx`).
+/// The pages an answer rests on.
 private struct Pages: View {
     let sources: [WebPage]
     let citations: [WebPage]
@@ -380,7 +380,7 @@ private struct SignedIn: View {
     }
 }
 
-/// A sign-in that ends with a code to paste (`auth-required-card.tsx`).
+/// A sign-in that ends with a code to paste.
 private struct SignIn: View {
     let provider: String
     let url: String

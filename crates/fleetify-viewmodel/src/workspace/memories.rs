@@ -1,5 +1,4 @@
-//! What the agent of a session remembers
-//! (`workspace/panes/memories-view.tsx`): the notes that Fleetify keeps for the
+//! What the agent of a session remembers: the notes that Fleetify keeps for the
 //! project, the agent's own, and the files with its instructions.
 
 use std::sync::LazyLock;

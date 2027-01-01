@@ -1,4 +1,4 @@
-//! The slash commands of a session's composer (`lib/slash-commands.ts`).
+//! The slash commands of a session's composer.
 
 use fleetify_client::protocol::{PluginCommand, SlashCommand};
 

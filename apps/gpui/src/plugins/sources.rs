@@ -1,4 +1,4 @@
-//! Where plugins come from (`sources/SourcesTab.tsx`).
+//! Where plugins come from.
 
 use fleetify_client::protocol::PluginSource;
 use fleetify_viewmodel::plugins::web_address;

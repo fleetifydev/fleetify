@@ -3,8 +3,7 @@ import FleetifyCore
 import Observation
 import SwiftUI
 
-/// One of several chats that are side by side (`chat/split-pane-grid.tsx`), with
-/// what is open beside it.
+/// One of several chats that are side by side, with what is open beside it.
 @MainActor
 @Observable
 final class PaneModel: Identifiable {

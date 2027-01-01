@@ -4,7 +4,7 @@
 //!   - subscribe foreign id → error
 //!
 //! Send→ClaudeBridge flow needs a real CLI and is exercised by manual
-//! e2e in Tauri dev. The fidelity-critical stream-json parser is unit-
+//! e2e in the running app. The fidelity-critical stream-json parser is unit-
 //! tested in `bridges::claude::tests`.
 
 mod common;

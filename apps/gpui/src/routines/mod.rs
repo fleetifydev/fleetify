@@ -1,5 +1,5 @@
-//! The routines (`workflows/WorkflowsPage.tsx`): tasks that agents do again and
-//! again, what became of them, and the form that makes one.
+//! The routines: tasks that agents do again and again, what became of them, and
+//! the form that makes one.
 
 mod card;
 mod detail;

@@ -1,8 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// The providers that are reached with a key, and local models
-/// (`models-section.tsx`).
+/// The providers that are reached with a key, and local models.
 @MainActor
 @Observable
 final class ProviderCards {
@@ -324,8 +323,7 @@ final class ProviderCard {
 
 // MARK: Cloudflare
 
-/// Workers AI, which takes a token and the account it is of
-/// (`cloudflare-card.tsx`).
+/// Workers AI, which takes a token and the account it is of.
 @MainActor
 @Observable
 final class CloudflareCard {

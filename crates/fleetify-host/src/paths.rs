@@ -1,5 +1,5 @@
-//! The app's folders, where the Tauri app has them, so a user who changes
-//! between the two keeps their settings.
+//! The app's folders. They are where Fleetify 0.4.0 and earlier had them, so a
+//! user who updates keeps their settings.
 
 use std::path::PathBuf;
 
@@ -21,8 +21,8 @@ pub struct Folders {
     pub log: Option<PathBuf>,
 }
 
-/// The folders of this app. An installed one has the system's, as the Tauri app
-/// does: `FLEETIFY_HOME` moves neither the settings nor the log of that, so the
+/// The folders of this app. An installed one has the system's: `FLEETIFY_HOME`
+/// moves neither the settings nor the log of that, so the
 /// user finds theirs. Any other build has them in `FLEETIFY_HOME`, and doesn't
 /// open the installed app's.
 ///

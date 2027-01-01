@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// A session's card on the map (`fleet/fleet-cards.tsx`). What an open one has
-/// under its face lies over it (`FleetBodies`).
+/// A session's card on the map. What an open one has under its face lies over
+/// it (`FleetBodies`).
 struct FleetCardView: View, Equatable {
     private static let radius: CGFloat = 14
     /// The space that the places of its parts are in.
@@ -159,8 +159,8 @@ struct FleetCardView: View, Equatable {
 
 // MARK: The face
 
-/// What a card says of its session (`fleet/card-face.tsx`). Its text keeps its
-/// size on screen while the camera moves, and as much is shown as then fits.
+/// What a card says of its session. Its text keeps its size on screen while the
+/// camera moves, and as much is shown as then fits.
 private struct FaceView: View {
     let face: FleetCard
     let scale: CGFloat

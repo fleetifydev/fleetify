@@ -1,5 +1,5 @@
-//! Settings → Routers (`routers-section.tsx`): whether tasks are routed, what
-//! picks the model and what carries the calls, and the services for it.
+//! Settings → Routers: whether tasks are routed, what picks the model and what
+//! carries the calls, and the services for it.
 
 mod kit;
 mod role;

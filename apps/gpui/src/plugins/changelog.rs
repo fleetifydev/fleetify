@@ -1,4 +1,4 @@
-//! What a plugin's versions changed (`detail/ChangelogBody.tsx`).
+//! What a plugin's versions changed.
 
 use fleetify_content::markdown::Content;
 use fleetify_viewmodel::plugins::{is_same_version, releases};

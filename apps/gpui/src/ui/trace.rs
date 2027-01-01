@@ -1,5 +1,4 @@
-//! A light that goes round an edge while something is being written
-//! (`border-trace` in `globals.css`).
+//! A light that goes round an edge while something is being written.
 
 use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;

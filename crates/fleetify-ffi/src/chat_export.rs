@@ -1,4 +1,4 @@
-//! A session's conversation as a file (`lib/export-chat.ts`).
+//! A session's conversation as a file.
 
 use std::path::Path;
 

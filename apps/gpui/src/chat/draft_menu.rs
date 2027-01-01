@@ -1,5 +1,4 @@
-//! The menu under the title of a session that isn't started yet
-//! (`SessionBreadcrumb` in `chat/session-details.tsx`).
+//! The menu under the title of a session that isn't started yet.
 
 use fleetify_desktop::system;
 use fleetify_viewmodel::draft::{is_on_this_machine, Draft};

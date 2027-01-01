@@ -1,5 +1,4 @@
-//! A turn on a server that didn't start, and how to fix why
-//! (`remote/remote-refusal-card.tsx`).
+//! A turn on a server that didn't start, and how to fix why.
 
 use fleetify_host::terminal::{Agent, Job};
 use fleetify_tokens::typography::size as sizes;

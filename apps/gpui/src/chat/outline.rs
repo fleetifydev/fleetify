@@ -1,6 +1,5 @@
-//! The marks at a transcript's top left, one for each thing the user said
-//! (`TranscriptOutline` in `session-details.tsx`). Under the pointer they list
-//! them, and a press goes there.
+//! The marks at a transcript's top left, one for each thing the user said.
+//! Under the pointer they list them, and a press goes there.
 
 use std::time::Duration;
 

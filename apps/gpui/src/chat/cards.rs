@@ -92,7 +92,7 @@ pub fn card(
     }
 }
 
-/// The pages an answer rests on (`citation-card.tsx`).
+/// The pages an answer rests on.
 fn pages(items: &[Page], ink: &Ink, window: &mut Window, cx: &mut App) -> Option<Flow> {
     if items.is_empty() {
         return None;
@@ -552,7 +552,7 @@ fn signed_in_to(provider: &str, ink: &Ink) -> Flow {
     Flow::new(6.0, 6.0, line)
 }
 
-/// A sign-in that ends with a code to paste (`auth-required-card.tsx`).
+/// A sign-in that ends with a code to paste.
 fn sign_in(asked: &SignIn, ink: &Ink, window: &mut Window, cx: &mut App) -> Flow {
     let palette = ink.palette;
     let (headline, open, how, indent) = if asked.in_browser {

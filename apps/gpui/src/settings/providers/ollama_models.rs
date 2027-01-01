@@ -1,4 +1,4 @@
-//! Models to pull into Ollama (`models/ollama-model-browser.tsx`).
+//! Models to pull into Ollama.
 
 use std::collections::HashMap;
 use std::time::Duration;

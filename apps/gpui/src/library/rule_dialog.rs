@@ -1,4 +1,4 @@
-//! Writing a rule, and changing one (`library/rule-form.tsx`).
+//! Writing a rule, and changing one.
 
 use fleetify_client::protocol::{LibraryDraft, LibraryItem, LibraryKind, RuleFormat};
 use fleetify_viewmodel::library::{agents_for, RuleForm};

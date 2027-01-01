@@ -2,9 +2,9 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// The control centre (`fleet/fleet-island-panel.tsx`): the search field, the
-/// sections, the list of one of them beside the picked row's details with what
-/// can be done there, and the camera's buttons.
+/// The control centre: the search field, the sections, the list of one of them
+/// beside the picked row's details with what can be done there, and the
+/// camera's buttons.
 struct FleetControlView: View {
     static let size = CGSize(width: 638, height: 453)
     /// How wide the list is, with its line.

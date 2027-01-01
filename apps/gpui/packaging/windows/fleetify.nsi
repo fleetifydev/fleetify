@@ -1,7 +1,7 @@
 ; The Windows installer of the GPUI app, from the folder that
 ; scripts/native/package.mjs lays out. That script gives VERSION, STAGED and OUT.
 ;
-; It takes the place of the Tauri app's installer: the same folder, the same keys
+; It takes the place of 0.4.0's installer: the same folder, the same keys
 ; in the registry and the same switches, which the updater passes
 ; (crates/fleetify-desktop/src/updater/package.rs):
 ;
@@ -18,7 +18,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 
 !define PROGRAM "Fleetify.exe"
-; What the Tauri app calls its own.
+; What Fleetify called its own up to 0.4.0.
 !define FORMER "fleetify-app.exe"
 !define PRODUCT "Software\Fleetify\Fleetify"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Fleetify"
@@ -171,7 +171,7 @@ Section "Fleetify"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" "$0"
 
-  ; An update keeps to the shortcuts that are there. Those of the Tauri app have
+  ; An update keeps to the shortcuts that are there. Those of 0.4.0 have
   ; the same names, and lead to its program, which is gone.
   ${If} $IsUpdate = 0
   ${OrIf} ${FileExists} "$SMPROGRAMS\Fleetify.lnk"
@@ -217,7 +217,7 @@ Section "un.Fleetify"
   DeleteRegKey HKCU "${PRODUCT}"
 SectionEnd
 
-; As in the Tauri app's uninstaller. The sessions, in the user's own folder, stay.
+; As in 0.4.0's uninstaller. The sessions, in the user's own folder, stay.
 Section /o "un.Delete the application data"
   RMDir /r "$APPDATA\com.fleetify.app"
   RMDir /r "$LOCALAPPDATA\com.fleetify.app"

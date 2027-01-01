@@ -1,5 +1,5 @@
 //! What the island at the top of the map says: the fleet in numbers, and in
-//! turn what the user should know now (`fleet-island.tsx`).
+//! turn what the user should know now.
 
 use std::collections::HashMap;
 

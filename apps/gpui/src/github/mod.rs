@@ -1,5 +1,4 @@
-//! Where the user signs in to GitHub, for Fleetify and the agents
-//! (`integrations/github-connect-dialog.tsx`).
+//! Where the user signs in to GitHub, for Fleetify and the agents.
 
 mod pictures;
 mod tile;

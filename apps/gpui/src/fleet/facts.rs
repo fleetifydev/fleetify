@@ -1,6 +1,5 @@
 //! What is known of a session, in a line after its name: on the bar of the
-//! composer under the map, and over the session's page in front of the map
-//! (`AgentFacts` in `fleet/fleet-tools.tsx`).
+//! composer under the map, and over the session's page in front of the map.
 
 use std::path::PathBuf;
 use std::time::Duration;

@@ -1,6 +1,5 @@
-//! Walking the map from the keyboard, as a game moves a cursor
-//! (`fleet-nav.ts`). The hub is in the middle and each side of it is a list
-//! that reads from top to bottom.
+//! Walking the map from the keyboard, as a game moves a cursor. The hub is in
+//! the middle and each side of it is a list that reads from top to bottom.
 
 use std::collections::HashSet;
 

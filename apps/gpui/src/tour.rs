@@ -1,5 +1,5 @@
-//! The tour of the first launch (`onboarding/first-launch-tour.tsx`): it dims
-//! the window but for the part that it speaks of, and says what that is for.
+//! The tour of the first launch: it dims the window but for the part that it
+//! speaks of, and says what that is for.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

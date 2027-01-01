@@ -1,9 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// What the user dived into, in front of the map (`fleet/cockpit.tsx`): the page
-/// of an agent, or what was said with Fleet, over the composer that is under the
-/// map.
+/// What the user dived into, in front of the map: the page of an agent, or what
+/// was said with Fleet, over the composer that is under the map.
 struct FleetInsideView: View {
     let app: AppModel
     let map: FleetMapModel
@@ -201,7 +200,7 @@ struct FleetInsideHeader<Panel: View>: View {
 /// How fast the colours of the header's buttons fade.
 private let headFades = Motion.Easing.ease.animation(0.12)
 
-/// What can be done with an agent (`AgentControls` in `fleet/card-controls.tsx`).
+/// What can be done with an agent.
 private struct AgentActs: View {
     let app: AppModel
     let cockpit: FleetCockpit

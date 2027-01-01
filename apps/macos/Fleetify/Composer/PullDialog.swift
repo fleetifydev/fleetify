@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The dialog in which the user writes a pull request (`git/pr-dialog.tsx`).
+/// The dialog in which the user writes a pull request.
 struct PullDialog: View {
     let form: PullFormModel
     /// How high the window is.

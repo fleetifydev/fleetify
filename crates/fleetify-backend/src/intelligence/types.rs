@@ -82,7 +82,7 @@ pub struct FollowUp {
 /// What a message to Fleet carries beside its text: `fleet_turn` in the
 /// chat's `send` frame, which [`super::FleetIntelligence::fleet_turn_text`]
 /// is given as JSON, and reads with `FleetTurn::deserialize`. It mirrors
-/// `FleetTurn` in `ui/src/services/ws/support.ts`.
+/// `fleetify_client::protocol::FleetTurn`.
 ///
 /// A list the frame leaves out reads as empty, so a frame from before the
 /// list existed still parses, and keys this doesn't know are ignored.

@@ -1,7 +1,7 @@
 import FleetifyCore
 import Observation
 
-/// What a server is added or changed with (`remote/connection-dialog.tsx`).
+/// What a server is added or changed with.
 @MainActor
 @Observable
 final class ServerFormModel: PageForm {

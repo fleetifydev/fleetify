@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Ollama (`models/ollama-card.tsx`).
+/// Ollama.
 struct OllamaCardView: View {
     let app: AppModel
     @Bindable var card: OllamaCard
@@ -156,7 +156,7 @@ struct OllamaCardView: View {
     }
 }
 
-/// The models that Ollama can load (`models/ollama-model-browser.tsx`).
+/// The models that Ollama can load.
 private struct OllamaLibraryView: View {
     let app: AppModel
     @Bindable var library: OllamaLibrary

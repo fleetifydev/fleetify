@@ -1,4 +1,4 @@
-//! ssh's questions over everything else (`remote/remote-prompt-dialog.tsx`).
+//! ssh's questions over everything else.
 
 use fleetify_viewmodel::remote::Asked;
 use gpui::{

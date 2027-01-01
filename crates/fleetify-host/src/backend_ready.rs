@@ -44,22 +44,21 @@ pub enum StartFailure {
     /// `serve` returned `Err` (the error and its causes),
     /// or its task ended without a report.
     Backend(String),
-    /// A release build found no UI files to serve, so the backend was never
-    /// started: it would have served a blank window (see `shell::ui_files`).
+    /// The app's window loads its UI from the backend, and there are no files of
+    /// it to serve, so the backend was never started: the window would have
+    /// stayed blank. The native apps draw their own windows.
     UiFilesMissing(UiFilesMissing),
-    /// The window's app origin couldn't be granted its IPC permissions (the
+    /// The page in the app's window couldn't be granted its permissions (the
     /// error, or the panic's message), so the backend was never started: the
-    /// release UI could call none of the app's commands (see
-    /// `startup_window::grant_app_origin`).
+    /// page could call none of the app's commands. Not in the native apps
+    /// either.
     Permissions(String),
 }
 
-/// Why a release build has no UI files to serve.
+/// Why there are no UI files to serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiFilesMissing {
-    /// The binary has none embedded: a release build compiled without
-    /// `tauri build` (a plain `cargo build --release`), which embeds
-    /// nothing and expects Vite.
+    /// The binary has none embedded.
     NotEmbedded,
     /// The embedded files have no `index.html`.
     NoIndexHtml,
@@ -68,9 +67,7 @@ pub enum UiFilesMissing {
 impl fmt::Display for UiFilesMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotEmbedded => f.write_str(
-                "this build has no UI files embedded (a release binary needs `tauri build`)",
-            ),
+            Self::NotEmbedded => f.write_str("this build has no UI files embedded"),
             Self::NoIndexHtml => {
                 f.write_str("the UI files embedded in this build have no index.html")
             }

@@ -1,5 +1,4 @@
-//! A terminal: a program, and the screen that it writes to
-//! (`workspace/xterm-shell.tsx`, `remote/remote-terminal-dialog.tsx`).
+//! A terminal: a program, and the screen that it writes to.
 
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;

@@ -1,8 +1,8 @@
 import FleetifyCore
 import Observation
 
-/// What is asked about a session beside its chat (`lib/side-chat.ts`). The core
-/// keeps it, for as long as the user is signed in.
+/// What is asked about a session beside its chat. The core keeps it, for as
+/// long as the user is signed in.
 @MainActor
 @Observable
 final class SideChatModel {

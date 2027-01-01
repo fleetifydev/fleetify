@@ -1,10 +1,11 @@
-//! The release UI: the built renderer files the shell embeds in the binary,
-//! served by the backend on its own origin under a Content-Security-Policy
-//! it computes itself.
+//! The files of a web UI that an app embeds in its binary, served by the
+//! backend on its own origin under a Content-Security-Policy it computes
+//! itself. The native apps draw their own windows and hand over none; up to
+//! 0.4.0, Fleetify's whole UI came from here.
 //!
-//! The shell hands [`crate::serve`] a [`UiAssets`] (`ServeOptions::ui`)
-//! that answers exactly the embedded files (`shell::ui_files`). `http::app`
-//! makes it the router's fallback:
+//! An app hands [`crate::serve`] a [`UiAssets`] (`ServeOptions::ui`)
+//! that answers exactly the embedded files. `http::app` makes it the
+//! router's fallback:
 //!
 //! - `GET` or `HEAD` of `/` is index.html, and of any other embedded file's
 //!   path that file. Anything else is an empty 404: no index.html in place
@@ -18,11 +19,6 @@
 //! Browsers send what the policy blocks to [`CSP_REPORT_PATH`], which needs
 //! no API token (`access::decide`), and each report becomes one warning on
 //! the `fleetify.csp` target, at most 20 a minute (`crate::log_budget`).
-//!
-//! Tauri's own policy (`app.security.csp`) is off: it applies only to the
-//! `tauri://` protocol, which the app doesn't load, and it would rewrite
-//! index.html with per-request nonces and hashes the page doesn't need, as
-//! it has no inline scripts.
 
 use std::sync::Arc;
 
@@ -74,7 +70,7 @@ const NO_CACHE: &str = "no-cache";
 /// The origin product analytics sends to, for the policy's `connect-src`:
 /// `scheme://host[:port]` of `raw`, the PostHog host the renderer was built
 /// with. A missing, empty or unusable value (not an http or https URL) is
-/// [`DEFAULT_HOST`], as it is for the renderer (`ui/src/lib/posthog.ts`).
+/// [`DEFAULT_HOST`].
 pub fn posthog_origin(raw: Option<&str>) -> String {
     raw.and_then(|raw| url::Url::parse(raw).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -90,14 +86,13 @@ pub fn content_security_policy(port: u16, posthog_origin: &str) -> String {
         // 'wasm-unsafe-eval': shiki compiles its Oniguruma WebAssembly. It
         // allows WebAssembly only, not eval.
         "script-src 'self' 'wasm-unsafe-eval'".to_string(),
-        // 'unsafe-inline': React's style attributes, and the <style>
-        // elements xterm and KaTeX add.
+        // 'unsafe-inline': the page's style attributes, and the <style>
+        // elements its terminal and its formulas add.
         "style-src 'self' 'unsafe-inline'".to_string(),
         "img-src 'self' data: https:".to_string(),
         "font-src 'self' data:".to_string(),
-        // ipc: and http://ipc.localhost: Tauri's IPC. One blocked IPC fetch
-        // moves the page to postMessage for the rest of its life. The
-        // sockets go to the backend's own port.
+        // ipc: and http://ipc.localhost: the way from the page to the app
+        // around it. The sockets go to the backend's own port.
         format!(
             "connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:{port} {posthog_origin}"
         ),
@@ -127,10 +122,9 @@ impl UiFiles {
     /// The files in `assets`, under the policy for `port`, the port the
     /// backend bound.
     pub(crate) fn new(assets: UiAssets, port: u16) -> Self {
-        // Read when the backend is compiled, because Vite bakes the same
-        // variable into the renderer when it builds it: the release workflow
-        // must set both builds' VITE_POSTHOG_HOST from the same repository
-        // variable, or analytics is sent to an origin the policy blocks.
+        // Read when the backend is compiled, as the page has it from when it
+        // was built: both builds need the same value, or analytics is sent to
+        // an origin the policy blocks.
         let posthog = posthog_origin(option_env!("VITE_POSTHOG_HOST"));
         let csp = content_security_policy(port, &posthog);
         Self {

@@ -46,9 +46,8 @@ struct LaunchView: View {
     }
 }
 
-/// The light behind the screens before the app
-/// (`onboarding/onboarding-backdrop.tsx`): three soft pools of it, which drift
-/// slowly from side to side.
+/// The light behind the screens before the app: three soft pools of it, which
+/// drift slowly from side to side.
 private struct Backdrop: View {
     /// A pool. Lengths are in hundredths of the window's longer side.
     private struct Pool {
@@ -123,8 +122,7 @@ private struct Backdrop: View {
     }
 }
 
-/// Says that the system's keychain didn't take the sign-in
-/// (`layout/keychain-warning-banner.tsx`).
+/// Says that the system's keychain didn't take the sign-in.
 struct NotKeptBar: View {
     let launch: LaunchModel
 
@@ -137,8 +135,8 @@ struct NotKeptBar: View {
     }
 }
 
-/// Offers the update that is ready (`layout/update-ready-banner.tsx`): over the
-/// page, or afloat where the app has no place for it.
+/// Offers the update that is ready: over the page, or afloat where the app has
+/// no place for it.
 struct UpdateBar: View {
     let launch: LaunchModel
     var isAfloat = false

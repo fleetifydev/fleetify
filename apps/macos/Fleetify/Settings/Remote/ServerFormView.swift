@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What a server is added or changed with, over the settings
-/// (`settings/remote/connection-dialog.tsx`).
+/// What a server is added or changed with, over the settings.
 struct ServerFormView: View {
     let app: AppModel
     @Bindable var form: ServerFormModel
@@ -127,7 +126,7 @@ struct ServerFormView: View {
         }
     }
 
-    /// `settings/remote/test-outcome.tsx`
+    /// What came of testing the connection.
     @ViewBuilder
     private func outcome(_ tested: ServerFormModel.Tested) -> some View {
         switch tested {

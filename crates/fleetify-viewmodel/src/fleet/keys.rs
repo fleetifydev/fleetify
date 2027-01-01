@@ -1,5 +1,5 @@
-//! The sheet of the map's keys (`.fr-help` in `fleet-roots.tsx`). An app leaves
-//! out those that do nothing in it so far.
+//! The sheet of the map's keys. An app leaves out those that do nothing in it
+//! so far.
 
 /// What can be done with the pointer, under the keys.
 pub const POINTER: &str = "Double-click Fleetify to close every card · double-click a project to \

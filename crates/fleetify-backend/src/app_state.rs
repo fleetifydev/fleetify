@@ -56,7 +56,7 @@ pub struct AppState {
     /// on install / manual ?refresh=1 hits. See services::provider_caches.
     pub agent_scan_cache: crate::services::provider_caches::AgentScanCache,
     /// HTTP provider health snapshots, primed at backend startup by the
-    /// Tauri warm-up hook. Read by `/api/providers/health`; invalidated
+    /// host's warm-up. Read by `/api/providers/health`; invalidated
     /// by `providers_test_connection` IPC after a manual Test. See
     /// services::provider_caches::HttpHealthCache.
     pub http_health_cache: crate::services::provider_caches::HttpHealthCache,

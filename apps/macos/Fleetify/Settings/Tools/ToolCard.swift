@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// A saved MCP server (`settings/mcp-card.tsx`).
+/// A saved MCP server.
 struct ToolCard: View {
     let app: AppModel
     let tools: ToolsModel

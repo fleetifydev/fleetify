@@ -2,8 +2,7 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// The card on which Fleet asks where a new agent is to work
-/// (`chat/spawn-form-card.tsx`).
+/// The card on which Fleet asks where a new agent is to work.
 @MainActor
 @Observable
 final class SpawnModel {

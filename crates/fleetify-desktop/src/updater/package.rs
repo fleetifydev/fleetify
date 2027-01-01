@@ -214,8 +214,8 @@ const RPM_MANAGERS: &[Manager] = &[
 ];
 
 /// Puts `file`, a `.deb` or an `.rpm`, in with a package manager that brings what
-/// it needs besides. For the Tauri app, whose updater runs `dpkg -i` or `rpm -U`:
-/// the native app that takes its place needs libraries that it doesn't.
+/// it needs besides, for an updater that runs `dpkg -i` or `rpm -U` otherwise.
+/// Nothing calls it today.
 ///
 /// `None` where that updater has to do it as before: for another kind of file, where
 /// there is no such manager or it can't do it, and where `pkexec` can't ask for the

@@ -1,4 +1,4 @@
-//! What a session's folder has changed (`workspace/panes/diff-view.tsx`).
+//! What a session's folder has changed.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

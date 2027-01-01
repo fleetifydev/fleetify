@@ -1,9 +1,7 @@
 //! Faithful port of `app/routers/fs.py` — path validation + default home.
 //! `/fs/pick` is intentionally a no-op here (`{path:""}`): the original
-//! opens a tkinter dialog from the backend process, but in the Tauri
-//! rebuild the renderer uses `window.electronAPI.openFolderDialog` (the
-//! `dialog_open_folder` Tauri command), which is the same window-owning
-//! process and the correct place to surface the native picker.
+//! opens a tkinter dialog from the backend process, but the app itself owns
+//! the window, which is the correct place to surface the native picker.
 
 use std::path::PathBuf;
 
@@ -59,8 +57,7 @@ struct PickQ {
 }
 
 async fn pick_folder(Query(_q): Query<PickQ>) -> Json<Value> {
-    // Renderer uses electronAPI.openFolderDialog (Tauri dialog plugin) —
-    // that's the window-owning process and the correct UX. Backend /fs/pick
-    // stays as an empty-path no-op for parity with callers hitting REST.
+    // The app opens the system's picker itself. This stays as an empty-path
+    // no-op for callers hitting REST.
     Json(json!({ "path": "" }))
 }

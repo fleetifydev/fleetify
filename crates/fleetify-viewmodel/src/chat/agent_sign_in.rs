@@ -1,5 +1,5 @@
-//! The card that signs an agent in, whose turn stopped because it isn't signed in
-//! (`components/chat/cli-login-card.tsx`).
+//! The card that signs an agent in, whose turn stopped because it isn't signed
+//! in.
 
 use fleetify_client::protocol::LoginKind;
 

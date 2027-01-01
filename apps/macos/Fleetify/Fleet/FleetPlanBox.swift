@@ -2,7 +2,7 @@ import FleetifyCore
 import SwiftUI
 
 /// What stands over Fleet's composer about the user's goals: the box of the last
-/// one, or that the next message is one (`chat/chat-view.tsx`).
+/// one, or that the next message is one.
 struct FleetPlanned: View {
     let planner: FleetPlannerModel
     /// Said while the next message is a goal.
@@ -53,7 +53,7 @@ private enum PlanInk {
 }
 
 /// The plan of who does what, for the user to agree to, and then how far the
-/// agents are (`plan-preview-card.tsx` and `batch-progress-card.tsx`).
+/// agents are.
 private struct FleetPlanBox: View {
     let planner: FleetPlannerModel
     /// How high its rows may be. They scroll beyond that.

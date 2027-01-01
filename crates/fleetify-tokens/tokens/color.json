@@ -1,5 +1,5 @@
 {
-  "$description": "The two themes the app shows. Names and notes are in `light`; `dark` has the same names. `css` is the React UI's variable for the same colour.",
+  "$description": "The two themes the app shows. Names and notes are in `light`; `dark` has the same names. `css` is the variable that the web UI of 0.4.0 had for the same colour.",
   "$type": "color",
   "light": {
     "text": {

@@ -1,6 +1,5 @@
 //! An agent's sign-in, which runs out of sight: where it is at, and what its
-//! output asks of the user (`stores/cli-login-store.ts`,
-//! `lib/cli-login-output.ts`).
+//! output asks of the user.
 
 use std::sync::LazyLock;
 

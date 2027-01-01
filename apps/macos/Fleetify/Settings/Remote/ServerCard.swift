@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// A saved server (`settings/remote/connection-card.tsx`).
+/// A saved server.
 struct ServerCard: View {
     let app: AppModel
     let remote: RemoteModel
@@ -89,7 +89,7 @@ struct ServerCard: View {
 
     // MARK: What is on it
 
-    /// `settings/remote/probe-line.tsx`
+    /// The agents that were found on the server.
     @ViewBuilder
     private func agents(_ agents: [ServerAgent]) -> some View {
         if agents.isEmpty { said("No agents found on this server.") } else {
@@ -104,8 +104,7 @@ struct ServerCard: View {
     }
 }
 
-/// What can be done with a server besides connecting to it
-/// (`settings/remote/connection-menu.tsx`).
+/// What can be done with a server besides connecting to it.
 struct ServerMenu: View {
     static let size = CGSize(width: 168, height: 138)
 

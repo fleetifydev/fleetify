@@ -10,7 +10,7 @@
 //!
 //! Key resolution order:
 //!   1. `crate::providers::keys::get_key(provider_id)` — hot-reloaded
-//!      from the OS keychain by the Tauri shell.
+//!      from the OS keychain by the host.
 //!   2. The env var hinted in the catalog (`OPENAI_API_KEY` etc.) —
 //!      legacy fallback so existing setups keep working without
 //!      touching Settings → Models.

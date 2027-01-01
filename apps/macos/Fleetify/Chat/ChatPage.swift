@@ -2,8 +2,7 @@ import AppKit
 import FleetifyCore
 import SwiftUI
 
-/// One session's chat (`chat/chat-view.tsx`), without its header, which is the
-/// window's top row there.
+/// One session's chat, without its header, which is the window's top row there.
 struct ChatPage: View {
     let app: AppModel
     let chat: ChatModel
@@ -98,7 +97,7 @@ private struct InColumn: ViewModifier {
     }
 }
 
-/// The messages (`chat/chat-messages.tsx`).
+/// The messages.
 struct Transcript<Over: View, Under: View>: View {
     let chat: ChatModel
     /// No header lies over it.
@@ -194,8 +193,8 @@ private struct EarlierButton: View {
 // MARK: The header
 
 /// What keeps the header's line readable over what is scrolled under it. The
-/// React UI blurs that; here, the surface covers it, as there for who wants less
-/// transparency.
+/// design blurs that; here, the surface covers it, as the design has it for who
+/// wants less transparency.
 struct HeaderCover: View {
     @Environment(\.look) private var look
 

@@ -1,8 +1,8 @@
 import FleetifyCore
 import SwiftUI
 
-/// What a session's row has no room for (`session-preview-card.tsx`), beside it
-/// while the pointer rests there.
+/// What a session's row has no room for, beside it while the pointer rests
+/// there.
 struct SessionCard: View {
     let model: AppModel
     let id: String

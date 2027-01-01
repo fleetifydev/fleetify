@@ -1,4 +1,4 @@
-//! A saved server (`settings/remote/connection-card.tsx`).
+//! A saved server.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -346,7 +346,7 @@ pub(crate) fn wrapping_pill(standing: &Standing, palette: Palette) -> Div {
         )
 }
 
-/// What was found on a server (`settings/remote/probe-line.tsx`).
+/// What was found on a server.
 fn probe_lines(probe: Option<&Probe>, is_probing: bool, palette: Palette) -> Vec<AnyElement> {
     const SIGN_IN: u32 = 0xca_8a_04;
     let said = |text: &'static str| small_text(text, palette.low()).into_any_element();

@@ -1,8 +1,7 @@
 //! `/api/fs/*` workspace endpoints for the renderer's Files / Workspace
 //! panel: directory listing, file read/write, create/delete/rename, git
-//! status and diff, and `@` search. There is no terminal route here: the
-//! Tauri shell runs the terminal's PTY itself (portable-pty, `shell::pty`),
-//! and the renderer's xterm talks to it directly.
+//! status and diff, and `@` search. There is no terminal route here: the app
+//! runs the terminal's PTY itself (portable-pty, `fleetify_desktop::pty`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

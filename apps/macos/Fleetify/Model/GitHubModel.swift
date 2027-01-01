@@ -2,9 +2,8 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// Where the user signs in to GitHub, for Fleetify and the agents
-/// (`integrations/github-connect-dialog.tsx`), while it is open. A sign-in goes on
-/// without it.
+/// Where the user signs in to GitHub, for Fleetify and the agents, while it is
+/// open. A sign-in goes on without it.
 @MainActor
 @Observable
 final class GitHubModel: PageForm {

@@ -17,7 +17,6 @@ macro_rules! regex {
 }
 
 /// The models the agents offer, by ID, as the model picker names them.
-/// Mirrors `CLI_MODELS` in `ui/src/lib/picker-groups.ts`.
 #[rustfmt::skip]
 pub const MODEL_LABELS: &[(&str, &str)] = &[
     ("claude-fable-5-2", "Fable 5.2"),

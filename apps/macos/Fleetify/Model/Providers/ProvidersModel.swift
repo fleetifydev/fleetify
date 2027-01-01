@@ -168,7 +168,7 @@ func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespace
 
 // MARK: The agents
 
-/// The agents that run as programs (`agents-section.tsx`).
+/// The agents that run as programs.
 @MainActor
 @Observable
 final class AgentCards {

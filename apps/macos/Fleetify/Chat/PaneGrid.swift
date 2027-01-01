@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Chats side by side (`chat/split-pane-grid.tsx`).
+/// Chats side by side.
 struct PaneGrid: View {
     /// The room between two, which can be dragged where they are beside each other.
     static let between: CGFloat = 6

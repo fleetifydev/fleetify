@@ -1,5 +1,5 @@
-//! What the agent asks of the user, over the field: its questions, answered
-//! one by one, and whether it may use a tool (`chat/permission-detail.tsx`).
+//! What the agent asks of the user, over the field: its questions, answered one
+//! by one, and whether it may use a tool.
 
 use std::sync::Arc;
 use std::time::Duration;

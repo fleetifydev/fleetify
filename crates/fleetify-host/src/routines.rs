@@ -1,5 +1,5 @@
-//! Runs the user's routines when they are due, and keeps what became of them
-//! (`services/routines-runtime.ts`). They run while the app is open.
+//! Runs the user's routines when they are due, and keeps what became of them.
+//! They run while the app is open.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

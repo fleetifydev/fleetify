@@ -96,7 +96,7 @@ pub enum HealthSnapshot {
 }
 
 /// Twin of `AgentScanCache` but for HTTP providers — populated by the
-/// boot-time warm-up hook in the Tauri shell. Lives on `AppState` so
+/// host's boot-time warm-up. Lives on `AppState` so
 /// both the public `/api/providers/health` endpoint and the
 /// `providers_*` IPC layer can read+invalidate it.
 #[derive(Clone, Default)]

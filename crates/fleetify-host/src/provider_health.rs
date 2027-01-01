@@ -1,5 +1,5 @@
 //! How the providers of models answer with their keys, and whether Ollama is
-//! there (`hooks/use-provider-health.ts`).
+//! there.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

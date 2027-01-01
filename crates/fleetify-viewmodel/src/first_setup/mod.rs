@@ -1,6 +1,5 @@
-//! The first set-up, a chat that follows a script
-//! (`onboarding/onboarding-chat.tsx`): what it says and asks, and how what the
-//! user picked stands on this computer.
+//! The first set-up, a chat that follows a script: what it says and asks, and
+//! how what the user picked stands on this computer.
 
 mod providers;
 pub mod words;

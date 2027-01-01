@@ -36,13 +36,13 @@ pub use ws_cache::*;
 // "John Doe" user so the desktop UI can run without an identity provider.
 //
 // Release builds IGNORE the env var unconditionally — `cfg!(debug_assertions)`
-// is the same gate `shell::auth::is_prod()` uses to pin prod URLs, so the
+// is the same gate the app's sign-in uses to pin prod URLs, so the
 // shipped binary cannot be tricked into honouring `FLEETIFY_NOAUTH=1` from
 // the user's environment. Anyone building from source can remove the gate,
 // but that's outside the threat model.
 //
-// Read once via OnceLock; the env var is a process-wide constant set by
-// `npm run dev:noauth`.
+// Read once via OnceLock; the env var is a process-wide constant, which
+// `npm run dev` sets.
 pub fn is_no_auth() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {

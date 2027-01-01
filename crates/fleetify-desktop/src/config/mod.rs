@@ -1,5 +1,5 @@
-//! Persisted app config — backs `window.electronAPI.getConfig` /
-//! `setConfig`: one JSON file, `fleet.config.json`, in the app's data dir.
+//! Persisted app config: one JSON file, `fleet.config.json`, in the app's data
+//! dir.
 //!
 //! The file itself is `store`, the routing / providers / attribution sections
 //! are `sections`, the General page's flat keys are `switches`, and the

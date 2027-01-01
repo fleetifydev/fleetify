@@ -1,8 +1,8 @@
 import AppKit
 import FleetifyCore
 
-/// The keys and presses that are the window's rather than one view's
-/// (`hooks/use-keyboard-shortcuts.ts`). They aren't in the menu bar, as today.
+/// The keys and presses that are the window's rather than one view's. They
+/// aren't in the menu bar, as today.
 extension AppModel {
     /// Whether the window did something with a key, which then goes no further.
     func takes(key event: NSEvent) -> Bool {

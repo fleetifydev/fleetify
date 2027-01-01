@@ -1,6 +1,4 @@
-//! How the agents and providers of the settings stand
-//! (`settings/agents/agent-card.tsx`, `settings/models/*.tsx`,
-//! `hooks/use-provider-health.ts`).
+//! How the agents and providers of the settings stand.
 
 use std::collections::HashMap;
 

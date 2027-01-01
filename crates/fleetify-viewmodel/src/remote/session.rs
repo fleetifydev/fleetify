@@ -1,6 +1,5 @@
-//! A session that runs on a server: its chip in the chat's head
-//! (`remote/run-indicator.tsx`), and what can be done about a turn that didn't
-//! start there (`remote/remote-refusal-card.tsx`).
+//! A session that runs on a server: its chip in the chat's head, and what can
+//! be done about a turn that didn't start there.
 
 use fleetify_client::protocol::{Platform, Probe, Server, ServerState, Session};
 

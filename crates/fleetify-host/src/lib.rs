@@ -1,10 +1,9 @@
 //! Starts Fleetify's core in this process: the embedded backend, the keys and
 //! routers it runs with, and what runs for the signed-in account.
 //!
-//! An app that draws its own window boots a [`Host`], which does all of it on
-//! threads of its own. The Tauri app calls the same modules from its own
-//! `setup()`, on its own runtime (`fleetify_desktop::runtime`). No UI
-//! framework here (docs/native/adr/0002-crate-boundaries.md).
+//! An app boots a [`Host`], which does all of it on threads of its own, and
+//! draws its own window. No UI framework here
+//! (docs/native/adr/0002-crate-boundaries.md).
 
 pub mod account;
 pub mod account_services;

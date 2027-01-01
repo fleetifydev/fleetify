@@ -16,8 +16,7 @@ enum RoutineAct: String, CaseIterable {
     case delete = "Delete"
 }
 
-/// The page of the routines (`workflows/WorkflowsPage.tsx`), while the user is on
-/// it. They run without it.
+/// The page of the routines, while the user is on it. They run without it.
 @MainActor
 @Observable
 final class RoutinesModel {

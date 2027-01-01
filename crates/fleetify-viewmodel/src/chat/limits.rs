@@ -1,5 +1,5 @@
-//! What a session's next message uses up (`chat/composer-limits.tsx`): the room
-//! in its chat, and the windows of the plan that its agent runs on.
+//! What a session's next message uses up: the room in its chat, and the windows
+//! of the plan that its agent runs on.
 
 use fleetify_client::protocol::{PlanWindow, Session, WindowStatus};
 

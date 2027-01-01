@@ -1,5 +1,4 @@
-//! What an agent may do without asking (`lib/capabilities.ts`,
-//! `lib/mode-look.ts`, `lib/permission-modes.ts`).
+//! What an agent may do without asking.
 
 use std::borrow::Cow;
 

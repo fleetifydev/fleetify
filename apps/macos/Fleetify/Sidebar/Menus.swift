@@ -297,7 +297,7 @@ struct OpenMenu: View {
 
 // MARK: One session
 
-/// What can be done with one session (`session-context-menu.tsx`).
+/// What can be done with one session.
 private struct SessionMenu: View {
     let model: AppModel
     let session: SessionMenuOf
@@ -396,8 +396,7 @@ private struct SessionMenu: View {
     }
 }
 
-/// What can be done with a session that isn't started yet
-/// (`SessionBreadcrumb` in `chat/session-details.tsx`).
+/// What can be done with a session that isn't started yet.
 private struct DraftMenu: View {
     let model: AppModel
 

@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The agent's questions on an open card (`fleet/card-questions.tsx`), all at
-/// once.
+/// The agent's questions on an open card, all at once.
 struct FleetCardQuestions: View {
     let id: String
     let form: FleetForm

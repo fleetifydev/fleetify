@@ -83,8 +83,8 @@ final class PluginPageModel {
     }
 }
 
-/// The secrets of an installed plugin (`detail/SecretsEditor.tsx`). What was
-/// given never comes back: a field shows only what is typed.
+/// The secrets of an installed plugin. What was given never comes back: a field
+/// shows only what is typed.
 @MainActor
 @Observable
 final class PluginSecretsModel {

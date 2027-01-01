@@ -70,7 +70,7 @@ struct FleetPlanNotice: View {
 }
 
 /// Asks over the composer whether the sessions that are open in other apps
-/// should show (`chat/terminal-sessions-ask.tsx`).
+/// should show.
 struct ElsewhereQuestion: View {
     let welcome: FleetWelcomeModel
 

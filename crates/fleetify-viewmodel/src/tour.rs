@@ -1,5 +1,4 @@
-//! The tour of the first launch (`onboarding/first-launch-tour.tsx`): what it
-//! points at, and what it says there.
+//! The tour of the first launch: what it points at, and what it says there.
 
 /// A part of the window that the tour shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

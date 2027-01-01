@@ -1,4 +1,4 @@
-//! What an agent goes through as it works (`liveOf` in `usage-store.ts`).
+//! What an agent goes through as it works.
 
 use serde_json::Value;
 

@@ -1,5 +1,5 @@
 //! Which update there is for an install, and whether it may go in without the
-//! user (`lib/plugin-update.ts`, `lib/semver.ts`).
+//! user.
 
 use fleetify_client::protocol::{Declares, PluginInstall, PluginManifest, ProviderDeclares};
 

@@ -1,7 +1,6 @@
-//! The browser beside the chats (`workspace/views/browser-view.tsx`,
-//! `src-tauri/src/shell/browser_embed.rs`). An app that draws web pages itself
-//! says so with an [`OpenPage`]: the agents read and steer that page then,
-//! instead of one that nobody sees (docs/native/adr/0008-webview-strategy.md).
+//! The browser beside the chats. An app that draws web pages itself says so
+//! with an [`OpenPage`]: the agents read and steer that page then, instead of
+//! one that nobody sees (docs/native/adr/0008-webview-strategy.md).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};

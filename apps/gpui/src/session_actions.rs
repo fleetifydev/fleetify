@@ -1,5 +1,4 @@
-//! What the user does with a session from its menu (`lib/session-actions.ts`,
-//! `layout/use-session-delete.tsx`).
+//! What the user does with a session from its menu.
 
 use std::future::Future;
 
@@ -303,7 +302,6 @@ fn tell_removal(
         }
         Removal::Kept { why } => {
             state.update(cx, |state, cx| state.open_session(&session.id, cx));
-            // The React UI says it in the session's chat.
             (
                 "Nothing was deleted".to_owned(),
                 format!(

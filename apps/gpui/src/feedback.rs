@@ -1,4 +1,4 @@
-//! The dialog that sends feedback (`feedback-modal.tsx`).
+//! The dialog that sends feedback.
 
 use std::path::PathBuf;
 use std::sync::Arc;

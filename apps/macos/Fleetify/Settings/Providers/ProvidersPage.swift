@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// Settings → Providers (`settings/providers-section.tsx`).
+/// Settings → Providers.
 struct ProvidersPage: View {
     let app: AppModel
     let providers: ProvidersModel

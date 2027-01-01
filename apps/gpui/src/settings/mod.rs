@@ -1,5 +1,5 @@
-//! The settings (`settings-page.tsx`), which take the whole window: their
-//! pages' names beside the page that shows.
+//! The settings, which take the whole window: their pages' names beside the
+//! page that shows.
 
 mod account;
 pub mod appearance;

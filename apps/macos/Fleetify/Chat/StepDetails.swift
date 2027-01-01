@@ -1,8 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// What a tool was given and what it answered (`message/tool-detail.tsx`,
-/// `tool-views.tsx`).
+/// What a tool was given and what it answered.
 struct StepCard: View {
     let step: ChatStep
     /// The message that the call is in.

@@ -1,7 +1,7 @@
 import FleetifyCore
 import SwiftUI
 
-/// The agents that run as programs (`agents-section.tsx`).
+/// The agents that run as programs.
 struct AgentCardsView: View {
     let app: AppModel
     let agents: AgentCards
@@ -50,7 +50,7 @@ struct AgentCardsView: View {
     }
 }
 
-/// One of them (`agents/agent-card.tsx`).
+/// One of them.
 private struct AgentCardView: View {
     let app: AppModel
     @Bindable var card: AgentCard

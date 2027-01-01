@@ -1,8 +1,8 @@
 //! The GitHub token: where it is kept, how it reaches git (through the
 //! environment only), and how it is kept out of what git prints.
 
-/// The user's GitHub OAuth access token, pushed in-process by the Tauri shell
-/// (it owns the keychain; the token never crosses to the renderer). Used to
+/// The user's GitHub OAuth access token, pushed in-process by the app
+/// (it owns the keychain). Used to
 /// clone PRIVATE github.com repos — without it, `git clone https://github.com/…`
 /// of a private repo fails with "could not read Username … Device not
 /// configured". `None` ⇒ unauthenticated clone (public repos / system creds).

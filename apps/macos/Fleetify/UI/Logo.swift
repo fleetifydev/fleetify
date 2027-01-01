@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The logo of an agent (`ui/provider-logo.tsx`), by the name of its tool, or
-/// of a service that routes (`routers/router-logo.tsx`).
+/// The logo of an agent, by the name of its tool, or of a service that routes.
 /// `apps/gpui/src/ui/logo.rs` has the same list.
 struct Logo: View {
     let tool: String

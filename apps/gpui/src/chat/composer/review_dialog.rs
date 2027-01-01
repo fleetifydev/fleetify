@@ -1,5 +1,4 @@
-//! What an agent says of what a session's branch changes
-//! (`git/review-dialog.tsx`).
+//! What an agent says of what a session's branch changes.
 
 use std::rc::Rc;
 use std::sync::Arc;

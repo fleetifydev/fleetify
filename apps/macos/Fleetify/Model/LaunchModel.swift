@@ -2,8 +2,8 @@ import AppKit
 import FleetifyCore
 import Observation
 
-/// Which screen the app is at (`App.tsx`): the light alone until it is known who
-/// is signed in, the sign-in screen, or the app itself for who is.
+/// Which screen the app is at: the light alone until it is known who is signed
+/// in, the sign-in screen, or the app itself for who is.
 ///
 /// What the app shows of a user is made as they sign in, and gone once they are
 /// signed out.

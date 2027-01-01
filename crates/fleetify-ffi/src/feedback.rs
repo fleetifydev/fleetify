@@ -1,4 +1,4 @@
-//! What the user tells the people behind Fleetify (`feedback-modal.tsx`).
+//! What the user tells the people behind Fleetify.
 
 use std::path::PathBuf;
 
