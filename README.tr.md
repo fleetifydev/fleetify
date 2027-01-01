@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://fleetify.dev"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="ui/public/logo-mark-light.svg">
-    <source media="(prefers-color-scheme: light)" srcset="ui/public/logo-mark-dark.svg">
-    <img src="ui/public/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/logo-mark-light.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icons/logo-mark-dark.svg">
+    <img src="assets/icons/logo-mark-dark.svg" alt="Fleetify logosu" width="96" height="96">
   </picture></a>
 </p>
 

@@ -625,7 +625,7 @@ pub fn run_with(parts: AppParts) {
             // applied to .icns bundle icons, not to runtime-set NSImages.
             #[cfg(target_os = "macos")]
             {
-                let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))
+                let icon = tauri::image::Image::from_bytes(include_bytes!("../../assets/icons/icon.png"))
                     .expect("dock icon bytes valid");
                 main_window.set_icon(icon).ok();
             }

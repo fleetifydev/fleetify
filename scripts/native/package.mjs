@@ -47,7 +47,7 @@ const repo = path.resolve(import.meta.dirname, "../..");
 const target = path.resolve(repo, process.env.CARGO_TARGET_DIR ?? "target");
 const out = path.join(target, "native-packages");
 const packaging = path.join(repo, "apps/gpui/packaging");
-const icons = path.join(repo, "src-tauri/icons");
+const icons = path.join(repo, "assets/icons");
 
 const SUMMARY = "A command center for AI agents.";
 /** Where the app is on Linux. Its MCP servers have to be beside it. */
