@@ -61,8 +61,8 @@ use crate::assets::Assets;
 use crate::launch::{Launch, Parts};
 use crate::theme::Picked;
 
-/// Runs the app with what the binary picked, until its last window closes or an
-/// update is in.
+/// Runs the app with what the binary picked, until its last window closes, the user
+/// quits at its icon in the notification area, or an update is in.
 /// Call it from `main`, before anything starts a thread.
 ///
 /// # Errors

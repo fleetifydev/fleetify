@@ -126,8 +126,6 @@ From 0.5.0 on, Fleetify is a native app. It takes the place of the one you have:
   curl -fsSL https://fleetify.dev/install.sh | sh -s -- --version 0.4.0
   ```
 
-- **On Windows, closing the window now quits Fleetify.** There is no icon in the notification area.
-
 ## Updates
 
 Once installed, Fleetify updates itself. It checks for a newer version when it starts and every six hours, downloads it in the background, and installs only an update signed with Fleetify's release key. When the download is done, a banner says the new version is ready to install: **Restart to update** installs it and restarts Fleetify, and **Later** hides the banner for now. If the install fails, for example because you closed a password prompt, the update stays ready, and **Restart to update** tries again.
@@ -142,9 +140,12 @@ How the update installs:
 
 ## Closing the window
 
-**On macOS,** closing Fleetify's window keeps Fleetify running, and your agents keep working. It stays in the Dock: click its Dock icon to open the window again. To quit, press ⌘Q, or right-click the Dock icon and choose **Quit**. To make closing the window quit Fleetify, turn off **Settings → General → Window → Keep Fleetify running when you close the window**.
+On Windows and macOS, closing Fleetify's window keeps Fleetify running, and your agents keep working:
 
-**On Windows and Linux,** closing the window quits Fleetify.
+- **Windows:** Fleetify stays in the notification area, at the right end of the taskbar, where Windows may put its icon under the **^** arrow. Click the icon to open the window again. To quit, right-click it and choose **Quit Fleetify**. If Fleetify couldn't add its icon, closing the window quits it, and **Settings → General → Window** says so.
+- **macOS:** Fleetify stays in the Dock. Click its Dock icon to open the window again. To quit, press ⌘Q, or right-click the Dock icon and choose **Quit**.
+
+To make closing the window quit Fleetify, turn off **Settings → General → Window → Keep Fleetify running when you close the window**. On Linux, closing the window quits Fleetify.
 
 ## Verify a download
 

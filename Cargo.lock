@@ -2614,12 +2614,14 @@ dependencies = [
  "gpui-base",
  "gpui_platform",
  "image",
+ "raw-window-handle",
  "serde_json",
  "sys-locale",
  "tokio",
  "tracing",
  "unicode-linebreak",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

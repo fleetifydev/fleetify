@@ -196,8 +196,9 @@ jobs:
         run: cargo clippy --locked -p fleetify-gpui --all-targets --no-deps -- -D warnings
       - name: Build
         run: cargo build --locked -p fleetify-gpui
-      # In a home of its own, without a sign-in: its backend answers, it has a
-      # window, and closing that ends it.
+      # In a home of its own, without a sign-in: its backend answers, and it has a
+      # window. Closing that leaves the app in the notification area, from where a
+      # second start brings it back, until the setting for it is off.
       - name: The app starts, opens its window and ends with it
         shell: pwsh
         run: |
@@ -215,6 +216,26 @@ jobs:
             Start-Sleep -Seconds 1
           }
           if ($app.MainWindowTitle -ne 'Fleetify') { throw 'The app has no window.' }
+          $null = $app.CloseMainWindow()
+          if ($app.WaitForExit(5000)) { throw 'The app ended with its window, and did not stay in the notification area.' }
+          $app.Refresh()
+          if ($app.MainWindowHandle -ne 0) { throw 'The window still shows after it was closed.' }
+          curl.exe -fsS "http://127.0.0.1:$env:FLEETIFY_BACKEND_PORT/healthz"
+          if ($LASTEXITCODE -ne 0) { throw "The app's backend doesn't answer once its window is closed." }
+          $again = Start-Process target/debug/fleetify-gpui.exe -NoNewWindow -PassThru
+          $null = $again.Handle
+          if (-not $again.WaitForExit(30000)) { throw 'A second start runs beside the first.' }
+          if ($again.ExitCode -ne 0) { throw "A second start ended with exit code $($again.ExitCode)." }
+          foreach ($second in 1..10) {
+            $app.Refresh()
+            if ($app.MainWindowTitle -eq 'Fleetify') { break }
+            Start-Sleep -Seconds 1
+          }
+          if ($app.MainWindowTitle -ne 'Fleetify') { throw 'A second start did not bring the window back.' }
+          $file = "$env:FLEETIFY_HOME/app-data/fleet.config.json"
+          $settings = (Test-Path $file) ? (Get-Content $file -Raw | ConvertFrom-Json -AsHashtable) : @{}
+          $settings.keepRunningOnClose = $false
+          $settings | ConvertTo-Json -Depth 20 | Set-Content $file
           $null = $app.CloseMainWindow()
           if (-not $app.WaitForExit(30000)) { throw 'The app still runs 30 s after its window closed.' }
           if ($app.ExitCode -ne 0) { throw "The app ended with exit code $($app.ExitCode)." }
@@ -246,6 +267,9 @@ jobs:
           }
           $done = Start-Process $setup '/S' -Wait -PassThru
           if ($done.ExitCode -ne 0) { throw "The installer ended with exit code $($done.ExitCode)." }
+          # The app is to end with its window here.
+          $data = New-Item -ItemType Directory -Force "$env:APPDATA\com.fleetify.app"
+          '{"keepRunningOnClose":false}' | Set-Content "$data\fleet.config.json"
           $app = Start-Process "$folder\Fleetify.exe" -NoNewWindow -PassThru
           $null = $app.Handle
           Answers

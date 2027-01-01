@@ -8,6 +8,7 @@
 mod backdrop;
 mod banners;
 mod drag;
+mod notification_area;
 mod setup;
 mod spring;
 mod stage;
@@ -15,10 +16,12 @@ pub mod sync_notice;
 pub mod way_in;
 mod welcome;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fleetify_desktop::auth::is_no_auth;
 use fleetify_desktop::config::{is_intro_done, load_config_from};
+use fleetify_desktop::updater::auto_updates_enabled;
 use fleetify_host::account::{SignInEvent, Standing};
 use fleetify_host::agent_setup::AgentSetup;
 use fleetify_host::backend_ready::BackendStart;
@@ -30,7 +33,7 @@ use fleetify_host::updates::{Standing as UpdateStanding, Updates};
 use fleetify_host::Link;
 use fleetify_viewmodel::account::Account;
 use gpui::{
-    px, size, App, AppContext as _, Bounds, Context, SharedString, Task, WindowBounds,
+    px, size, AppContext as _, Bounds, Context, SharedString, Task, Window, WindowBounds,
     WindowDecorations, WindowOptions,
 };
 use gpui_base::Root;
@@ -39,6 +42,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 pub use self::banners::{update, warning};
+use self::notification_area::{keeps_running, Asked as AskedAtIcon, Icon};
 use self::stage::Stage;
 use self::way_in::CENTRES;
 use crate::state::Core;
@@ -70,6 +74,17 @@ pub enum Screen {
     Main,
 }
 
+/// Where the window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// On the screen, or minimized.
+    Shown,
+    /// The user closed it, and Fleetify keeps running.
+    Hidden,
+    /// It took the place of one that was hidden, and hasn't been seen yet.
+    Unseen,
+}
+
 /// What it is made from.
 pub struct Parts {
     pub link: Link,
@@ -99,6 +114,9 @@ pub struct Launch {
     /// window, since GPUI can't put an open one in the middle.
     size: (f32, f32),
     window: usize,
+    view: View,
+    /// In the notification area, on Windows.
+    icon: Option<Icon>,
     /// What the app is made from for the user who signed in, until it is.
     ready: Option<Core>,
     /// Runs the user's routines.
@@ -130,18 +148,52 @@ pub struct Launch {
     _sign_ins: Task<()>,
 }
 
-/// Shows the window to who started the app again.
-fn come_forward(cx: &mut App) {
-    cx.activate(true);
-    if let Some(window) = cx.windows().first() {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-    }
+/// The app's settings, as they are saved now.
+fn settings(dir: Option<PathBuf>) -> Value {
+    dir.map(|dir| load_config_from(&dir)).unwrap_or_default()
 }
 
 /// Whether somebody went through the first set-up on this computer.
 fn is_set_up(link: &Link) -> bool {
-    let dir = link.services().data_dir();
-    dir.is_some_and(|dir| is_intro_done(&load_config_from(&dir)))
+    is_intro_done(&settings(link.services().data_dir()))
+}
+
+/// Adds the icon. Its menu has the update that is ready, for who has them come by
+/// themselves.
+fn add_icon(link: &Link, cx: &mut Context<Launch>) -> Option<Icon> {
+    let (asks, mut asked) = mpsc::unbounded_channel();
+    cx.spawn(async move |this, cx| {
+        while let Some(asked) = asked.recv().await {
+            let told = this.update(cx, |this, cx| match asked {
+                AskedAtIcon::Open => this.come_forward(cx),
+                AskedAtIcon::Restart => this.updater().restart(),
+                AskedAtIcon::Quit => {
+                    tracing::info!("quitting from the notification-area icon");
+                    cx.quit();
+                }
+            });
+            if told.is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+    cx.on_app_quit(|this, _| {
+        if let Some(icon) = &this.icon {
+            icon.leaves();
+        }
+        async {}
+    })
+    .detach();
+    let (updates, dir) = (link.updates().standing(), link.services().data_dir());
+    let asks = move |what| {
+        // Nobody listens once the app has quit.
+        let _ = asks.send(what);
+    };
+    Icon::add(asks, move || {
+        let is_ready = updates.borrow().ready().is_some();
+        is_ready && auto_updates_enabled(&settings(dir.clone()))
+    })
 }
 
 impl Launch {
@@ -155,9 +207,11 @@ impl Launch {
             starts,
         } = parts;
         if let Some(mut starts) = starts {
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |this, cx| {
                 while starts.recv().await.is_some() {
-                    cx.update(come_forward);
+                    if this.update(cx, Self::come_forward).is_err() {
+                        return;
+                    }
                 }
             })
             .detach();
@@ -198,6 +252,7 @@ impl Launch {
                 }
             }
         });
+        let icon = add_icon(&link, cx);
         let mut launch = Self {
             link,
             remembered,
@@ -205,6 +260,8 @@ impl Launch {
             screen: Screen::Splash,
             size: if is_next { MAIN } else { SMALL },
             window: 0,
+            view: View::Shown,
+            icon,
             ready: None,
             routines: None,
             is_busy: false,
@@ -277,7 +334,13 @@ impl Launch {
                 Err(String::new())
             });
             let _ = this.update(cx, |this, cx| match answer {
-                Ok(account) => this.enter(account, cx),
+                Ok(account) => {
+                    // The user closed the window on the way to the browser.
+                    if this.view != View::Shown {
+                        this.come_forward(cx);
+                    }
+                    this.enter(account, cx);
+                }
                 Err(why) => {
                     let why = if why.is_empty() {
                         "Sign-in failed".into()
@@ -442,8 +505,41 @@ impl Launch {
         cx.notify();
     }
 
+    /// Whether the window is to close, which ends the app. It only goes out of view
+    /// while the app keeps running. Asked at each close, so that a change in the
+    /// settings counts at the next one.
+    pub fn closes(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(icon) = &self.icon else {
+            return true;
+        };
+        let settings = settings(self.link.services().data_dir());
+        let is_hidden = keeps_running(&settings, icon.is_there()) && icon.hide(window, cx);
+        if is_hidden {
+            self.view = View::Hidden;
+        }
+        !is_hidden
+    }
+
+    /// Whether closing the window can keep the app running. `None` where it never does.
+    pub fn can_keep_running(&self) -> Option<bool> {
+        self.icon.as_ref().map(Icon::is_there)
+    }
+
+    /// Shows the window, for who started the app again or clicked its icon.
+    fn come_forward(&mut self, cx: &mut Context<Self>) {
+        cx.activate(true);
+        let view = std::mem::replace(&mut self.view, View::Shown);
+        if let Some(window) = cx.windows().first() {
+            let _ = window.update(cx, |_, window, cx| match (view, &self.icon) {
+                (View::Hidden, Some(icon)) => icon.show(window, cx),
+                // GPUI shows one that hasn't been seen.
+                _ => window.activate_window(),
+            });
+        }
+    }
+
     /// Opens a window for the screen, in the middle of the display that the last
-    /// one is on, and closes that once it is there.
+    /// one is on, and closes that once it is there. It stays out of view if that is.
     fn open_window(&mut self, cx: &mut Context<Self>) {
         self.window += 1;
         let nth = self.window;
@@ -451,11 +547,15 @@ impl Launch {
             let display = window.update(cx, |_, window, cx| window.display(cx));
             display.ok().flatten().map(|display| display.id())
         });
+        if self.view == View::Hidden {
+            self.view = View::Unseen;
+        }
         let (width, height) = self.size;
         let bounds = Bounds::centered(display, size(px(width), px(height)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: display,
+            show: self.view == View::Shown,
             // The app draws its own.
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
@@ -467,6 +567,11 @@ impl Launch {
         let launch = cx.entity();
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title("Fleetify");
+            let closing = launch.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let closes = closing.update(cx, |launch, cx| launch.closes(window, cx));
+                closes.unwrap_or(true)
+            });
             let stage = cx.new(|cx| Stage::new(launch, nth, window, cx));
             cx.new(|cx| Root::new(stage, window, cx))
         });

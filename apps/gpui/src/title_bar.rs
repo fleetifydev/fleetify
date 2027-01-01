@@ -154,6 +154,7 @@ impl Render for TitleBar {
             cx,
         )
         .on_click(|_, window, _| window.zoom_window());
+        let launch = self.state.read(cx).launch.clone();
         let close = button(
             "close",
             "Close",
@@ -163,7 +164,11 @@ impl Render for TitleBar {
             window,
             cx,
         )
-        .on_click(|_, window, _| window.remove_window());
+        .on_click(move |_, window, cx| {
+            if launch.update(cx, |launch, cx| launch.closes(window, cx)) {
+                window.remove_window();
+            }
+        });
 
         let controls = if self.state.read(cx).is_covered() {
             back(self.state.clone(), palette, window, cx).into_any_element()

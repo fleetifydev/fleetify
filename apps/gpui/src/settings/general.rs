@@ -35,9 +35,10 @@ use crate::ui::tooltip::titled;
 const NOT_SAVED: &str = "Couldn't save this setting.";
 
 /// What the app's settings file holds of this page.
-const SWITCHES: [Switch; 9] = [
+const SWITCHES: [Switch; 10] = [
     Switch::LaunchOnStartup,
     Switch::RestoreLastSession,
+    Switch::KeepRunning,
     Switch::Notifications,
     Switch::NotifyOnErrors,
     Switch::NotifyOnBudget,
@@ -680,6 +681,31 @@ impl General {
             .child(seen.last())
     }
 
+    /// Where closing the window can keep Fleetify running, and whether it can now.
+    fn can_keep_running(&self, cx: &App) -> Option<bool> {
+        self.state.read(cx).launch.read(cx).can_keep_running()
+    }
+
+    fn window(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let about = if self.can_keep_running(cx) == Some(true) {
+            "Fleetify stays in the notification area, and your agents keep working. To quit, \
+             right-click the Fleetify icon at the right end of the taskbar (it may be under the \
+             ^ arrow) and choose Quit Fleetify."
+        } else {
+            "Fleetify couldn't add its notification-area icon this time, so closing the window \
+             quits it."
+        };
+        let keeps = self.switch_row(
+            Switch::KeepRunning,
+            "Keep Fleetify running when you close the window",
+            about,
+            true,
+            window,
+            cx,
+        );
+        card(palette).child(keeps.last())
+    }
+
     fn notifications(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let notifies = self.is_on(Switch::Notifications) && !self.is_on(Switch::DoNotDisturb);
         let desktop = self.switch_row(
@@ -953,6 +979,8 @@ impl Render for General {
             }
         };
         let startup = read(Self::startup, window, cx);
+        let has_window = self.can_keep_running(cx).is_some();
+        let keeps_running = has_window.then(|| read(Self::window, window, cx));
         let notifications = read(Self::notifications, window, cx);
         let updates = read(Self::updates, window, cx);
         let attribution = read(
@@ -981,6 +1009,7 @@ impl Render for General {
             .child(startup)
             .child(heading("Sessions in other apps", palette))
             .child(self.elsewhere(palette, window, cx))
+            .children(keeps_running.map(|card| div().child(heading("Window", palette)).child(card)))
             .child(heading("Notifications", palette))
             .child(notifications)
             .child(heading("Updates", palette))
